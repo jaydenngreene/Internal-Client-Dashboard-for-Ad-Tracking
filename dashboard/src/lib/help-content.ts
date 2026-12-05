@@ -176,7 +176,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         title: "Recommendations",
         purpose: "Flagged items across your account that need a decision, one hub with a toggle between five types. Nothing here acts on its own: confirm to act, or dismiss to leave it as is.",
         metrics: [
-          { term: "Pause Candidates", definition: "Ads whose blended ROAS is below your target (Settings, or break-even from your margins) over both the last 14 and last 7 days, with enough spend to judge. Expire on their own once they stop applying." },
+          { term: "Pause Candidates", definition: "Ads whose blended ROAS is below target (your Settings target, or the brand's best recent 30/60-day ROAS, never below break-even) over both the last 14 and last 7 days, with enough spend to judge. Expire on their own once they stop applying." },
           { term: "Budget", definition: "Raise or cut a daily budget by 15-20% on the campaign (campaign budget) or ad set (ad set budget) that owns it, when its blended ROAS is clearly above or below target over 14 and 7 days. Scale-ups also need real sales and a steady cost per sale." },
           { term: "Track record", definition: "Every confirmed recommendation is scored 8 days later: blended profit in the affected campaign or ad set, 7 days before vs. 7 days after. A before/after comparison, not a controlled test." },
           { term: "Creative Fatigue", definition: "Creatives with a sustained ROAS/CTR/CPA decline confirmed over both the last few days and the last couple weeks, not a one-day dip. A trend signal, distinct from Pause Candidates' threshold alerts." },

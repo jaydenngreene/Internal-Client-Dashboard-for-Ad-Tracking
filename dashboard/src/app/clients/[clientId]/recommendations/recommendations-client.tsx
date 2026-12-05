@@ -51,17 +51,32 @@ function TargetAndScorecard({ clientId }: { clientId: string }) {
       <div className="rounded-lg border px-4 py-3">
         <p className="text-xs text-muted-foreground">Judging against</p>
         <p className="text-sm font-medium">{target ? target.label : "…"}</p>
-        {target && (target.source === "account_average" || target.source === "none") && (
+        {target?.source === "none" && (
           <p className="mt-1 text-xs text-status-warning">
-            No profit target set, so ads are only compared to the account average.{" "}
+            Not enough sales history yet.{" "}
             <Link href={`/clients/${clientId}/settings`} className="underline">
-              Set margins or a target ROAS in Settings
+              Set a target ROAS in Settings
             </Link>{" "}
-            for profit-based recommendations.
+            to get recommendations now.
           </p>
         )}
         {target?.breakEvenRoas != null && target.source !== "break_even" && (
-          <p className="mt-1 text-xs text-muted-foreground">Break-even from your margins: {target.breakEvenRoas.toFixed(2)}x</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Never below break-even from your margins: {target.breakEvenRoas.toFixed(2)}x
+          </p>
+        )}
+        {target?.baselineMonthlyRevenue != null && target.revenuePace30d != null && (
+          <p
+            className={`mt-1 text-xs ${
+              target.revenuePace30d >= target.baselineMonthlyRevenue ? "text-status-good" : "text-status-warning"
+            }`}
+          >
+            Revenue pace {formatCurrency(target.revenuePace30d)}/mo (last 14 days) vs. baseline{" "}
+            {formatCurrency(target.baselineMonthlyRevenue)}/mo
+            {target.revenuePace30d < target.baselineMonthlyRevenue &&
+              ". Budget cuts on anything still above break-even are held back until it recovers"}
+            .
+          </p>
         )}
         <p className="mt-1 text-xs text-muted-foreground">
           All numbers are blended: real store revenue spread across ads by their share of click-traced sales.

@@ -745,9 +745,11 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
           <p className="text-sm font-medium">Recommendation target</p>
           <p className="text-xs text-muted-foreground">
             The bar Pause and Budget recommendations judge every ad, ad set and campaign against (blended ROAS). Leave
-            both blank to use break-even ROAS from the margins above
-            {recTarget?.breakEvenRoas != null ? ` (currently ${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A target
-            CPA is converted to ROAS using your 30-day average order value
+            both blank to use the brand&apos;s own best recent blended ROAS (the better of the last 30 or 60 days
+            {recTarget?.baselineRoas != null ? `, currently ${recTarget.baselineRoas.toFixed(2)}x` : ""}), never below
+            break-even from the margins above
+            {recTarget?.breakEvenRoas != null ? ` (${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A target CPA is
+            converted to ROAS using your 30-day average order value
             {recTarget?.aov != null ? ` (${recTarget.aov.toFixed(2)})` : ""}.
           </p>
           <div className="flex flex-wrap items-end gap-4">

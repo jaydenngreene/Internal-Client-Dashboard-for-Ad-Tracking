@@ -11,8 +11,8 @@ import {
   EntityPerf,
   salesOf,
 } from './recommendations/performance'
-import { getClientTarget, ClientTarget } from './recommendations/targets'
-import { budgetVerdict, BudgetVerdict, RULES } from './recommendations/rules'
+import { getClientTarget, ClientTarget, revenueBelowBaseline } from './recommendations/targets'
+import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor } from './recommendations/rules'
 
 // Budget recommendations, rebuilt (2026-12-04). The old version only ever
 // compared a client's single best and single worst campaign over 7 days of
@@ -43,8 +43,12 @@ function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | nu
     `Blended ROAS ${c.verdict.longRoas.toFixed(2)}x over ${RULES.longDays} days (${c.verdict.recentRoas.toFixed(2)}x last ${RULES.recentDays}) ` +
     `vs. ${target.label}; $${c.entity.spend.toFixed(2)} spent for ~${salesOf(c.entity).toFixed(1)} sales.`
   const budget = currentDaily !== null ? ` Current budget $${currentDaily.toFixed(2)}/day.` : ''
+  const pace =
+    revenueBelowBaseline(target) && target.revenuePace30d !== null && target.baselineMonthlyRevenue !== null
+      ? ` Revenue is pacing $${Math.round(target.revenuePace30d).toLocaleString('en-US')}/mo vs. a $${Math.round(target.baselineMonthlyRevenue).toLocaleString('en-US')} baseline; scaling winners helps close that gap.`
+      : ''
   return c.verdict.action === 'increase'
-    ? `${name} is beating target with steady CPA. Raise its daily budget ${pct}%. ${evidence}${budget}`
+    ? `${name} is beating target with steady CPA. Raise its daily budget ${pct}%. ${evidence}${budget}${pace}`
     : `${name} is below target on both windows. Cut its daily budget ${pct}%. ${evidence}${budget}`
 }
 
@@ -77,7 +81,11 @@ export async function detectReallocationOpportunities(): Promise<number> {
       if (!r || r.spend <= 0) return null
       const gate = evaluateGate(costCtx, 'campaign', days, e.spend, Math.round(e.tracedSales))
       if (!gate.passed) return null
-      return budgetVerdict(e, r, target, gate.spendThreshold)
+      const v = budgetVerdict(e, r, target, gate.spendThreshold)
+      // Revenue floor: no cuts on anything still making money while revenue
+      // is pacing below the brand's baseline (rules.ts).
+      if (v?.action === 'decrease' && holdForRevenueFloor(v.longRoas, target)) return null
+      return v
     }
 
     const candidates: Array<Candidate & { ownerId: string; parentName: string | null; currentDaily: number | null }> = []

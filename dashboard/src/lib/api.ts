@@ -2346,7 +2346,9 @@ export function addCustomCost(
 }
 
 // 2026-12-04 — recommendation target + outcome scorecard.
-export type TargetSource = "manual_roas" | "manual_cpa" | "break_even" | "account_average" | "none";
+// Default is "historical": the better of the brand's trailing 30/60-day
+// blended ROAS, floored at break-even when margins are set.
+export type TargetSource = "manual_roas" | "manual_cpa" | "historical" | "break_even" | "none";
 
 export interface RecommendationTarget {
   targetRoas: number | null;
@@ -2354,7 +2356,10 @@ export interface RecommendationTarget {
   source: TargetSource;
   breakEvenRoas: number | null;
   aov: number | null;
-  accountRoas: number | null;
+  baselineWindowDays: 30 | 60 | null;
+  baselineRoas: number | null;
+  baselineMonthlyRevenue: number | null;
+  revenuePace30d: number | null;
   label: string;
 }
 

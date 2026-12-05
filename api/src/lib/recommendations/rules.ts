@@ -11,10 +11,11 @@ import { ClientTarget } from './targets'
 export const RULES = {
   longDays: 14,
   recentDays: 7,
-  // Below target by this much on both windows = underperformer. Looser when the
-  // "target" is only the account average (not a real profit line).
+  // Below target by this much on both windows = underperformer. Looser for the
+  // historical target: it's the brand's BEST recent window, so an ad a little
+  // under it can still be a perfectly fine ad.
   underTolerance: 0.8,
-  underToleranceAccountAvg: 0.6,
+  underToleranceHistorical: 0.7,
   // Pause: needs >= this many target-CPAs of spend in the long window. At 3,
   // an ad truly performing at target would show zero sales only ~5% of the
   // time (Poisson), so a 0-sale flag is real evidence, not bad luck. (2 was
@@ -47,7 +48,7 @@ function minSpend(target: ClientTarget, multiples: number, fallbackThreshold: nu
 }
 
 function tolerance(target: ClientTarget): number {
-  return target.source === 'account_average' ? RULES.underToleranceAccountAvg : RULES.underTolerance
+  return target.source === 'historical' ? RULES.underToleranceHistorical : RULES.underTolerance
 }
 
 // gateSpendThreshold: the existing data-sufficiency gate's spend bar (3x the
@@ -99,6 +100,23 @@ export function budgetVerdict(long: EntityPerf, recent: EntityPerf, target: Clie
     return { action: 'decrease', step: RULES.reduceStep, confidence: high ? 'high' : 'medium', longRoas, recentRoas }
   }
   return null
+}
+
+// "Losing money outright": below break-even when margins are known, otherwise
+// below half the target (no margins = no break-even, so use a wide margin of
+// safety rather than assume).
+export function clearlyLosing(roas: number, target: ClientTarget): boolean {
+  if (target.breakEvenRoas !== null) return roas < target.breakEvenRoas
+  return target.targetRoas !== null && roas < target.targetRoas * 0.5
+}
+
+// Revenue floor (user decision 2026-12-04): keep revenue at or above what the
+// brand already did. While revenue is pacing below its baseline, pauses and
+// budget cuts are held back unless the entity is clearly losing money:
+// cutting something profitable would deepen the revenue gap.
+export function holdForRevenueFloor(roas: number, target: ClientTarget): boolean {
+  const below = target.baselineMonthlyRevenue !== null && target.revenuePace30d !== null && target.revenuePace30d < target.baselineMonthlyRevenue
+  return below && !clearlyLosing(roas, target)
 }
 
 // Outcome verdict for a confirmed recommendation: did profit in the scope

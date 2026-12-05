@@ -12,7 +12,7 @@ import {
   salesOf,
 } from '../../lib/recommendations/performance'
 import { getClientTarget } from '../../lib/recommendations/targets'
-import { shouldPause, RULES } from '../../lib/recommendations/rules'
+import { shouldPause, RULES, holdForRevenueFloor } from '../../lib/recommendations/rules'
 
 // Pause candidates, rebuilt (2026-12-04). Replaces the old one-day check in
 // anomalyDetection ("yesterday's ROAS < 50% of its own 7-day average, $10+
@@ -55,6 +55,9 @@ export async function detectPauseCandidates(): Promise<number> {
       if (!gate.passed) continue
       const verdict = shouldPause(ad, r, target, gate.spendThreshold)
       if (!verdict) continue
+      // Revenue floor: don't pause an ad that's still making money while
+      // revenue is pacing below the brand's baseline (rules.ts).
+      if (holdForRevenueFloor(verdict.longRoas, target)) continue
       stillFlagged.add(`${ad.platform}::${ad.adId}`)
 
       const blendedRev = revenueOf(ad)

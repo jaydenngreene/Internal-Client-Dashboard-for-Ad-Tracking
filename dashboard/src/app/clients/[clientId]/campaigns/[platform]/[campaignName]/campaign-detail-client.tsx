@@ -16,7 +16,6 @@ import {
 } from "@/lib/api";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { useDateRangeState } from "@/lib/date-range";
-import { InsightsPanel } from "@/components/insights-panel";
 import { StatTile } from "@/components/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { RoleBadge } from "@/components/role-badge";
@@ -287,14 +286,6 @@ export function CampaignDetailClient({
               <StatTile label="CPM" value={data.kpis.cpm === null ? "-" : formatCurrency(data.kpis.cpm)} />
             )}
           </div>
-
-          <InsightsPanel
-            clientId={clientId}
-            scope={{ type: "campaign", platform, campaignName }}
-            queryKeyExtra={["campaign", platform, campaignName]}
-            title="Campaign Insight"
-            compact
-          />
 
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">

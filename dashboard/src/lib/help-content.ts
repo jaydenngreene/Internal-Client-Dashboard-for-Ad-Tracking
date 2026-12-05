@@ -90,15 +90,10 @@ export const HELP_SECTIONS: HelpSection[] = [
         ],
       },
       {
-        slug: "insights",
-        title: "Insights",
-        purpose: "AI-generated, plain-language recommendations, scoped to the whole account or one platform. Click into any campaign for its own campaign- and creative-level insight.",
-        howToUse: "Insights are generated on demand, not automatically refreshed overnight. Click \"Generate insights\" (or \"Regenerate\") to get a fresh read.",
-      },
-      {
-        slug: "chat",
-        title: "Gojo",
-        purpose: "This app's AI assistant. Ask it a plain-English question about this client's performance and it queries real data live to answer, it doesn't guess or hallucinate numbers, every answer is backed by an actual query.",
+        slug: "export",
+        title: "Data Export",
+        purpose: "Download every number Kado has for this client in a date range, as a zip of spreadsheets (CSV) plus a README that explains each file. Built to drop into a Claude project for that client so you can ask questions about the data there.",
+        howToUse: "Pick a preset (7/14/30/90 days...) or a custom range, then Download. Customer emails and phone numbers are never included; repeat customers share an anonymous customer ID.",
       },
       {
         slug: "campaigns",

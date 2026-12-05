@@ -24,7 +24,6 @@ import { StatLabel } from "@/components/stat-label";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { StatChartCard } from "@/components/stat-chart-card";
 import { DonutChart } from "@/components/donut-chart";
-import { InsightsPanel } from "@/components/insights-panel";
 import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -807,19 +806,7 @@ export function OverviewClient({ clientId }: { clientId: string }) {
 
           <ForecastSection clientId={clientId} />
 
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            <BestPerformingCard clientId={clientId} range={range} goal={goal} />
-            <Card className="px-4">
-              <InsightsPanel
-                clientId={clientId}
-                scope={{ type: "client" }}
-                queryKeyExtra={["client"]}
-                title="Insights"
-                compact
-                viewAllHref={`/clients/${clientId}/insights`}
-              />
-            </Card>
-          </div>
+          <BestPerformingCard clientId={clientId} range={range} goal={goal} />
         </>
       )}
     </div>

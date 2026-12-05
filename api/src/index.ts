@@ -38,14 +38,13 @@ import { notificationsRoutes } from './routes/notifications'
 import { creativeTagRoutes } from './routes/creativeTags'
 import { budgetReallocationRoutes } from './routes/budgetReallocation'
 import { recommendationRoutes } from './routes/recommendations'
-import { chatRoutes } from './routes/chat'
+import { dataExportRoutes } from './routes/dataExport'
 import { geoLiftRoutes } from './routes/geoLift'
 import { auditLogRoutes } from './routes/auditLogRoutes'
 import { customCostsRoutes } from './routes/customCosts'
 import { shopifyImportRoutes } from './routes/shopifyImport'
 import { tagRoutes, trackTagRoutes } from './routes/tags'
 import { audienceSyncRoutes } from './routes/audienceSync'
-import { insightsRoutes } from './routes/insights'
 import { journeyRoutes } from './routes/journey'
 import { jobRoutes } from './routes/jobs'
 import { authRoutes } from './routes/auth'
@@ -223,13 +222,12 @@ app.register(
     instance.register(creativeTagRoutes)
     instance.register(budgetReallocationRoutes)
     instance.register(recommendationRoutes)
-    instance.register(chatRoutes)
+    instance.register(dataExportRoutes)
     instance.register(geoLiftRoutes)
     instance.register(customCostsRoutes)
     instance.register(shopifyImportRoutes)
     instance.register(tagRoutes)
     instance.register(audienceSyncRoutes)
-    instance.register(insightsRoutes)
     instance.register(journeyRoutes)
     instance.register(notificationsRoutes)
     instance.register(jobRoutes)

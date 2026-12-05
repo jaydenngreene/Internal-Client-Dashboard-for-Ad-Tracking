@@ -774,45 +774,6 @@ export function confirmBudgetReallocation(id: string): Promise<BudgetReallocatio
   });
 }
 
-// Step 51 — conversational AI chat, one thread per client. Claude answers using
-// real live-queried data via tool-use, never guesses.
-// One entry per tool Gojo actually called while answering this turn - rendered as
-// a real inline stat tile or mini table next to the prose answer, the same
-// "answer with a rendered widget, not just text" pattern behind Triple Whale's
-// Moby (the actual differentiator researchers point to, not the chat surface
-// itself). Shapes match api/src/lib/chatTools.ts's five tools exactly.
-export interface ChatToolCall {
-  tool: "get_overview_metrics" | "get_campaign_breakdown" | "get_ltv_summary" | "get_budget_pacing" | "get_forecast";
-  input: Record<string, unknown>;
-  result: Record<string, unknown>;
-}
-
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  tool_calls: ChatToolCall[] | null;
-  created_at: string;
-}
-
-export function getChatHistory(clientId: string): Promise<ChatMessage[]> {
-  return fetchJson<ChatMessage[]>(`/clients/${clientId}/chat`);
-}
-
-export function sendChatMessage(clientId: string, message: string): Promise<{ answer: string }> {
-  return apiRequest(`${API_URL}/clients/${clientId}/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  }).then(async (res) => {
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error ?? `Request failed (${res.status})`);
-    }
-    return res.json();
-  });
-}
-
 // Step 52 — Media Mix Modeling via a straightforward multiple linear regression
 // (not Bayesian MMM+ with adstock/saturation curves). rSquared/sampleSizeDays are
 // always shown alongside the coefficients so a low-confidence fit is visible.
@@ -1251,62 +1212,6 @@ export const saveSquareIntegration = (clientId: string, body: { signature_key: s
 
 export const saveGoHighLevelIntegration = (clientId: string, body: { webhook_secret: string }) =>
   postIntegration(clientId, "gohighlevel", body);
-
-// AI Insights — on-demand + cached (not a nightly job), so a stale generated_at is
-// visible to the user rather than silently refreshing overnight.
-export interface Insight {
-  title: string;
-  detail: string;
-  priority: "high" | "medium" | "low";
-  // Phase 1 recommendation guardrails (2026-07-27) — set server-side by the
-  // gate (api/src/lib/recommendationGate.ts), never by the model itself.
-  confidence?: "low" | "medium" | "high" | null;
-  daysLive?: number;
-  // true means the gate failed and generation was skipped entirely — this is
-  // the only item in the array, standing in for a real recommendation.
-  insufficientData?: boolean;
-}
-
-export interface ClientInsights {
-  client_id: string;
-  generated_at: string;
-  insights: Insight[];
-  model: string;
-  error: string | null;
-  scope_type?: "client" | "platform" | "campaign" | "creative";
-  scope_platform?: string | null;
-  scope_key?: string | null;
-}
-
-export type InsightScope =
-  | { type: "client" }
-  | { type: "platform"; platform: string }
-  | { type: "campaign"; platform: string; campaignName: string }
-  | { type: "creative"; platform: string; campaignName: string; creativeName: string };
-
-function scopeQuery(scope?: InsightScope): string {
-  if (!scope || scope.type === "client") return "";
-  const params = new URLSearchParams({ scope: scope.type, platform: scope.platform });
-  if (scope.type === "campaign" || scope.type === "creative") params.set("campaign", scope.campaignName);
-  if (scope.type === "creative") params.set("creative", scope.creativeName);
-  return `?${params.toString()}`;
-}
-
-export function getInsights(clientId: string, scope?: InsightScope): Promise<ClientInsights | null> {
-  return fetchJson<ClientInsights | null>(`/clients/${clientId}/insights${scopeQuery(scope)}`);
-}
-
-// Bespoke (not mutateJson) — a failed generation still returns a real, displayable
-// ClientInsights row (insights: [], error: "..."), same "the body is the real state
-// even on a non-2xx" pattern as confirmPauseCandidate/confirmBudgetReallocation.
-// Resolves instead of throwing so the caller's onSuccess can cache it directly and
-// the panel shows the real failure reason instead of silently keeping the stale
-// pre-attempt state.
-export function regenerateInsights(clientId: string, scope?: InsightScope): Promise<ClientInsights> {
-  return apiRequest(`${API_URL}/clients/${clientId}/insights/regenerate${scopeQuery(scope)}`, { method: "POST" }).then(
-    (res) => res.json()
-  );
-}
 
 export interface DateRange {
   from: string;
@@ -2398,4 +2303,27 @@ export interface RecommendationOutcomeSummary {
 
 export function getRecommendationOutcomes(clientId: string): Promise<RecommendationOutcomeSummary> {
   return fetchJson<RecommendationOutcomeSummary>(`/clients/${clientId}/recommendation-outcomes`);
+}
+
+// 2026-12-04 — Data Export: zip of CSVs + README for one client and range.
+// Fetched as a blob (the auth header can't ride on a plain link) and saved via
+// a temporary object URL.
+export async function downloadClientExport(clientId: string, range: DateRange): Promise<string> {
+  const res = await apiRequest(`${API_URL}/clients/${clientId}/export${rangeQuery(range)}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `Export failed (${res.status})`);
+  }
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `kado-export-${range.from}_to_${range.to}.zip`;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
 }

@@ -13,7 +13,6 @@ import {
   generateCreativeTagsFor,
 } from "@/lib/api";
 import { useDateRangeState } from "@/lib/date-range";
-import { InsightsPanel } from "@/components/insights-panel";
 import { StatTile } from "@/components/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -292,14 +291,6 @@ export function CreativeDetailClient({
               <StatTile label="CPM" value={data.kpis.cpm === null ? "-" : formatCurrency(data.kpis.cpm)} />
             )}
           </div>
-
-          <InsightsPanel
-            clientId={clientId}
-            scope={{ type: "creative", platform, campaignName, creativeName }}
-            queryKeyExtra={["creative", platform, campaignName, creativeName]}
-            title="Creative Insight"
-            compact
-          />
 
           <Card className="px-4">
             <CardHeader className="px-0">

@@ -14,19 +14,7 @@ import { NAV_SECTIONS, type NavItem } from "@/lib/nav-items";
 const navLinkBase =
   "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar";
 
-// The Gojo AI assistant gets its own branded orb everywhere it's referenced
-// instead of a generic lucide glyph — same reasoning as Kado getting its own
-// mark: an AI feature this central deserves to look like a distinct product
-// moment, not just another nav row (matches how Hyros AI, ChatGPT, etc. give
-// their assistant its own avatar separate from the host app's icon).
 function NavIcon({ item }: { item: NavItem }) {
-  if (item.slug === "chat") {
-    return (
-      <span className="size-3.5 shrink-0 overflow-hidden rounded-full">
-        <img src="/gojo-logo.png" alt="" className="size-full object-cover" />
-      </span>
-    );
-  }
   const Icon = item.icon;
   return <Icon className="size-3.5 shrink-0" strokeWidth={2} />;
 }

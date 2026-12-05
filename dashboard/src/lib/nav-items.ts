@@ -1,7 +1,6 @@
 import {
   LayoutDashboard,
-  Lightbulb,
-  Bot,
+  Download,
   Megaphone,
   Filter,
   ChartNoAxesCombined,
@@ -55,8 +54,6 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "Reports",
     items: [
       { slug: "overview", label: "Overview", icon: LayoutDashboard, enabled: true },
-      { slug: "insights", label: "Insights", icon: Lightbulb, enabled: true },
-      { slug: "chat", label: "Gojo", icon: Bot, enabled: true },
       // Creative Patterns and Data-Driven Attribution used to be separate nav
       // items here — folded into Campaigns (2026-08-01 nav consolidation) as
       // cards on its Creative and Campaign tabs respectively, same "same
@@ -67,6 +64,10 @@ export const NAV_SECTIONS: NavSection[] = [
       // below, just a single place to see everything at once instead of
       // hopping between them.
       { slug: "full-report", label: "Full Report", icon: FileText, enabled: true, group: "Reporting" },
+      // 2026-12-04 — replaces Gojo (AI chat/insights, removed to avoid API
+      // credits): download every number for a date range as a zip of CSVs to
+      // load into a Claude project and ask questions there.
+      { slug: "export", label: "Data Export", icon: Download, enabled: true, group: "Reporting" },
       { slug: "campaigns", label: "Campaigns", icon: Megaphone, enabled: true, group: "Reporting" },
       { slug: "funnel", label: "Funnel", icon: Filter, enabled: true, group: "Reporting" },
       { slug: "mmm", label: "Media Mix Model", icon: ChartNoAxesCombined, enabled: true, group: "Reporting" },

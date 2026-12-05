@@ -24,7 +24,10 @@ const JOB_LABEL: Record<string, string> = {
   warehouse_export: "BigQuery warehouse export",
   klaviyo_sync: "Klaviyo campaign sync",
   creative_fatigue: "Creative fatigue detection",
-  budget_reallocation: "Budget reallocation detection",
+  budget_reallocation: "Budget recommendations",
+  pause_candidates: "Pause candidate detection",
+  recommendation_outcomes: "Recommendation outcome scoring",
+  cost_per_purchase_refresh: "Cost-per-purchase refresh",
   tracking_health: "Tracking health checks",
 };
 

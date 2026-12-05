@@ -12,6 +12,8 @@ import { detectCreativeFatigue } from '../jobs/creativeFatigue/run'
 import { refreshCostPerPurchase } from '../jobs/costPerPurchase/run'
 import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
 import { detectReallocationOpportunities } from '../lib/budgetReallocation'
+import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
+import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
@@ -93,6 +95,20 @@ export function startScheduledJobs(): void {
   cron.schedule('50 6 * * *', () => {
     console.log('[scheduler] refreshing cost-per-purchase (recommendation gate)')
     runAndRecord('cost_per_purchase_refresh', refreshCostPerPurchase)
+  })
+
+  // Pause candidates (2026-12-04 rebuild, split out of anomaly detection):
+  // 14/7-day blended ROAS vs the client's target, after the cost-per-purchase
+  // refresh above so the data gate reads today's figure.
+  cron.schedule('2 7 * * *', () => {
+    console.log('[scheduler] running pause candidate detection')
+    runAndRecord('pause_candidates', detectPauseCandidates)
+  })
+
+  // Scores confirmed recommendations once their 7-day after-window has passed.
+  cron.schedule('20 7 * * *', () => {
+    console.log('[scheduler] evaluating recommendation outcomes')
+    runAndRecord('recommendation_outcomes', evaluateRecommendationOutcomes)
   })
 
   // Same 7am slot as anomaly detection — both are "daily creative/campaign health

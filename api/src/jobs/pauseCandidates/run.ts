@@ -1,0 +1,138 @@
+import { db } from '../../db'
+import { sendAlert } from '../../lib/alerts'
+import { getCostContext, evaluateGate } from '../../lib/recommendationGate'
+import {
+  getWindowPerformance,
+  getDaysLiveMaps,
+  windowEndingYesterday,
+  clientWindow,
+  getClientTimezone,
+  clientsWithSpend,
+  revenueOf,
+  salesOf,
+} from '../../lib/recommendations/performance'
+import { getClientTarget } from '../../lib/recommendations/targets'
+import { shouldPause, RULES } from '../../lib/recommendations/rules'
+
+// Pause candidates, rebuilt (2026-12-04). Replaces the old one-day check in
+// anomalyDetection ("yesterday's ROAS < 50% of its own 7-day average, $10+
+// spend"), which judged ads on a single day with no sales minimum, on
+// click-traced revenue only, against the ad's own past instead of whether it
+// makes money. Now an ad is flagged only when ALL of these hold:
+//   - it passes the data-sufficiency gate (recommendationGate.ts)
+//   - its BLENDED ROAS is below the client's target (targets.ts) on both the
+//     last 14 days and the last 7 days
+//   - it spent at least 2x the target CPA in those 14 days, and is still
+//     actively spending
+// Pending rows are refreshed with the latest numbers each run, and expire
+// automatically once the ad no longer meets the rule.
+export async function detectPauseCandidates(): Promise<number> {
+  // Broad UTC window just to find active clients; each client's real windows
+  // are computed in its own timezone below.
+  const active = windowEndingYesterday(RULES.recentDays + 1, 0)
+  const clientIds = await clientsWithSpend(active.from, active.to)
+
+  let created = 0
+  for (const clientId of clientIds) {
+    const tz = await getClientTimezone(clientId)
+    const long = clientWindow(RULES.longDays, tz)
+    const recent = clientWindow(RULES.recentDays, tz)
+    const [longPerf, recentPerf, target, costCtx, daysLive] = await Promise.all([
+      getWindowPerformance(clientId, long.from, long.to),
+      getWindowPerformance(clientId, recent.from, recent.to),
+      getClientTarget(clientId),
+      getCostContext(clientId),
+      getDaysLiveMaps(clientId),
+    ])
+    if (target.targetRoas === null) continue
+
+    const stillFlagged = new Set<string>()
+    for (const [key, ad] of longPerf.ads) {
+      if (!ad.adId) continue // can't pause what we can't address
+      const r = recentPerf.ads.get(key)
+      if (!r) continue
+      const gate = evaluateGate(costCtx, 'creative', daysLive.ads.get(key) ?? 0, ad.spend, Math.round(ad.tracedSales))
+      if (!gate.passed) continue
+      const verdict = shouldPause(ad, r, target, gate.spendThreshold)
+      if (!verdict) continue
+      stillFlagged.add(`${ad.platform}::${ad.adId}`)
+
+      const blendedRev = revenueOf(ad)
+      const shortfall = Math.max(ad.spend * target.targetRoas - blendedRev, 0)
+      const reason =
+        `Blended ROAS ${verdict.longRoas.toFixed(2)}x over the last ${RULES.longDays} days ` +
+        `(${verdict.recentRoas.toFixed(2)}x in the last ${RULES.recentDays}) vs. ${target.label}. ` +
+        `$${ad.spend.toFixed(2)} spent for ~${salesOf(ad).toFixed(1)} sales.`
+
+      const { rows } = await db.query<{ inserted: boolean }>(
+        `INSERT INTO pause_candidates
+           (client_id, platform, ad_id, ad_name, campaign_id, campaign_name, adset_id, adset_name, reason,
+            daily_spend, daily_revenue, baseline_roas, window_days, spend, blended_revenue, traced_revenue, blended_sales,
+            roas, recent_roas, target_roas, target_source, confidence, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW())
+         ON CONFLICT (client_id, platform, ad_id) WHERE status = 'pending' DO UPDATE SET
+           reason = EXCLUDED.reason, daily_spend = EXCLUDED.daily_spend, daily_revenue = EXCLUDED.daily_revenue,
+           baseline_roas = EXCLUDED.baseline_roas, window_days = EXCLUDED.window_days, spend = EXCLUDED.spend,
+           blended_revenue = EXCLUDED.blended_revenue, traced_revenue = EXCLUDED.traced_revenue,
+           blended_sales = EXCLUDED.blended_sales, roas = EXCLUDED.roas, recent_roas = EXCLUDED.recent_roas,
+           target_roas = EXCLUDED.target_roas, target_source = EXCLUDED.target_source,
+           confidence = EXCLUDED.confidence, updated_at = NOW()
+         RETURNING (xmax = 0) AS inserted`,
+        [
+          clientId,
+          ad.platform,
+          ad.adId,
+          ad.adName,
+          ad.campaignId,
+          ad.campaignName,
+          ad.adsetId,
+          ad.adsetName,
+          reason,
+          ad.spend / RULES.longDays,
+          blendedRev / RULES.longDays,
+          target.targetRoas,
+          RULES.longDays,
+          ad.spend,
+          blendedRev,
+          ad.tracedRevenue,
+          salesOf(ad),
+          verdict.longRoas,
+          verdict.recentRoas,
+          target.targetRoas,
+          target.source,
+          verdict.confidence,
+        ]
+      )
+      if (rows[0]?.inserted) {
+        created++
+        await sendAlert(
+          clientId,
+          'Ad flagged for review',
+          `"${ad.adName ?? ad.adId}" (${ad.campaignName ?? 'no campaign'}) is below target: ${verdict.longRoas.toFixed(2)}x blended ROAS over ${RULES.longDays} days, about $${shortfall.toFixed(0)} short of target. Review it in Recommendations.`
+        )
+      }
+    }
+
+    // Expire pending candidates that no longer meet the rule.
+    const { rows: pending } = await db.query<{ id: string; platform: string; ad_id: string }>(
+      `SELECT id, platform, ad_id FROM pause_candidates WHERE client_id = $1 AND status = 'pending'`,
+      [clientId]
+    )
+    const stale = pending.filter((p) => !stillFlagged.has(`${p.platform}::${p.ad_id}`)).map((p) => p.id)
+    if (stale.length > 0) {
+      await db.query(
+        `UPDATE pause_candidates SET status = 'expired', resolved_at = NOW() WHERE id = ANY($1::uuid[]) AND status = 'pending'`,
+        [stale]
+      )
+    }
+  }
+
+  // Clients with no spend in the last 7 days: nothing of theirs is still
+  // running, so any pending candidate is moot.
+  await db.query(
+    `UPDATE pause_candidates SET status = 'expired', resolved_at = NOW()
+     WHERE status = 'pending' AND NOT (client_id = ANY($1::uuid[]))`,
+    [clientIds]
+  )
+  return created
+}

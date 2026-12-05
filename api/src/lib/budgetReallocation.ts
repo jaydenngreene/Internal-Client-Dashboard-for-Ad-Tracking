@@ -1,133 +1,203 @@
 import { db } from '../db'
+import { getCostContext, evaluateGate } from './recommendationGate'
+import { getDailyBudgetBase } from './adBudget'
+import {
+  getWindowPerformance,
+  getDaysLiveMaps,
+  windowEndingYesterday,
+  clientWindow,
+  getClientTimezone,
+  clientsWithSpend,
+  EntityPerf,
+  salesOf,
+} from './recommendations/performance'
+import { getClientTarget, ClientTarget } from './recommendations/targets'
+import { budgetVerdict, BudgetVerdict, RULES } from './recommendations/rules'
 
-// Detects a within-platform ROAS gap between two of a client's own campaigns —
-// a winner (high ROAS, room to scale) and a loser (low ROAS, spend that could be
-// better used elsewhere) — and suggests shifting a modest slice of the loser's
-// daily spend to the winner. Confirm-first by explicit user decision (same
-// reasoning as Step 35's pause candidates): this only ever creates a suggestion,
-// never moves budget itself.
-const MIN_DAILY_SPEND = 20 // ignore campaigns too small to make a meaningful comparison
-const ROAS_GAP_MULTIPLE = 1.5 // winner's ROAS must be at least 1.5x the loser's
-const SHIFT_PERCENT = 0.2 // suggest moving 20% of the loser's average daily spend
+// Budget recommendations, rebuilt (2026-12-04). The old version only ever
+// compared a client's single best and single worst campaign over 7 days of
+// click-traced ROAS (winner >= 1.5x loser) and suggested moving 20% between
+// them: no data gate, no sales minimum, no idea whether either campaign was
+// actually profitable, no ad sets, and it failed outright on any ad-set-budget
+// (ABO) campaign. Now:
+//   - every campaign AND ad set is judged against the client's target
+//     (targets.ts) on blended ROAS, 14-day and 7-day windows (rules.ts)
+//   - scale-ups need real sales and a stable CPA (not already saturating)
+//   - the recommendation lands on whichever object actually owns the daily
+//     budget: the campaign (CBO) or its ad sets (ABO), looked up live
+//   - increases/decreases are standalone and capped at 15-20% per step (big
+//     jumps push Meta back into learning)
+// Pending rows refresh each run and expire once they no longer apply.
 
-interface CampaignPerf {
-  client_id: string
-  platform: string
-  campaign_id: string
-  campaign_name: string | null
-  avgDailyCost: number
-  avgDailyRevenue: number
-  roas: number | null
+interface Candidate {
+  entity: EntityPerf
+  recent: EntityPerf
+  level: 'campaign' | 'adset'
+  verdict: BudgetVerdict
 }
 
-function normalizeSource(s: string): string {
-  return s.trim().toLowerCase().replace(/_ads$/, '')
-}
-
-async function getCampaignPerformance(sinceDate: string, untilDate: string, days: number): Promise<CampaignPerf[]> {
-  const { rows } = await db.query<{
-    client_id: string
-    platform: string
-    campaign_id: string
-    campaign_name: string | null
-    cost: string
-  }>(
-    `SELECT client_id, platform, campaign_id, MAX(campaign_name) AS campaign_name, SUM(spend) AS cost
-     FROM ad_costs WHERE date BETWEEN $1 AND $2 AND campaign_id IS NOT NULL
-     GROUP BY client_id, platform, campaign_id`,
-    [sinceDate, untilDate]
-  )
-
-  const perf: CampaignPerf[] = []
-  for (const r of rows) {
-    const avgDailyCost = parseFloat(r.cost) / days
-    if (avgDailyCost < MIN_DAILY_SPEND) continue
-
-    const { rows: revRows } = await db.query<{ total: string }>(
-      `SELECT COALESCE(SUM(a.attributed_revenue), 0) AS total
-       FROM attributions a
-       JOIN sessions s ON s.id = a.session_id
-       JOIN purchases p ON p.id = a.purchase_id
-       WHERE a.client_id = $1 AND p.purchased_at::date BETWEEN $2 AND $3
-         AND LOWER(REGEXP_REPLACE(s.utm_source, '_ads$', '')) = $4
-         -- A client's ad URLs can carry Meta's raw {{campaign.id}} in utm_campaign
-         -- instead of the name (confirmed live) - match directly against the id we
-         -- already have (r.campaign_id) as well as the resolved name.
-         AND (LOWER(TRIM(s.utm_campaign)) = (SELECT LOWER(TRIM(MAX(campaign_name))) FROM ad_costs WHERE client_id = $1 AND platform = $5 AND campaign_id = $6)
-              OR s.utm_campaign = $6)`,
-      [r.client_id, sinceDate, untilDate, normalizeSource(r.platform), r.platform, r.campaign_id]
-    )
-    const avgDailyRevenue = parseFloat(revRows[0].total) / days
-
-    perf.push({
-      client_id: r.client_id,
-      platform: r.platform,
-      campaign_id: r.campaign_id,
-      campaign_name: r.campaign_name,
-      avgDailyCost,
-      avgDailyRevenue,
-      roas: avgDailyCost > 0 ? avgDailyRevenue / avgDailyCost : null,
-    })
-  }
-  return perf
+function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null): string {
+  const name = c.level === 'campaign' ? c.entity.campaignName ?? c.entity.campaignId : c.entity.adsetName ?? c.entity.adsetId
+  const pct = Math.round(c.verdict.step * 100)
+  const evidence =
+    `Blended ROAS ${c.verdict.longRoas.toFixed(2)}x over ${RULES.longDays} days (${c.verdict.recentRoas.toFixed(2)}x last ${RULES.recentDays}) ` +
+    `vs. ${target.label}; $${c.entity.spend.toFixed(2)} spent for ~${salesOf(c.entity).toFixed(1)} sales.`
+  const budget = currentDaily !== null ? ` Current budget $${currentDaily.toFixed(2)}/day.` : ''
+  return c.verdict.action === 'increase'
+    ? `${name} is beating target with steady CPA. Raise its daily budget ${pct}%. ${evidence}${budget}`
+    : `${name} is below target on both windows. Cut its daily budget ${pct}%. ${evidence}${budget}`
 }
 
 export async function detectReallocationOpportunities(): Promise<number> {
-  const until = new Date()
-  until.setUTCDate(until.getUTCDate() - 1)
-  const since = new Date(until)
-  since.setUTCDate(since.getUTCDate() - 6) // trailing 7 days
-  const days = 7
+  // Broad UTC window just to find active clients; each client's real windows
+  // are computed in its own timezone below.
+  const active = windowEndingYesterday(RULES.recentDays + 1, 0)
+  const clientIds = await clientsWithSpend(active.from, active.to)
+  let created = 0
 
-  const perf = await getCampaignPerformance(since.toISOString().slice(0, 10), until.toISOString().slice(0, 10), days)
+  for (const clientId of clientIds) {
+    const tz = await getClientTimezone(clientId)
+    const long = clientWindow(RULES.longDays, tz)
+    const recent = clientWindow(RULES.recentDays, tz)
+    const [longPerf, recentPerf, target, costCtx, daysLive, integrations] = await Promise.all([
+      getWindowPerformance(clientId, long.from, long.to),
+      getWindowPerformance(clientId, recent.from, recent.to),
+      getClientTarget(clientId),
+      getCostContext(clientId),
+      getDaysLiveMaps(clientId),
+      db.query<{ platform: string; config: Record<string, string> }>(
+        `SELECT platform, config FROM client_integrations WHERE client_id = $1`,
+        [clientId]
+      ),
+    ])
+    if (target.targetRoas === null) continue
+    const configByPlatform = new Map(integrations.rows.map((r) => [r.platform, r.config]))
 
-  // Group by client+platform — reallocation only ever happens within the same
-  // platform (you can't move Facebook budget into a Google campaign).
-  const byClientPlatform = new Map<string, CampaignPerf[]>()
-  for (const p of perf) {
-    if (p.roas === null) continue
-    const key = `${p.client_id}::${p.platform}`
-    if (!byClientPlatform.has(key)) byClientPlatform.set(key, [])
-    byClientPlatform.get(key)!.push(p)
-  }
+    const judge = (e: EntityPerf, r: EntityPerf | undefined, days: number): BudgetVerdict | null => {
+      if (!r || r.spend <= 0) return null
+      const gate = evaluateGate(costCtx, 'campaign', days, e.spend, Math.round(e.tracedSales))
+      if (!gate.passed) return null
+      return budgetVerdict(e, r, target, gate.spendThreshold)
+    }
 
-  let flagged = 0
-  for (const campaigns of byClientPlatform.values()) {
-    if (campaigns.length < 2) continue
-    const sorted = [...campaigns].sort((a, b) => (b.roas ?? 0) - (a.roas ?? 0))
-    const winner = sorted[0]
-    const loser = sorted[sorted.length - 1]
-    if (winner.campaign_id === loser.campaign_id) continue
-    if (!winner.roas || !loser.roas || loser.roas <= 0) continue
-    if (winner.roas < loser.roas * ROAS_GAP_MULTIPLE) continue
+    const candidates: Array<Candidate & { ownerId: string; parentName: string | null; currentDaily: number | null }> = []
 
-    const shiftAmount = Math.round(loser.avgDailyCost * SHIFT_PERCENT * 100) / 100
-    if (shiftAmount <= 0) continue
+    for (const [cKey, camp] of longPerf.campaigns) {
+      if (!camp.campaignId) continue
+      const campVerdict = judge(camp, recentPerf.campaigns.get(cKey), daysLive.campaigns.get(cKey) ?? 0)
+      const setVerdicts: Candidate[] = []
+      for (const [sKey, set] of longPerf.adsets) {
+        if (set.campaignId !== camp.campaignId || set.platform !== camp.platform || !set.adsetId) continue
+        const r = recentPerf.adsets.get(sKey)
+        const v = judge(set, r, daysLive.adsets.get(sKey) ?? 0)
+        if (v && r) setVerdicts.push({ entity: set, recent: r, level: 'adset', verdict: v })
+      }
+      if (!campVerdict && setVerdicts.length === 0) continue
 
-    const reasoning =
-      `${winner.campaign_name ?? winner.campaign_id} is returning ${winner.roas.toFixed(2)}x ROAS vs. ` +
-      `${loser.campaign_name ?? loser.campaign_id}'s ${loser.roas.toFixed(2)}x over the last ${days} days. ` +
-      `Suggest shifting $${shiftAmount.toFixed(2)}/day of daily budget from the underperformer to the winner.`
+      const config = configByPlatform.get(camp.platform)
+      if (camp.platform !== 'facebook_ads' || !config?.access_token) {
+        // Can't look up where the budget lives: campaign-level advice only.
+        if (campVerdict) {
+          candidates.push({ entity: camp, recent: recentPerf.campaigns.get(cKey)!, level: 'campaign', verdict: campVerdict, ownerId: camp.campaignId, parentName: null, currentDaily: null })
+        }
+        continue
+      }
 
-    const { rowCount } = await db.query(
-      `INSERT INTO budget_reallocation_suggestions
-         (client_id, platform, from_campaign_id, from_campaign_name, from_roas, to_campaign_id, to_campaign_name, to_roas, suggested_shift_amount, reasoning)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       ON CONFLICT (client_id, platform, from_campaign_id, to_campaign_id) WHERE status = 'pending' DO NOTHING`,
-      [
-        winner.client_id,
-        winner.platform,
-        loser.campaign_id,
-        loser.campaign_name,
-        loser.roas,
-        winner.campaign_id,
-        winner.campaign_name,
-        winner.roas,
-        shiftAmount,
-        reasoning,
-      ]
+      try {
+        const campBudget = await getDailyBudgetBase(clientId, config, camp.campaignId)
+        if (campBudget.daily !== null) {
+          // CBO: the campaign owns the budget.
+          if (campVerdict) {
+            candidates.push({ entity: camp, recent: recentPerf.campaigns.get(cKey)!, level: 'campaign', verdict: campVerdict, ownerId: camp.campaignId, parentName: null, currentDaily: campBudget.daily })
+          }
+        } else if (!campBudget.hasLifetimeBudget) {
+          // ABO: each ad set owns its own budget.
+          for (const sv of setVerdicts) {
+            const setBudget = await getDailyBudgetBase(clientId, config, sv.entity.adsetId!)
+            if (setBudget.daily === null) continue // lifetime-budget ad set
+            candidates.push({ ...sv, ownerId: sv.entity.adsetId!, parentName: camp.campaignName, currentDaily: setBudget.daily })
+          }
+        }
+      } catch (err) {
+        console.warn(`[budget-recs] budget lookup failed for campaign ${camp.campaignId}:`, err instanceof Error ? err.message : err)
+      }
+    }
+
+    const stillFlagged = new Set<string>()
+    for (const c of candidates) {
+      const isIncrease = c.verdict.action === 'increase'
+      const fromId = isIncrease ? null : c.ownerId
+      const toId = isIncrease ? c.ownerId : null
+      const name = c.level === 'campaign' ? c.entity.campaignName : c.entity.adsetName
+      stillFlagged.add(`${c.entity.platform}::${c.verdict.action}::${c.ownerId}`)
+      const delta = c.currentDaily !== null ? c.currentDaily * c.verdict.step : 0
+      const suggested = c.currentDaily !== null ? c.currentDaily + (isIncrease ? delta : -delta) : null
+      const roas = c.verdict.longRoas
+
+      const { rows } = await db.query<{ inserted: boolean }>(
+        `INSERT INTO budget_reallocation_suggestions
+           (client_id, platform, kind, level, from_campaign_id, from_campaign_name, from_roas, from_parent_name, from_spend,
+            to_campaign_id, to_campaign_name, to_roas, to_parent_name, to_spend,
+            suggested_shift_amount, current_daily_budget, suggested_daily_budget, step_percent,
+            target_roas, target_source, confidence, reasoning, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW())
+         ON CONFLICT (client_id, platform, kind, (COALESCE(from_campaign_id, '')), (COALESCE(to_campaign_id, ''))) WHERE status = 'pending'
+         DO UPDATE SET
+           level = EXCLUDED.level, from_roas = EXCLUDED.from_roas, to_roas = EXCLUDED.to_roas,
+           from_spend = EXCLUDED.from_spend, to_spend = EXCLUDED.to_spend,
+           suggested_shift_amount = EXCLUDED.suggested_shift_amount, current_daily_budget = EXCLUDED.current_daily_budget,
+           suggested_daily_budget = EXCLUDED.suggested_daily_budget, step_percent = EXCLUDED.step_percent,
+           target_roas = EXCLUDED.target_roas, target_source = EXCLUDED.target_source,
+           confidence = EXCLUDED.confidence, reasoning = EXCLUDED.reasoning, updated_at = NOW()
+         RETURNING (xmax = 0) AS inserted`,
+        [
+          clientId,
+          c.entity.platform,
+          c.verdict.action,
+          c.level,
+          fromId,
+          isIncrease ? null : name,
+          isIncrease ? null : roas,
+          isIncrease ? null : c.parentName,
+          isIncrease ? null : c.entity.spend,
+          toId,
+          isIncrease ? name : null,
+          isIncrease ? roas : null,
+          isIncrease ? c.parentName : null,
+          isIncrease ? c.entity.spend : null,
+          Math.round(delta * 100) / 100,
+          c.currentDaily,
+          suggested === null ? null : Math.round(suggested * 100) / 100,
+          c.verdict.step,
+          target.targetRoas,
+          target.source,
+          c.verdict.confidence,
+          reasonFor(c, target, c.currentDaily),
+        ]
+      )
+      if (rows[0]?.inserted) created++
+    }
+
+    // Expire pending rows (including legacy pairwise shifts) that no longer apply.
+    const { rows: pending } = await db.query<{ id: string; platform: string; kind: string; from_campaign_id: string | null; to_campaign_id: string | null }>(
+      `SELECT id, platform, kind, from_campaign_id, to_campaign_id FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'`,
+      [clientId]
     )
-    if (rowCount && rowCount > 0) flagged++
+    const stale = pending
+      .filter((p) => !stillFlagged.has(`${p.platform}::${p.kind}::${p.kind === 'increase' ? p.to_campaign_id : p.from_campaign_id}`) || p.kind === 'shift')
+      .map((p) => p.id)
+    if (stale.length > 0) {
+      await db.query(
+        `UPDATE budget_reallocation_suggestions SET status = 'expired', resolved_at = NOW() WHERE id = ANY($1::uuid[]) AND status = 'pending'`,
+        [stale]
+      )
+    }
   }
-  return flagged
+
+  await db.query(
+    `UPDATE budget_reallocation_suggestions SET status = 'expired', resolved_at = NOW()
+     WHERE status = 'pending' AND NOT (client_id = ANY($1::uuid[]))`,
+    [clientIds]
+  )
+  return created
 }

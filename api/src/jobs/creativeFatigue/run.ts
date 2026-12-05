@@ -1,6 +1,7 @@
 import { db } from '../../db'
 import { getCostContext, evaluateGate, CostContext } from '../../lib/recommendationGate'
 import { GUARDRAIL_CONFIG } from '../../config/recommendationGuardrails'
+import { getWindowPerformance, clientsWithSpend, EntityPerf, revenueOf, salesOf } from '../../lib/recommendations/performance'
 
 // Phase 1 rebuild (2026-07-27) of Step 47's original CTR-only fatigue detector,
 // then hardened in review (2026-07-28 — see docs/ISSUE_LOG.md): a day-scale
@@ -31,8 +32,9 @@ interface AdWindow {
   impressions: number
   clicks: number
   spend: number
-  revenue: number
-  sales: number
+  revenue: number // blended (2026-12-04 rebuild)
+  sales: number // blended
+  tracedSales: number // floor check uses real traced sales, not the scaled figure
   avgFrequency: number | null
 }
 
@@ -44,60 +46,36 @@ function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10)
 }
 
-// One combined query per window: ad_costs for spend/impressions/clicks/frequency,
-// left-joined to attributed revenue/sales via the same utm_content-matches-
-// ad_name-or-ad_id convention every other report/job in this app already uses
-// (reports.ts, anomalyDetection.ts) — kept as a self-contained query here rather
-// than importing those routes' internals, same isolation reasoning this file
-// already stated for its original CTR-only version.
-async function getAdWindow(fromDate: string, toDate: string): Promise<Map<string, AdWindow>> {
-  const { rows } = await db.query<{
-    client_id: string
-    platform: string
-    ad_id: string
-    ad_name: string | null
-    campaign_name: string | null
-    impressions: string
-    clicks: string
-    spend: string
-    avg_frequency: string | null
-    revenue: string
-    sales: string
-  }>(
-    `SELECT
-       ac.client_id, ac.platform, ac.ad_id, MAX(ac.ad_name) AS ad_name, MAX(ac.campaign_name) AS campaign_name,
-       SUM(ac.impressions) AS impressions, SUM(ac.clicks) AS clicks, SUM(ac.spend) AS spend,
-       AVG(ac.frequency) FILTER (WHERE ac.frequency IS NOT NULL) AS avg_frequency,
-       COALESCE(rev.total, 0) AS revenue, COALESCE(rev.sales, 0) AS sales
-     FROM ad_costs ac
-     LEFT JOIN (
-       SELECT a.client_id, s.utm_content, SUM(a.attributed_revenue) AS total, COUNT(DISTINCT a.purchase_id) AS sales
-       FROM attributions a
-       JOIN sessions s ON s.id = a.session_id
-       JOIN purchases p ON p.id = a.purchase_id
-       WHERE p.purchased_at::date BETWEEN $1 AND $2
-       GROUP BY a.client_id, s.utm_content
-     ) rev ON rev.client_id = ac.client_id
-       AND (LOWER(TRIM(rev.utm_content)) = LOWER(TRIM(ac.ad_name)) OR rev.utm_content = ac.ad_id)
-     WHERE ac.date BETWEEN $1 AND $2
-     GROUP BY ac.client_id, ac.platform, ac.ad_id, rev.total, rev.sales`,
-    [fromDate, toDate]
-  )
+function toWindow(clientId: string, e: EntityPerf): AdWindow {
+  return {
+    client_id: clientId,
+    platform: e.platform,
+    ad_id: e.adId!,
+    ad_name: e.adName,
+    campaign_name: e.campaignName,
+    impressions: e.impressions,
+    clicks: e.clicks,
+    spend: e.spend,
+    revenue: revenueOf(e),
+    sales: salesOf(e),
+    tracedSales: e.tracedSales,
+    avgFrequency: e.avgFrequency,
+  }
+}
+
+// Rebuilt 2026-12-04 on the shared performance engine
+// (lib/recommendations/performance.ts): revenue now matches platform +
+// campaign + ad set + ad exactly (it used to join on ad name alone, so the
+// same creative name in three ad sets got all three's revenue), excludes
+// refunds, and is blended to real store totals.
+async function getAdWindow(clientIds: string[], fromDate: string, toDate: string): Promise<Map<string, AdWindow>> {
   const map = new Map<string, AdWindow>()
-  for (const r of rows) {
-    map.set(windowKey(r.client_id, r.platform, r.ad_id), {
-      client_id: r.client_id,
-      platform: r.platform,
-      ad_id: r.ad_id,
-      ad_name: r.ad_name,
-      campaign_name: r.campaign_name,
-      impressions: parseInt(r.impressions, 10),
-      clicks: parseInt(r.clicks, 10),
-      spend: parseFloat(r.spend),
-      avgFrequency: r.avg_frequency !== null ? parseFloat(r.avg_frequency) : null,
-      revenue: parseFloat(r.revenue),
-      sales: parseInt(r.sales, 10),
-    })
+  for (const clientId of clientIds) {
+    const perf = await getWindowPerformance(clientId, fromDate, toDate)
+    for (const e of perf.ads.values()) {
+      if (!e.adId) continue
+      map.set(windowKey(clientId, e.platform, e.adId), toWindow(clientId, e))
+    }
   }
   return map
 }
@@ -165,7 +143,7 @@ function choosePrimaryMetric(triggeredPrimary: MetricTrend[]): MetricTrend {
 }
 
 function meetsConversionFloor(w: AdWindow): boolean {
-  return w.sales >= MIN_SALES_FOR_CONVERSION_METRICS
+  return w.tracedSales >= MIN_SALES_FOR_CONVERSION_METRICS
 }
 
 function deriveMetrics(w: AdWindow): { ctr: number | null; roas: number | null; cpa: number | null; cpm: number | null } {
@@ -201,11 +179,12 @@ export async function detectCreativeFatigue(): Promise<number> {
   const priorLongStart = new Date(priorLongEnd)
   priorLongStart.setUTCDate(priorLongStart.getUTCDate() - (PRIOR_LONG_DAYS - 1))
 
+  const clientIds = await clientsWithSpend(isoDate(recentShortStart), isoDate(recentShortEnd))
   const [recentShort, priorShort, recentLong, priorLong] = await Promise.all([
-    getAdWindow(isoDate(recentShortStart), isoDate(recentShortEnd)),
-    getAdWindow(isoDate(priorShortStart), isoDate(priorShortEnd)),
-    getAdWindow(isoDate(recentLongStart), isoDate(recentLongEnd)),
-    getAdWindow(isoDate(priorLongStart), isoDate(priorLongEnd)),
+    getAdWindow(clientIds, isoDate(recentShortStart), isoDate(recentShortEnd)),
+    getAdWindow(clientIds, isoDate(priorShortStart), isoDate(priorShortEnd)),
+    getAdWindow(clientIds, isoDate(recentLongStart), isoDate(recentLongEnd)),
+    getAdWindow(clientIds, isoDate(priorLongStart), isoDate(priorLongEnd)),
   ])
 
   // Bulk, system-wide (not per-ad) lookup so this stays one query instead of
@@ -224,7 +203,7 @@ export async function detectCreativeFatigue(): Promise<number> {
   const lookbackEnd = isoDate(yesterday)
   const lookbackStartDate = new Date(yesterday)
   lookbackStartDate.setUTCDate(lookbackStartDate.getUTCDate() - (GUARDRAIL_CONFIG.lookbackDays - 1))
-  const lookback = await getAdWindow(isoDate(lookbackStartDate), lookbackEnd)
+  const lookback = await getAdWindow(clientIds, isoDate(lookbackStartDate), lookbackEnd)
 
   // Review fix (2026-07-28, item 6): fetch each distinct client's cost context
   // ONCE before the loop, not once per ad inside it — evaluateGate (pure, no
@@ -279,7 +258,7 @@ export async function detectCreativeFatigue(): Promise<number> {
     const lookbackWindow = lookback.get(key)
     const costCtx = costCtxByClient.get(rs.client_id)
     if (!costCtx) continue // shouldn't happen — every ad's client_id came from recentShort, which seeded distinctClientIds
-    const gate = evaluateGate(costCtx, 'creative', daysLive, lookbackWindow?.spend ?? 0, lookbackWindow?.sales ?? 0)
+    const gate = evaluateGate(costCtx, 'creative', daysLive, lookbackWindow?.spend ?? 0, Math.round(lookbackWindow?.tracedSales ?? 0))
     // The whole point of the gate: a creative that's declining but hasn't earned
     // a verdict yet (too new, too little spend) never gets flagged — no matter
     // how sharp the trend looks on paper.

@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { pauseAd } from '../lib/adPause'
+import { recordConfirmation, pauseScope } from '../lib/recommendations/outcomes'
 
 interface PlatformConfigRow {
   config: Record<string, string>
@@ -10,13 +11,18 @@ interface PlatformConfigRow {
 // .toFixed()/does arithmetic directly on daily_spend/daily_revenue/baseline_roas
 // (Step: outcome-framed copy), so these need to actually be numbers, same
 // parseFloat convention already used for custom_costs.spend/tags.product_value.
+const NUMERIC_FIELDS = [
+  'daily_spend', 'daily_revenue', 'baseline_roas', 'spend', 'blended_revenue', 'traced_revenue',
+  'blended_sales', 'roas', 'recent_roas', 'target_roas', 'outcome_pre_profit', 'outcome_post_profit',
+] as const
+
 function normalizePauseCandidate<T extends Record<string, unknown>>(row: T): T {
-  return {
-    ...row,
-    daily_spend: row.daily_spend === null || row.daily_spend === undefined ? null : parseFloat(row.daily_spend as string),
-    daily_revenue: row.daily_revenue === null || row.daily_revenue === undefined ? null : parseFloat(row.daily_revenue as string),
-    baseline_roas: row.baseline_roas === null || row.baseline_roas === undefined ? null : parseFloat(row.baseline_roas as string),
+  const out: Record<string, unknown> = { ...row }
+  for (const f of NUMERIC_FIELDS) {
+    const v = row[f]
+    out[f] = v === null || v === undefined ? null : parseFloat(v as string)
   }
+  return out as T
 }
 
 // Confirm-first review surface for Step 35's ad-level anomaly detection — nothing
@@ -31,7 +37,12 @@ export async function pauseCandidateRoutes(app: FastifyInstance) {
     const { id } = req.params
     const status = req.query.status ?? 'pending'
     const { rows } = await db.query(
-      `SELECT * FROM pause_candidates WHERE client_id = $1 AND status = $2 ORDER BY created_at DESC`,
+      `SELECT pc.*, o.verdict AS outcome_verdict, o.pre_profit AS outcome_pre_profit, o.post_profit AS outcome_post_profit,
+              o.evaluated_at AS outcome_evaluated_at
+       FROM pause_candidates pc
+       LEFT JOIN recommendation_outcomes o ON o.rec_type = 'pause' AND o.rec_id = pc.id
+       WHERE pc.client_id = $1 AND pc.status = $2
+       ORDER BY pc.confidence = 'high' DESC NULLS LAST, pc.spend DESC NULLS LAST, pc.created_at DESC`,
       [id, status]
     )
     return reply.send(rows.map(normalizePauseCandidate))
@@ -77,6 +88,21 @@ export async function pauseCandidateRoutes(app: FastifyInstance) {
         `UPDATE pause_candidates SET status = 'confirmed', resolved_at = NOW() WHERE id = $1 RETURNING *`,
         [candidate.id]
       )
+      // Outcome tracking is best-effort: never fail a pause that already happened.
+      try {
+        const scope = await pauseScope(candidate.client_id, candidate.platform, candidate.ad_id)
+        await recordConfirmation({
+          clientId: candidate.client_id,
+          recType: 'pause',
+          recId: candidate.id,
+          action: 'pause',
+          platform: candidate.platform,
+          scopeLevel: scope.level,
+          scopeIds: scope.ids,
+        })
+      } catch (err) {
+        req.log.warn({ err }, 'recording pause outcome scope failed')
+      }
       return reply.send(normalizePauseCandidate(confirmed[0]))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

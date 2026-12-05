@@ -18,6 +18,8 @@ import {
   updateClientNiche,
   updateAttributionModel,
   updateClientMargin,
+  updateClientTargets,
+  getRecommendationTarget,
   updateClientCurrency,
   updateReportSchedule,
   updateClientBranding,
@@ -411,7 +413,29 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
         payment_fee_percent: paymentFeePercent.trim() === "" ? null : parseFloat(paymentFeePercent),
         fulfillment_cost_flat: fulfillmentCostFlat.trim() === "" ? null : parseFloat(fulfillmentCostFlat),
       }),
-    onSuccess: invalidateClient,
+    onSuccess: () => {
+      invalidateClient();
+      queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+    },
+  });
+
+  const [targetRoas, setTargetRoas] = useState(client.target_roas != null ? String(client.target_roas) : "");
+  const [targetCpa, setTargetCpa] = useState(client.target_cpa != null ? String(client.target_cpa) : "");
+  const { data: recTarget } = useQuery({
+    queryKey: ["recommendation-target", clientId],
+    queryFn: () => getRecommendationTarget(clientId),
+  });
+  const invalidateTargets = () => {
+    invalidateClient();
+    queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+  };
+  const targetsMutation = useMutation({
+    mutationFn: () =>
+      updateClientTargets(clientId, {
+        target_roas: targetRoas.trim() === "" ? null : parseFloat(targetRoas),
+        target_cpa: targetCpa.trim() === "" ? null : parseFloat(targetCpa),
+      }),
+    onSuccess: invalidateTargets,
   });
 
   const [budgetTarget, setBudgetTarget] = useState(client.monthly_budget_target?.toString() ?? "");
@@ -714,6 +738,50 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
           </div>
           {marginMutation.isError && (
             <p className="text-xs text-status-critical">{(marginMutation.error as Error).message}</p>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2 border-t border-border pt-4">
+          <p className="text-sm font-medium">Recommendation target</p>
+          <p className="text-xs text-muted-foreground">
+            The bar Pause and Budget recommendations judge every ad, ad set and campaign against (blended ROAS). Leave
+            both blank to use break-even ROAS from the margins above
+            {recTarget?.breakEvenRoas != null ? ` (currently ${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A target
+            CPA is converted to ROAS using your 30-day average order value
+            {recTarget?.aov != null ? ` (${recTarget.aov.toFixed(2)})` : ""}.
+          </p>
+          <div className="flex flex-wrap items-end gap-4">
+            <div className="flex flex-col gap-1">
+              <FieldLabel>Target ROAS (x)</FieldLabel>
+              <Input
+                className="w-40"
+                type="number"
+                min={0}
+                step="0.05"
+                placeholder={recTarget?.breakEvenRoas != null ? recTarget.breakEvenRoas.toFixed(2) : "e.g. 2.5"}
+                value={targetRoas}
+                onChange={(e) => setTargetRoas(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <FieldLabel>Target CPA ($ per sale)</FieldLabel>
+              <Input
+                className="w-40"
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder="e.g. 35"
+                value={targetCpa}
+                onChange={(e) => setTargetCpa(e.target.value)}
+              />
+            </div>
+            <Button size="sm" disabled={targetsMutation.isPending} onClick={() => targetsMutation.mutate()}>
+              Save target
+            </Button>
+          </div>
+          {recTarget && <p className="text-xs text-muted-foreground">Now using: {recTarget.label}.</p>}
+          {targetsMutation.isError && (
+            <p className="text-xs text-status-critical">{(targetsMutation.error as Error).message}</p>
           )}
         </div>
 

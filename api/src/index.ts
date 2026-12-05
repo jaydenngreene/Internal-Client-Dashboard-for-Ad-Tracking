@@ -37,6 +37,7 @@ import { trackingHealthRoutes } from './routes/trackingHealth'
 import { notificationsRoutes } from './routes/notifications'
 import { creativeTagRoutes } from './routes/creativeTags'
 import { budgetReallocationRoutes } from './routes/budgetReallocation'
+import { recommendationRoutes } from './routes/recommendations'
 import { chatRoutes } from './routes/chat'
 import { geoLiftRoutes } from './routes/geoLift'
 import { auditLogRoutes } from './routes/auditLogRoutes'
@@ -221,6 +222,7 @@ app.register(
     instance.register(trackingHealthRoutes)
     instance.register(creativeTagRoutes)
     instance.register(budgetReallocationRoutes)
+    instance.register(recommendationRoutes)
     instance.register(chatRoutes)
     instance.register(geoLiftRoutes)
     instance.register(customCostsRoutes)

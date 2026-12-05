@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { getRecommendationTarget, getRecommendationOutcomes } from "@/lib/api";
+import { formatCurrency } from "@/lib/format";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { ClientKicker } from "@/components/client-kicker";
 import { PauseCandidatesClient } from "../pause-candidates/pause-candidates-client";
@@ -22,12 +26,77 @@ type RecType = "pause-candidates" | "budget-reallocation" | "creative-fatigue" |
 
 const TYPE_OPTIONS: { value: RecType; label: string }[] = [
   { value: "pause-candidates", label: "Pause Candidates" },
-  { value: "budget-reallocation", label: "Budget Reallocation" },
+  { value: "budget-reallocation", label: "Budget" },
   { value: "creative-fatigue", label: "Creative Fatigue" },
   { value: "tracking-health", label: "Tracking Health" },
   { value: "invalid-traffic", label: "Invalid Traffic" },
 ];
 const TYPE_VALUES = TYPE_OPTIONS.map((o) => o.value);
+
+// What every recommendation is judged against, and how confirmed ones turned
+// out (2026-12-04 rebuild). The scorecard is a before/after comparison, not a
+// controlled test, so it's labelled as such.
+function TargetAndScorecard({ clientId }: { clientId: string }) {
+  const { data: target } = useQuery({
+    queryKey: ["recommendation-target", clientId],
+    queryFn: () => getRecommendationTarget(clientId),
+  });
+  const { data: outcomes } = useQuery({
+    queryKey: ["recommendation-outcomes", clientId],
+    queryFn: () => getRecommendationOutcomes(clientId),
+  });
+
+  return (
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className="rounded-lg border px-4 py-3">
+        <p className="text-xs text-muted-foreground">Judging against</p>
+        <p className="text-sm font-medium">{target ? target.label : "…"}</p>
+        {target && (target.source === "account_average" || target.source === "none") && (
+          <p className="mt-1 text-xs text-status-warning">
+            No profit target set, so ads are only compared to the account average.{" "}
+            <Link href={`/clients/${clientId}/settings`} className="underline">
+              Set margins or a target ROAS in Settings
+            </Link>{" "}
+            for profit-based recommendations.
+          </p>
+        )}
+        {target?.breakEvenRoas != null && target.source !== "break_even" && (
+          <p className="mt-1 text-xs text-muted-foreground">Break-even from your margins: {target.breakEvenRoas.toFixed(2)}x</p>
+        )}
+        <p className="mt-1 text-xs text-muted-foreground">
+          All numbers are blended: real store revenue spread across ads by their share of click-traced sales.
+        </p>
+      </div>
+      <div className="rounded-lg border px-4 py-3">
+        <p className="text-xs text-muted-foreground">Track record (7 days before vs. after confirming)</p>
+        {!outcomes || outcomes.confirmed === 0 ? (
+          <p className="text-sm text-muted-foreground">Nothing confirmed yet. Results show here 8 days after you confirm one.</p>
+        ) : (
+          <>
+            <p className="text-sm font-medium">
+              {outcomes.hitRate !== null ? `${Math.round(outcomes.hitRate * 100)}% helped` : "Awaiting first results"}
+              {outcomes.evaluated > 0 && (
+                <span className="font-normal text-muted-foreground">
+                  {" "}
+                  ({outcomes.helped} helped, {outcomes.neutral} no change, {outcomes.hurt} hurt)
+                </span>
+              )}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {outcomes.evaluated > 0 && (
+                <>
+                  Net blended profit change: {outcomes.profitDelta >= 0 ? "+" : ""}
+                  {formatCurrency(outcomes.profitDelta)} over 7 days.{" "}
+                </>
+              )}
+              {outcomes.awaiting > 0 && `${outcomes.awaiting} still being measured.`}
+            </p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function RecommendationsClient({ clientId }: { clientId: string }) {
   // Lets the notifications bell and old bookmarked routes land directly on one
@@ -65,6 +134,8 @@ export function RecommendationsClient({ clientId }: { clientId: string }) {
         </div>
         <SegmentedToggle value={type} onChange={(v) => setType(v as RecType)} options={TYPE_OPTIONS} />
       </div>
+
+      {(type === "pause-candidates" || type === "budget-reallocation") && <TargetAndScorecard clientId={clientId} />}
 
       {type === "pause-candidates" && <PauseCandidatesClient clientId={clientId} />}
       {type === "budget-reallocation" && <BudgetReallocationClient clientId={clientId} />}

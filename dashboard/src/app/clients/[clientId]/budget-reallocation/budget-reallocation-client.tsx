@@ -15,12 +15,14 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RecommendationOutcome, ConfidenceBadge } from "@/components/recommendation-outcome";
 
 const STATUS_OPTIONS: { value: BudgetReallocationStatus; label: string }[] = [
   { value: "pending", label: "Pending Review" },
   { value: "confirmed", label: "Confirmed" },
   { value: "dismissed", label: "Dismissed" },
   { value: "failed", label: "Failed" },
+  { value: "expired", label: "Expired" },
 ];
 
 function SuggestionCard({ item, clientId }: { item: BudgetReallocationSuggestion; clientId: string }) {
@@ -38,36 +40,84 @@ function SuggestionCard({ item, clientId }: { item: BudgetReallocationSuggestion
   });
 
   const isPending = item.status === "pending";
+  const isIncrease = item.kind === "increase";
+  const isShift = item.kind === "shift";
+  const name = isIncrease ? item.to_campaign_name ?? item.to_campaign_id : item.from_campaign_name ?? item.from_campaign_id;
+  const parent = isIncrease ? item.to_parent_name : item.from_parent_name;
+  const roas = isIncrease ? item.to_roas : item.from_roas;
+  const spend = isIncrease ? item.to_spend : item.from_spend;
+  const pct = item.step_percent !== null ? Math.round(item.step_percent * 100) : null;
+  const confirmLabel = isShift ? "Confirm shift" : isIncrease ? `Raise budget ${pct ?? ""}%` : `Cut budget ${pct ?? ""}%`;
 
   return (
     <Card className="px-4 py-3">
       <CardContent className="flex flex-col gap-2 px-0">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <p className="text-sm font-medium">
-              {item.from_campaign_name ?? item.from_campaign_id} → {item.to_campaign_name ?? item.to_campaign_id}
+            {isShift ? (
+              <p className="text-sm font-medium">
+                {item.from_campaign_name ?? item.from_campaign_id} → {item.to_campaign_name ?? item.to_campaign_id}
+              </p>
+            ) : (
+              <p className="text-sm font-medium">
+                <span className={isIncrease ? "text-status-good" : "text-status-critical"}>
+                  {isIncrease ? "Scale" : "Cut"}
+                </span>{" "}
+                {name}
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              {item.level === "adset" ? `Ad set${parent ? ` in ${parent}` : ""}` : "Campaign"} &middot; {item.platform}
             </p>
-            <p className="text-xs text-muted-foreground">{item.platform}</p>
           </div>
-          <Badge variant="outline" className="shrink-0 text-[10px]">
-            {new Date(item.created_at).toLocaleDateString()}
-          </Badge>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <Badge variant="outline" className="text-[10px]">
+              {new Date(item.created_at).toLocaleDateString()}
+            </Badge>
+            <ConfidenceBadge confidence={item.confidence} />
+          </div>
         </div>
 
         <p className="text-sm text-foreground/90">{item.reasoning}</p>
-        <p className="text-xs text-muted-foreground">
-          Suggested shift: <span className="font-medium text-foreground">{formatCurrency(item.suggested_shift_amount)}/day</span>
-        </p>
-        {/* Translates the raw ROAS gap into a plain-language consequence - the
-            same "$4,200 saved" framing Ramp uses instead of a bare number, and
-            cheap to compute from fields this card already has on hand. */}
-        <p className="rounded-md bg-status-good/10 px-3 py-2 text-xs text-status-good">
-          Moving this daily amount could add roughly{" "}
-          <span className="font-semibold">
-            {formatCurrency(item.suggested_shift_amount * (item.to_roas - item.from_roas))}
-          </span>{" "}
-          in extra revenue per day, based on each campaign's own recent ROAS.
-        </p>
+
+        {!isShift && (
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div>
+              <p className="text-muted-foreground">Blended ROAS (14d)</p>
+              <p className="font-medium">
+                {roas !== null ? `${roas.toFixed(2)}x` : "—"}
+                {item.target_roas !== null && (
+                  <span className="text-muted-foreground"> vs {item.target_roas.toFixed(2)}x</span>
+                )}
+              </p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Spend (14d)</p>
+              <p className="font-medium">{spend !== null ? formatCurrency(spend) : "—"}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Daily budget</p>
+              <p className="font-medium">
+                {item.current_daily_budget !== null && item.suggested_daily_budget !== null
+                  ? `${formatCurrency(item.current_daily_budget)} → ${formatCurrency(item.suggested_daily_budget)}`
+                  : `${isIncrease ? "+" : "−"}${pct ?? 20}%`}
+              </p>
+            </div>
+          </div>
+        )}
+        {isShift && (
+          <p className="text-xs text-muted-foreground">
+            Suggested shift:{" "}
+            <span className="font-medium text-foreground">{formatCurrency(item.suggested_shift_amount)}/day</span>
+          </p>
+        )}
+
+        <RecommendationOutcome
+          confirmed={item.status === "confirmed"}
+          verdict={item.outcome_verdict}
+          preProfit={item.outcome_pre_profit}
+          postProfit={item.outcome_post_profit}
+        />
 
         {item.error && (
           <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{item.error}</p>
@@ -81,7 +131,7 @@ function SuggestionCard({ item, clientId }: { item: BudgetReallocationSuggestion
         {isPending && (
           <div className="flex gap-2">
             <Button size="sm" onClick={() => confirm.mutate()} disabled={confirm.isPending || dismiss.isPending}>
-              {confirm.isPending ? "Shifting budget…" : "Confirm shift"}
+              {confirm.isPending ? "Updating budget…" : confirmLabel}
             </Button>
             <Button
               size="sm"
@@ -113,8 +163,9 @@ export function BudgetReallocationClient({ clientId }: { clientId: string }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-xl text-sm text-muted-foreground">
-          Campaign pairs with a real ROAS gap (winner at least 1.5x the loser&apos;s ROAS over the last 7 days).
-          Nothing shifts automatically. Confirm to actually move budget, or dismiss to leave both unchanged.
+          Campaigns (campaign budget) and ad sets (ad set budget) clearly above or below your target on blended
+          ROAS over 14 and 7 days. Scale-ups also need real sales and a steady cost per sale. Steps are capped at
+          20% so Meta doesn&apos;t restart learning. Nothing changes until you confirm.
         </p>
         <SegmentedToggle value={status} onChange={(v) => setStatus(v as BudgetReallocationStatus)} options={STATUS_OPTIONS} />
       </div>

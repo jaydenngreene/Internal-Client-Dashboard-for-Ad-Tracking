@@ -223,6 +223,10 @@ export interface Client {
   cogs_percent: number | null;
   payment_fee_percent: number | null;
   fulfillment_cost_flat: number | null;
+  // 2026-12-04 — optional manual targets every recommendation is judged
+  // against; when both are null, break-even ROAS from the margins above is used.
+  target_roas: number | string | null;
+  target_cpa: number | string | null;
   // Step 40 — null until Settings generates one; regenerating overwrites/revokes
   // the previous link.
   public_share_token: string | null;
@@ -700,23 +704,51 @@ export function getCreativeTagPerformance(clientId: string): Promise<CreativeTag
 }
 
 // Step 50 — confirm-first budget reallocation suggestions.
-export type BudgetReallocationStatus = "pending" | "confirmed" | "dismissed" | "failed";
+export type BudgetReallocationStatus = "pending" | "confirmed" | "dismissed" | "failed" | "expired";
 
-export interface BudgetReallocationSuggestion {
+export type OutcomeVerdict = "helped" | "hurt" | "neutral";
+
+// Fields shared by pause + budget rows: the outcome of a confirmed
+// recommendation, measured 7 days before vs 7 days after (null until then).
+interface OutcomeFields {
+  outcome_verdict: OutcomeVerdict | null;
+  outcome_pre_profit: number | null;
+  outcome_post_profit: number | null;
+  outcome_evaluated_at: string | null;
+}
+
+// 2026-12-04 rebuild: 'increase'/'decrease' on one budget-owning object
+// (campaign for CBO, ad set for ABO). Legacy 'shift' rows pair two campaigns.
+// from_campaign_id/to_campaign_id hold the owning object's id (campaign or ad
+// set, per `level`); the unused side is null for increase/decrease.
+export interface BudgetReallocationSuggestion extends OutcomeFields {
   id: string;
   client_id: string;
   platform: string;
-  from_campaign_id: string;
+  kind: "shift" | "increase" | "decrease";
+  level: "campaign" | "adset";
+  from_campaign_id: string | null;
   from_campaign_name: string | null;
-  from_roas: number;
-  to_campaign_id: string;
+  from_roas: number | null;
+  from_parent_name: string | null;
+  from_spend: number | null;
+  to_campaign_id: string | null;
   to_campaign_name: string | null;
-  to_roas: number;
+  to_roas: number | null;
+  to_parent_name: string | null;
+  to_spend: number | null;
   suggested_shift_amount: number;
+  current_daily_budget: number | null;
+  suggested_daily_budget: number | null;
+  step_percent: number | null;
+  target_roas: number | null;
+  target_source: TargetSource | null;
+  confidence: "medium" | "high" | null;
   reasoning: string;
   status: BudgetReallocationStatus;
   error: string | null;
   created_at: string;
+  updated_at: string | null;
   resolved_at: string | null;
 }
 
@@ -2076,25 +2108,38 @@ export function dispatchRemarketingCandidate(id: string): Promise<RemarketingCan
 // Step 35 — confirm-first review surface for ad-level anomaly detection. Confirming
 // actually pauses the ad via that platform's API (Facebook only for now); dismissing
 // just closes the candidate out with no action taken.
-export type PauseCandidateStatus = "pending" | "confirmed" | "dismissed" | "failed";
+export type PauseCandidateStatus = "pending" | "confirmed" | "dismissed" | "failed" | "expired";
 
-export interface PauseCandidate {
+export interface PauseCandidate extends OutcomeFields {
   id: string;
   client_id: string;
   platform: string;
   ad_id: string;
   ad_name: string | null;
   campaign_name: string | null;
+  adset_name: string | null;
   reason: string;
   status: PauseCandidateStatus;
   error: string | null;
   created_at: string;
+  updated_at: string | null;
   resolved_at: string | null;
-  // Null for any candidate flagged before this was added - the outcome line
-  // simply doesn't render for those instead of showing a fabricated number.
+  // Legacy one-day fields (pre-2026-12-04 rows); now hold 14-day averages.
   daily_spend: number | null;
   daily_revenue: number | null;
   baseline_roas: number | null;
+  // 2026-12-04 rebuild: blended evidence over window_days vs the client target.
+  // Null on rows created before the rebuild.
+  window_days: number | null;
+  spend: number | null;
+  blended_revenue: number | null;
+  traced_revenue: number | null;
+  blended_sales: number | null;
+  roas: number | null;
+  recent_roas: number | null;
+  target_roas: number | null;
+  target_source: TargetSource | null;
+  confidence: "medium" | "high" | null;
 }
 
 export function getPauseCandidates(
@@ -2298,4 +2343,54 @@ export function addCustomCost(
     if (!res.ok) throw new Error(`Request failed (${res.status})`);
     return res.json();
   });
+}
+
+// 2026-12-04 — recommendation target + outcome scorecard.
+export type TargetSource = "manual_roas" | "manual_cpa" | "break_even" | "account_average" | "none";
+
+export interface RecommendationTarget {
+  targetRoas: number | null;
+  targetCpa: number | null;
+  source: TargetSource;
+  breakEvenRoas: number | null;
+  aov: number | null;
+  accountRoas: number | null;
+  label: string;
+}
+
+export function getRecommendationTarget(clientId: string): Promise<RecommendationTarget> {
+  return fetchJson<RecommendationTarget>(`/clients/${clientId}/recommendation-target`);
+}
+
+export function updateClientTargets(
+  clientId: string,
+  targets: { target_roas: number | null; target_cpa: number | null }
+): Promise<Client> {
+  return apiRequest(`${API_URL}/clients/${clientId}/targets`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(targets),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
+}
+
+export interface RecommendationOutcomeSummary {
+  confirmed: number;
+  awaiting: number;
+  evaluated: number;
+  helped: number;
+  hurt: number;
+  neutral: number;
+  hitRate: number | null;
+  profitDelta: number;
+  byAction: Record<string, { evaluated: number; helped: number }>;
+}
+
+export function getRecommendationOutcomes(clientId: string): Promise<RecommendationOutcomeSummary> {
+  return fetchJson<RecommendationOutcomeSummary>(`/clients/${clientId}/recommendation-outcomes`);
 }

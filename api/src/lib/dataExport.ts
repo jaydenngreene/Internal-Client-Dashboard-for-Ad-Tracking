@@ -122,7 +122,7 @@ export async function buildClientExport(
                   FROM attributions a JOIN purchases p ON p.id = a.purchase_id
                   WHERE a.client_id = $1 AND p.purchased_at::date BETWEEN $2 AND $3 AND NOT COALESCE(p.refunded,false) GROUP BY 1),
        leads AS (SELECT created_at::date d, COUNT(*) n FROM leads WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3 GROUP BY 1),
-       sess AS (SELECT started_at::date d, COUNT(*) n, COUNT(DISTINCT visitor_id) v FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 GROUP BY 1)
+       sess AS (SELECT started_at::date d, COUNT(*) n, COUNT(DISTINCT visitor_id) v FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 AND NOT COALESCE(is_suspected_bot, false) GROUP BY 1)
        SELECT days.date::text AS date, COALESCE(spend.s,0) spend, COALESCE(spend.i,0) impressions, COALESCE(spend.c,0) clicks,
               COALESCE(store.rev,0) store_revenue, COALESCE(store.o,0) store_orders, COALESCE(store.ref,0) refunded_orders,
               COALESCE(traced.rev,0) traced_revenue, COALESCE(traced.s,0) traced_sales,

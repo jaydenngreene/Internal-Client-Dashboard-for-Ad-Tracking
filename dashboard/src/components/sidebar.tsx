@@ -3,9 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { X, Settings, Users, BarChart3, ChevronDown } from "lucide-react";
-import { getClients, getMe } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { X, Settings, Users, BarChart3, ChevronDown, GripVertical } from "lucide-react";
+import { getClients, getMe, saveClientOrder, type Client } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CommandPalette } from "@/components/command-palette";
@@ -131,6 +131,23 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
     queryFn: getClients,
   });
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: getMe });
+  const queryClient = useQueryClient();
+
+  // Drag-and-drop (or Alt+↑/↓ on a focused client) to reorder the list. The
+  // order is saved per person and shows up immediately.
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  function moveClient(fromId: string, toIndex: number) {
+    const list = queryClient.getQueryData<Client[]>(["clients"]);
+    if (!list) return;
+    const fromIndex = list.findIndex((c) => c.id === fromId);
+    if (fromIndex === -1 || toIndex < 0 || toIndex >= list.length || fromIndex === toIndex) return;
+    const next = [...list];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    queryClient.setQueryData(["clients"], next);
+    saveClientOrder(next.map((c) => c.id)).catch(() => queryClient.invalidateQueries({ queryKey: ["clients"] }));
+  }
 
   const activeClient = clients?.find((c) => c.id === activeClientId);
   const activeNiche = activeClient?.niche;
@@ -249,14 +266,54 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             <p className="px-1 text-xs text-muted-foreground">No clients yet</p>
           )}
           <ul className="space-y-0.5">
-            {clients?.map((client) => {
+            {clients?.map((client, index) => {
               const isActive = client.id === activeClientId;
               return (
-                <li key={client.id}>
+                <li
+                  key={client.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDragId(client.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", client.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragId) return;
+                    e.preventDefault();
+                    if (overId !== client.id) setOverId(client.id);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragId) moveClient(dragId, index);
+                    setDragId(null);
+                    setOverId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragId(null);
+                    setOverId(null);
+                  }}
+                  className={cn(
+                    "group/client relative rounded-md",
+                    dragId === client.id && "opacity-40",
+                    overId === client.id && dragId !== client.id && "ring-1 ring-primary/60"
+                  )}
+                >
+                  <GripVertical
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -left-3 top-1/2 size-3 -translate-y-1/2 cursor-grab text-muted-foreground opacity-0 transition-opacity group-hover/client:opacity-100"
+                  />
                   <Link
                     href={`/clients/${client.id}/overview`}
+                    draggable={false}
+                    title="Drag to reorder (or Alt + ↑/↓)"
+                    onKeyDown={(e) => {
+                      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                      e.preventDefault();
+                      moveClient(client.id, index + (e.key === "ArrowUp" ? -1 : 1));
+                    }}
                     className={cn(
                       navLinkBase,
+                      "cursor-grab active:cursor-grabbing",
                       isActive
                         ? "bg-sidebar-accent text-sidebar-accent-foreground"
                         : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"

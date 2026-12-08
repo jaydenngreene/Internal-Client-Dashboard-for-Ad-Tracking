@@ -142,6 +142,52 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
     }
   )
 
+  // checkouts/create (2026-12-08) — every checkout Shopify starts, abandoned
+  // or not. Shopify's checkout pages run outside the site pixel, so this is
+  // the only reliable "Checkout initiated" count. Set up per store in Shopify
+  // admin: Settings > Notifications > Webhooks > "Checkout creation".
+  app.post(
+    '/webhooks/shopify/:client_id/checkouts',
+    async (req: FastifyRequest<{ Params: { client_id: string } }>, reply: FastifyReply) => {
+      const { client_id } = req.params
+      const rawBody = req.body as Buffer
+      const hmacHeader = req.headers['x-shopify-hmac-sha256'] as string
+
+      const secret = await getWebhookSecret(client_id)
+      if (secret && hmacHeader) {
+        if (!verifyShopifyHmac(rawBody, hmacHeader, secret)) {
+          return reply.code(401).send({ error: 'Invalid signature' })
+        }
+      }
+
+      const checkout = JSON.parse(rawBody.toString()) as {
+        token?: string
+        id?: number
+        email?: string | null
+        total_price?: string
+        created_at?: string
+      }
+      const token = checkout.token ?? (checkout.id != null ? String(checkout.id) : null)
+      if (!token) return reply.code(200).send({ received: true })
+      const createdAt = checkout.created_at ? new Date(checkout.created_at) : new Date()
+      await db
+        .query(
+          `INSERT INTO shopify_checkouts (client_id, checkout_token, email, total, created_at)
+           SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM clients WHERE id = $1)
+           ON CONFLICT (client_id, checkout_token) DO NOTHING`,
+          [
+            client_id,
+            token,
+            checkout.email?.toLowerCase() ?? null,
+            checkout.total_price ? parseFloat(checkout.total_price) : null,
+            isNaN(createdAt.getTime()) ? new Date() : createdAt,
+          ]
+        )
+        .catch((err) => req.log.error(err, 'shopify checkout insert failed'))
+      return reply.code(200).send({ received: true })
+    }
+  )
+
   // refunds/create — deduct revenue from attribution
   app.post(
     '/webhooks/shopify/:client_id/refunds',
@@ -162,7 +208,7 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
       const refundTransactions = refund.transactions.filter((t) => t.status === 'success' && t.kind === 'refund')
       const refundAmount = refundTransactions.reduce((sum, t) => sum + parseFloat(t.amount), 0)
 
-      await recordRefund(client_id, orderId, refundAmount, refundTransactions[0]?.currency)
+      await recordRefund(client_id, orderId, refundAmount, refundTransactions[0]?.currency, { refundKey: `shopify:${refund.id}` })
 
       return reply.code(200).send({ received: true })
     }

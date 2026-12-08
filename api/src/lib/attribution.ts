@@ -399,37 +399,66 @@ export async function recordRefund(
   clientId: string,
   orderId: string,
   refundAmount: number,
-  currency?: string | null
+  currency?: string | null,
+  // 2026-12-08: refundKey makes a retried webhook count once. cumulative means
+  // refundAmount is the order's TOTAL refunded so far (Stripe's
+  // amount_refunded, Shopify's export column), so only the increase applies.
+  opts: { refundKey?: string; cumulative?: boolean } = {}
 ): Promise<void> {
   if (refundAmount <= 0) return
+
+  if (opts.refundKey) {
+    const { rowCount } = await db.query(
+      `INSERT INTO processed_refunds (client_id, refund_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [clientId, opts.refundKey]
+    )
+    if (!rowCount) return
+  }
 
   const baseCurrency = await getClientCurrency(clientId)
   refundAmount = await convertToBaseCurrency(refundAmount, currency, baseCurrency)
 
-  const { rows: purchaseRows } = await db.query(
-    `UPDATE purchases
-     SET refunded = TRUE, refunded_at = NOW()
-     WHERE client_id = $1 AND order_id = $2
-     RETURNING id, email`,
+  const { rows: current } = await db.query<{ id: string; email: string; gross: string; refunded_amount: string; refunded: boolean }>(
+    `SELECT id, email, COALESCE(gross_revenue, revenue) AS gross, refunded_amount, refunded
+     FROM purchases WHERE client_id = $1 AND order_id = $2`,
     [clientId, orderId]
   )
-  if (purchaseRows.length === 0) return
+  if (current.length === 0) return
+  const { id: purchaseId, email } = current[0]
+  const gross = parseFloat(current[0].gross)
+  const already = parseFloat(current[0].refunded_amount)
+  const delta = opts.cumulative ? refundAmount - already : refundAmount
+  if (delta <= 0.005 || current[0].refunded) return
 
-  const { id: purchaseId, email } = purchaseRows[0]
+  // Partial refund: revenue becomes the net amount. Full refund (within a
+  // cent): the order is marked refunded and drops out of revenue as before.
+  const total = Math.min(gross, already + delta)
+  const full = total >= gross - 0.01
+  await db.query(
+    `UPDATE purchases
+     SET refunded_amount = $2::numeric,
+         gross_revenue = $3::numeric,
+         revenue = CASE WHEN $4::boolean THEN $3::numeric ELSE $3::numeric - $2::numeric END,
+         refunded = $4::boolean,
+         refunded_at = NOW()
+     WHERE id = $1`,
+    [purchaseId, total, gross, full]
+  )
+  const applied = total - already
 
   await db.query(
     `UPDATE customer_ltv
      SET revenue_lifetime = GREATEST(0, revenue_lifetime - $3),
-         purchase_count   = GREATEST(0, purchase_count - 1),
+         purchase_count   = GREATEST(0, purchase_count - CASE WHEN $4::boolean THEN 1 ELSE 0 END),
          last_updated     = NOW()
      WHERE client_id = $1 AND email = $2`,
-    [clientId, String(email).toLowerCase(), refundAmount]
+    [clientId, String(email).toLowerCase(), applied, full]
   )
 
   await db.query(
     `UPDATE attributions
      SET attributed_revenue = GREATEST(0, attributed_revenue - ($2 * credit_fraction))
      WHERE purchase_id = $1`,
-    [purchaseId, refundAmount]
+    [purchaseId, applied]
   )
 }

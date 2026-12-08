@@ -80,25 +80,22 @@ const aov = (p: PacePeriod) => (p.totals.orders > 0 ? p.totals.revenue / p.total
 // ---------- data ----------
 
 export async function getCartStats(clientId: string, from: string, to: string): Promise<{ addToCarts: number; abandoned: number; abandonRate: number | null }> {
-  // Same definitions as /reports/mof (Overview's cart card): an add-to-cart is
-  // abandoned if that visitor has no purchase at or after it.
-  const [counts, abandoned] = await Promise.all([
-    db.query<{ total: string }>(
-      `SELECT COUNT(*) AS total FROM cart_events WHERE client_id = $1 AND event_type = 'add_to_cart' AND created_at::date BETWEEN $2 AND $3`,
+  // Same definitions as /reports/mof (2026-12-08): people who added to cart
+  // (bots excluded) vs orders in the same window.
+  const [carts, orders] = await Promise.all([
+    db.query<{ people: string }>(
+      `SELECT COUNT(DISTINCT s.visitor_id) AS people FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
+       WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
+         AND NOT COALESCE(s.is_suspected_bot, false)`,
       [clientId, from, to]
     ),
-    db.query<{ total: string }>(
-      `SELECT COUNT(*) AS total FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
-       WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
-         AND NOT EXISTS (
-           SELECT 1 FROM identities i JOIN purchases p ON p.client_id = i.client_id AND p.email = i.email
-           WHERE i.client_id = ce.client_id AND i.visitor_id = s.visitor_id AND p.purchased_at >= ce.created_at
-         )`,
+    db.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
       [clientId, from, to]
     ),
   ])
-  const addToCarts = Number(counts.rows[0].total)
-  const ab = Number(abandoned.rows[0].total)
+  const addToCarts = Number(carts.rows[0].people)
+  const ab = Math.max(0, addToCarts - Number(orders.rows[0].n))
   return { addToCarts, abandoned: ab, abandonRate: addToCarts > 0 ? (ab / addToCarts) * 100 : null }
 }
 
@@ -199,7 +196,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   t.push(`• Orders: ${count(w.totals.orders)}${delta(week.change.orders)}  ·  AOV: ${aov(w) !== null ? money(aov(w)!) : 'n/a'}`)
   t.push(`• New customers: ${count(w.totals.newCustomers)}${delta(week.change.newCustomers)}  ·  Returning: ${count(w.totals.returningCustomers)}${delta(week.change.returningCustomers)}`)
   t.push(
-    `• Add to carts: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}  ·  Cart abandonment: ${cart.abandonRate !== null ? `${cart.abandonRate.toFixed(0)}%` : 'n/a'}${prevCart.abandonRate !== null ? ` (was ${prevCart.abandonRate.toFixed(0)}%)` : ''}`
+    `• People adding to cart: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}  ·  Cart abandonment: ${cart.abandonRate !== null ? `${cart.abandonRate.toFixed(0)}%` : 'n/a'}${prevCart.abandonRate !== null ? ` (was ${prevCart.abandonRate.toFixed(0)}%)` : ''}`
   )
   const tr = week.trend
   const trendWord = (v: number | null) => {

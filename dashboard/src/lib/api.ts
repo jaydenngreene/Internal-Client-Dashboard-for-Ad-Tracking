@@ -1152,6 +1152,10 @@ export interface TeamData {
   clients: { id: string; name: string }[];
 }
 
+// Saves this person's drag-and-drop order of their client list.
+export const saveClientOrder = (clientIds: string[]) =>
+  sendJson<{ ok: true }>("/clients/order", "PUT", { client_ids: clientIds });
+
 export const getTeam = () => fetchJson<TeamData>("/team");
 
 export const inviteTeamMember = (body: {
@@ -1409,6 +1413,8 @@ export interface BofReport {
   returningCustomerOrders: number;
   repeatPurchaseRate: number | null;
   avgDaysFirstClickToPurchase: number | null;
+  medianDaysFirstClickToPurchase?: number | null;
+  firstClickBuyers?: number;
   aovBySource: AovBySourceRow[];
   series: BofSeriesPoint[];
 }
@@ -1446,6 +1452,9 @@ export interface MofReport {
   viewContentCount: number;
   addToCartCount: number;
   initiateCheckoutCount: number;
+  // "shopify" = real checkout starts from Shopify's webhook; "estimated" = at
+  // least the day's orders; "mixed" = webhook started partway through the range.
+  checkoutSource?: "shopify" | "estimated" | "mixed";
   abandonedCartCount: number;
   abandonedCartValue: number;
   cartAbandonmentRate: number | null;

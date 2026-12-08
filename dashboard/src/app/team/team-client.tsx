@@ -20,31 +20,7 @@ import { FieldLabel } from "@/components/ui/field-label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RoleLegend, RoleSelect } from "@/components/role-select";
-
-function ClientPicker({
-  clients,
-  selected,
-  onChange,
-}: {
-  clients: TeamData["clients"];
-  selected: string[];
-  onChange: (ids: string[]) => void;
-}) {
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-      {clients.map((c) => (
-        <label key={c.id} className="flex items-center gap-1.5 text-sm">
-          <input
-            type="checkbox"
-            checked={selected.includes(c.id)}
-            onChange={(e) => onChange(e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id))}
-          />
-          {c.name}
-        </label>
-      ))}
-    </div>
-  );
-}
+import { ClientAccessDropdown } from "@/components/client-access-dropdown";
 
 function AccessFields({
   role,
@@ -61,22 +37,21 @@ function AccessFields({
   onAllClients: (v: boolean) => void;
   onClientIds: (ids: string[]) => void;
 }) {
-  if (role === "admin") {
-    return <p className="text-xs text-muted-foreground">Admins always see every client, including new ones.</p>;
-  }
+  const isAdmin = role === "admin";
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex gap-4 text-sm">
-        <label className="flex items-center gap-1.5">
-          <input type="radio" checked={allClients} onChange={() => onAllClients(true)} />
-          All clients (including new ones)
-        </label>
-        <label className="flex items-center gap-1.5">
-          <input type="radio" checked={!allClients} onChange={() => onAllClients(false)} />
-          Only these clients
-        </label>
-      </div>
-      {!allClients && <ClientPicker clients={clients} selected={clientIds} onChange={onClientIds} />}
+    <div className="flex flex-col gap-1">
+      <FieldLabel>Clients</FieldLabel>
+      <ClientAccessDropdown
+        clients={clients}
+        allClients={isAdmin || allClients}
+        clientIds={clientIds}
+        disabled={isAdmin}
+        onChange={(next) => {
+          onAllClients(next.allClients);
+          onClientIds(next.clientIds);
+        }}
+      />
+      {isAdmin && <p className="text-xs text-muted-foreground">Admins always see every client.</p>}
     </div>
   );
 }
@@ -151,15 +126,15 @@ function InviteForm({ team }: { team: TeamData }) {
               <FieldLabel>Role</FieldLabel>
               <RoleSelect value={role} onChange={setRole} />
             </div>
+            <AccessFields
+              role={role}
+              allClients={allClients}
+              clientIds={clientIds}
+              clients={team.clients}
+              onAllClients={setAllClients}
+              onClientIds={setClientIds}
+            />
           </div>
-          <AccessFields
-            role={role}
-            allClients={allClients}
-            clientIds={clientIds}
-            clients={team.clients}
-            onAllClients={setAllClients}
-            onClientIds={setClientIds}
-          />
           <div>
             <Button type="submit" size="sm" disabled={!ready || mutation.isPending}>
               {mutation.isPending ? "Sending…" : "Send invite"}

@@ -250,7 +250,7 @@ export function FullReportClient({ clientId }: { clientId: string }) {
                 <>
                   <p className="text-xl font-semibold tabular-nums">{formatNumber(mof.data.totalSessions)}</p>
                   <p className="text-xs text-muted-foreground">
-                    sessions · {formatPercent(mof.data.engagementRate)} engaged
+                    visits · {formatPercent(mof.data.engagementRate)} engaged
                   </p>
                 </>
               )}

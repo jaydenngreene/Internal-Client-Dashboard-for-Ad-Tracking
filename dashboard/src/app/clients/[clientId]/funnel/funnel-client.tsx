@@ -24,6 +24,15 @@ import { ClientKicker } from "@/components/client-kicker";
 import { KpiTile } from "@/components/kpi-tile";
 import { downloadCsv } from "@/lib/csv";
 
+// Days → "43 min", "5.2 hrs", "3.4 days".
+function formatDaysDuration(days: number | null): string {
+  if (days == null) return "-";
+  const minutes = days * 24 * 60;
+  if (minutes < 90) return `${Math.max(1, Math.round(minutes))} min`;
+  if (minutes < 48 * 60) return `${(minutes / 60).toFixed(1)} hrs`;
+  return `${days.toFixed(1)} days`;
+}
+
 type Stage = "tof" | "mof" | "bof";
 const STAGE_VALUES: Stage[] = ["tof", "mof", "bof"];
 
@@ -137,7 +146,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
               </Card>
               <Card className="px-4">
                 <CardContent className="px-0">
-                  <p className="text-xs font-medium text-muted-foreground">Ad Spend Per Purchase</p>
+                  <p className="text-xs font-medium text-muted-foreground">Blended Cost per Order</p>
                   <p className="mt-1 text-2xl font-semibold tabular-nums">
                     {tof.data.costPerPurchase === null ? "-" : formatCurrency(tof.data.costPerPurchase)}
                   </p>
@@ -177,7 +186,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
             return (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <KpiTile
-                  label="Sessions"
+                  label="Visits"
                   value={formatNumber(mof.data!.totalSessions)}
                   fromDate={mof.data!.from}
                   color="var(--color-chart-4)"
@@ -195,7 +204,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                   formatValue={formatNumber}
                 />
                 <KpiTile
-                  label="Avg Pageviews / Session"
+                  label="Pages per Visit"
                   value={mof.data!.avgPageviewsPerSession === null ? "-" : mof.data!.avgPageviewsPerSession.toFixed(1)}
                   fromDate={mof.data!.from}
                   color="var(--color-chart-3)"
@@ -207,7 +216,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                   label="Engagement Rate"
                   value={formatPercent(mof.data!.engagementRate)}
                   fromDate={mof.data!.from}
-                  sublabel={`${formatNumber(mof.data!.engagedSessions)} sessions with a pageview`}
+                  sublabel={`${formatNumber(mof.data!.engagedSessions)} visits with 2+ pages`}
                 />
               </div>
             );
@@ -222,14 +231,14 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                 stages={
                   isEcommerce
                     ? [
-                        { label: "Sessions", value: mof.data.totalSessions },
+                        { label: "Visits", value: mof.data.totalSessions },
                         { label: "Product Views", value: mof.data.viewContentCount },
                         { label: "Add to Cart", value: mof.data.addToCartCount },
                         { label: "Checkout Initiated", value: mof.data.initiateCheckoutCount },
                       ]
                     : [
-                        { label: "Sessions", value: mof.data.totalSessions },
-                        { label: "Engaged Sessions", value: mof.data.engagedSessions },
+                        { label: "Visits", value: mof.data.totalSessions },
+                        { label: "Engaged Visits", value: mof.data.engagedSessions },
                       ]
                 }
               />
@@ -247,7 +256,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                 return (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <KpiTile
-                      label="Product Views"
+                      label="People Viewing Products"
                       value={formatNumber(mof.data!.viewContentCount)}
                       fromDate={mof.data!.from}
                       color="var(--color-chart-4)"
@@ -256,7 +265,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       formatValue={formatNumber}
                     />
                     <KpiTile
-                      label="Add to Cart"
+                      label="People Adding to Cart"
                       value={formatNumber(mof.data!.addToCartCount)}
                       fromDate={mof.data!.from}
                       color="var(--color-chart-1)"
@@ -268,6 +277,11 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       label="Checkout Initiated"
                       value={formatNumber(mof.data!.initiateCheckoutCount)}
                       fromDate={mof.data!.from}
+                      sublabel={
+                        mof.data!.checkoutSource === "shopify"
+                          ? "from Shopify"
+                          : "estimated: connect Shopify checkouts for exact"
+                      }
                       color="var(--color-chart-3)"
                       sparkline={series.map((p) => p.initiateCheckoutCount)}
                       dates={dates}
@@ -277,7 +291,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       label="Cart Abandonment"
                       value={formatPercent(mof.data!.cartAbandonmentRate)}
                       fromDate={mof.data!.from}
-                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} carts, ${formatCurrency(mof.data!.abandonedCartValue)}`}
+                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} people, ~${formatCurrency(mof.data!.abandonedCartValue)} at avg order value`}
                     />
                   </div>
                 );
@@ -290,9 +304,8 @@ export function FunnelClient({ clientId }: { clientId: string }) {
               <CardHeader className="px-4">
                 <CardTitle>Products Added to Cart</CardTitle>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Every product with a view, add-to-cart, or checkout-start event in this range, not just the
-                  top few. Abandonment uses the same "no purchase by this visitor afterward" definition as the
-                  Cart Abandonment tile above.
+                  Every product someone viewed, added to cart, or started checkout with in this range, counted in
+                  people. Abandoned = people who added the product minus orders of it (matched by product name).
                 </p>
                 {cartProducts.data && cartProducts.data.products.length > 0 && (
                   <CardAction>
@@ -400,13 +413,14 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       sublabel={`${formatNumber(returningCustomerOrders)} of ${formatNumber(totalOrdersForRate)} orders`}
                     />
                     <KpiTile
-                      label="Avg Days: First Click to Purchase"
-                      value={
-                        bof.data!.avgDaysFirstClickToPurchase == null
-                          ? "-"
-                          : bof.data!.avgDaysFirstClickToPurchase.toFixed(1)
-                      }
+                      label="Typical Time: First Click to Purchase"
+                      value={formatDaysDuration(bof.data!.medianDaysFirstClickToPurchase ?? null)}
                       fromDate={bof.data!.from}
+                      sublabel={
+                        bof.data!.firstClickBuyers
+                          ? `median of ${formatNumber(bof.data!.firstClickBuyers)} tracked buyers`
+                          : undefined
+                      }
                       color="var(--color-chart-3)"
                     />
                     <KpiTile

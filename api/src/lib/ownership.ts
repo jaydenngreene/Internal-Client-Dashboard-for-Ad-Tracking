@@ -34,6 +34,7 @@ async function clientIdFrom(table: string, idColumn: string, idValue: string): P
 // in requireOwnership below) instead of silently going unprotected.
 export const RESOLVERS: Record<string, Resolver> = {
   '/clients': 'skip',
+  '/clients/order': 'skip', // each person's own list order
   '/clients/:id': 'client',
   '/clients/:id/attribution-model': 'client',
   '/clients/:id/niche': 'client',

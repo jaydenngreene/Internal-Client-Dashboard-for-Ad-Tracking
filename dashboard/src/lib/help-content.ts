@@ -111,13 +111,16 @@ export const HELP_SECTIONS: HelpSection[] = [
       {
         slug: "funnel",
         title: "Funnel (TOF / MOF / BOF)",
-        purpose: "Three stages of the same funnel: TOF (leads or purchases coming in and what they cost), MOF (engagement between first click and conversion), BOF (who actually buys, how fast, and what sticks). TOF and BOF's exact metrics adapt to the client's niche: ecommerce/info-product clients see Total Purchases and Ad Spend per Purchase instead of Total Leads and CPL, and an ecommerce-native buyer-conversion view instead of the lead-to-buyer rate.",
+        purpose: "Three stages of the same funnel: TOF (leads or purchases coming in and what they cost), MOF (engagement between first click and conversion), BOF (who actually buys, how fast, and what sticks). TOF and BOF's exact metrics adapt to the client's niche: ecommerce/info-product clients see Total Purchases and Blended Cost per Order instead of Total Leads and CPL, and an ecommerce-native buyer-conversion view instead of the lead-to-buyer rate.",
         metrics: [
-          { term: "TOF: Total Leads / CPL", definition: "How many leads came in and what each one cost. Shows Total Purchases / Ad Spend per Purchase instead for ecommerce and info-product clients." },
-          { term: "MOF: Engagement Rate", definition: "Share of sessions with more than one pageview (didn't bounce off the landing page)." },
-          { term: "MOF: Cart Abandonment (ecommerce)", definition: "Add-to-carts that never converted to a sale by that visitor." },
+          { term: "TOF: Total Leads / CPL", definition: "How many leads came in and what each one cost. Shows Total Purchases / Blended Cost per Order (all ad spend ÷ all orders, including organic and email) instead for ecommerce and info-product clients." },
+          { term: "MOF: Visits", definition: "One visit per person per sitting: page loads within 30 minutes of the visitor's previous one are the same visit. Suspected bots are left out." },
+          { term: "MOF: Engagement Rate", definition: "Share of visits that looked at 2 or more pages (didn't bounce off the landing page)." },
+          { term: "MOF: Checkout Initiated (ecommerce)", definition: "Checkouts started, from Shopify's Checkout creation webhook when it's set up. Otherwise estimated as at least the day's orders, since Shopify's checkout pages can't be seen by the site pixel." },
+          { term: "MOF: Cart Abandonment (ecommerce)", definition: "People who added to cart in the range minus orders placed, as a share of people who added to cart. Value is estimated at the average order value." },
           { term: "BOF: Lead to Buyer Rate", definition: "Share of leads that eventually purchased. Ecommerce/info-product clients see repeat-purchase rate and new-vs-returning customers instead." },
-          { term: "BOF: Refund Rate", definition: "Share of orders refunded in the range." },
+          { term: "BOF: Refund Rate", definition: "Share of orders in the range with any refund, full or partial. A partial refund lowers that order's revenue by the refunded amount; a full refund removes it from revenue." },
+          { term: "BOF: Typical Time, First Click to Purchase", definition: "Median time from a buyer's first tracked visit to their purchase. Median, not average, so a few very long gaps don't skew it." },
         ],
       },
       {

@@ -112,8 +112,9 @@ export async function clientRoutes(app: FastifyInstance) {
               (SELECT cc.role FROM client_collaborators cc WHERE cc.client_id = c.id AND cc.user_id = $1) AS collab_role,
               (SELECT tm.role FROM team_members tm WHERE tm.owner_user_id = c.owner_user_id AND tm.user_id = $1 AND tm.all_clients) AS team_role
        FROM clients c
+       LEFT JOIN user_client_order uco ON uco.user_id = $1 AND uco.client_id = c.id
        WHERE ${accessibleClientsWhere('$1')}
-       ORDER BY c.created_at DESC`,
+       ORDER BY uco.position NULLS LAST, c.created_at DESC`,
       [req.userId]
     )
     return reply.send(
@@ -122,6 +123,21 @@ export async function clientRoutes(app: FastifyInstance) {
         my_role: highestRole(c.is_owner ? 'owner' : null, collab_role, team_role),
       }))
     )
+  })
+
+  // 2026-12-08: save this person's drag-and-drop order of their client list.
+  app.put<{ Body: { client_ids?: unknown } }>('/clients/order', async (req, reply) => {
+    const ids = Array.isArray(req.body?.client_ids) ? req.body.client_ids.filter((x): x is string => typeof x === 'string') : []
+    if (ids.length === 0 || ids.length > 500) return reply.code(400).send({ error: 'client_ids required' })
+    await db.query(
+      `INSERT INTO user_client_order (user_id, client_id, position)
+       SELECT $1, c.id, o.ord FROM unnest($2::uuid[]) WITH ORDINALITY AS o(id, ord)
+       JOIN clients c ON c.id = o.id
+       WHERE ${accessibleClientsWhere('$1')}
+       ON CONFLICT (user_id, client_id) DO UPDATE SET position = EXCLUDED.position`,
+      [req.userId, ids]
+    )
+    return reply.send({ ok: true })
   })
 
   // Get a single client

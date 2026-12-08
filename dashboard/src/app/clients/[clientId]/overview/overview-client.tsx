@@ -305,7 +305,7 @@ function CartConversionCard({ clientId, range }: { clientId: string; range: { fr
       <CardHeader className="px-0">
         <CardTitle className="flex items-center gap-1.5 text-sm">
           Cart → Purchase Conversion
-          <InfoTooltip text="Share of add-to-carts in this range that went on to complete a purchase." />
+          <InfoTooltip text="People who added something to cart in this range, compared with orders placed. Shopify's checkout runs outside your site, so this compares people with orders rather than tracking each cart." />
         </CardTitle>
       </CardHeader>
       <CardContent className="px-0">
@@ -321,7 +321,7 @@ function CartConversionCard({ clientId, range }: { clientId: string; range: { fr
           >
             <DonutChart
               centerValue={completionRate === null ? "-" : formatPercent(completionRate)}
-              centerLabel={`${formatNumber(completed)} of ${formatNumber(data.addToCartCount)} carts`}
+              centerLabel={`${formatNumber(completed)} of ${formatNumber(data.addToCartCount)} people`}
               segments={[
                 { key: "completed", label: "Purchased", value: completed, color: "var(--color-chart-1)" },
                 { key: "abandoned", label: "Abandoned", value: data.abandonedCartCount, color: "var(--color-chart-2)" },
@@ -458,15 +458,15 @@ function EcommerceSnapshotCard({
           value={avgLtv === null ? "-" : formatCurrency(avgLtv)}
           tone="positive"
         />
-        <SnapshotStat label="Add to Cart" tooltip="Number of add-to-cart events in this range." value={formatNumber(data.addToCartCount)} />
+        <SnapshotStat label="Added to Cart" tooltip="People who added at least one item to cart in this range (bots excluded)." value={formatNumber(data.addToCartCount)} />
         <SnapshotStat
           label="Checkout Initiated"
-          tooltip="Number of checkouts started in this range."
+          tooltip={data.checkoutSource === "shopify" ? "Checkouts started, from Shopify." : "Estimated: at least the number of orders, since Shopify's checkout can't be seen by the site pixel. Add Shopify's Checkout creation webhook for exact counts."}
           value={formatNumber(data.initiateCheckoutCount)}
         />
         <SnapshotStat
           label="Cart Abandonment"
-          tooltip="Share of add-to-carts that never converted to a purchase."
+          tooltip="Share of people who added to cart but didn't place an order in this range."
           value={formatPercent(data.cartAbandonmentRate)}
           tone="negative"
         />

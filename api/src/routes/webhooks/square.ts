@@ -78,7 +78,7 @@ export async function squareWebhookRoutes(app: FastifyInstance) {
 
         const refundedAmount = (payment.refunded_money?.amount ?? 0) / 100
         if (refundedAmount > 0) {
-          await recordRefund(client_id, payment.id, refundedAmount, payment.amount_money?.currency)
+          await recordRefund(client_id, payment.id, refundedAmount, payment.amount_money?.currency, { cumulative: true })
         }
       }
 

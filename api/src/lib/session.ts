@@ -71,6 +71,38 @@ export async function resolveSession(
   const hasAdData = params.fbclid || params.gclid || params.ttclid || params.msclkid || params.utm_source
   const geo = lookupGeo(ip)
 
+  // 2026-12-08: a session is one visit. Previously every page hit that still
+  // carried the ad's URL tags (refreshes, back-button, re-clicks) opened a
+  // brand-new session, roughly doubling the session count. Now a tagged hit
+  // continues the visitor's current session when it's from the same ad and
+  // they were active in the last 30 minutes.
+  if (hasAdData) {
+    const { rows: recent } = await db.query<{ id: string }>(
+      `SELECT s.id FROM sessions s
+       WHERE s.visitor_id = $1
+         AND GREATEST(s.started_at, COALESCE((SELECT MAX(pv.timestamp) FROM pageviews pv WHERE pv.session_id = s.id), s.started_at))
+             > NOW() - INTERVAL '30 minutes'
+         AND (
+           ($2::text IS NOT NULL AND s.fbclid = $2) OR ($3::text IS NOT NULL AND s.gclid = $3)
+           OR ($4::text IS NOT NULL AND s.ttclid = $4) OR ($5::text IS NOT NULL AND s.msclkid = $5)
+           OR (s.utm_source IS NOT DISTINCT FROM $6 AND s.utm_campaign IS NOT DISTINCT FROM $7
+               AND s.utm_content IS NOT DISTINCT FROM $8)
+         )
+       ORDER BY s.started_at DESC LIMIT 1`,
+      [
+        visitorId,
+        params.fbclid ?? null,
+        params.gclid ?? null,
+        params.ttclid ?? null,
+        params.msclkid ?? null,
+        params.utm_source ?? null,
+        params.utm_campaign ?? null,
+        params.utm_content ?? null,
+      ]
+    )
+    if (recent[0]) return recent[0].id
+  }
+
   if (hasAdData) {
     // Step 56 — computed once, at the moment a NEW ad session is created (not on
     // every attached-event lookup below) — this is the one point where invalid

@@ -1,3 +1,4 @@
+import { db } from '../db'
 import { FastifyInstance } from 'fastify'
 import { parse } from 'csv-parse/sync'
 import { recordPurchase, recordRefund } from '../lib/attribution'
@@ -83,6 +84,27 @@ export async function shopifyImportRoutes(app: FastifyInstance) {
     for (const order of orders.values()) {
       try {
         const status = order.financialStatus.toLowerCase()
+        const importOrderId = order.id || order.name.replace(/^#/, '')
+        // 2026-12-08: re-importing an export now catches refunds on orders Kado
+        // already has (e.g. a store whose refund webhook was never set up).
+        if (status === 'refunded' || status === 'partially_refunded') {
+          const { rows: known } = await db.query<{ gross: string }>(
+            `SELECT COALESCE(gross_revenue, revenue) AS gross FROM purchases WHERE client_id = $1 AND order_id = $2`,
+            [clientId, importOrderId]
+          )
+          if (known[0]) {
+            const refunded =
+              status === 'refunded' ? parseFloat(known[0].gross) : parseFloat(order.refundedAmount) || 0
+            if (refunded > 0) {
+              await recordRefund(clientId, importOrderId, refunded, status === 'refunded' ? null : order.currency || undefined, {
+                cumulative: true,
+              })
+              refundsApplied++
+            }
+            skipped++
+            continue
+          }
+        }
         // Cancelled, voided, or fully refunded orders carry no net revenue — same
         // "skip, don't record a zero" rule the live webhook already applies.
         if (order.cancelledAt || status === 'voided' || status === 'refunded') {
@@ -132,7 +154,7 @@ export async function shopifyImportRoutes(app: FastifyInstance) {
         // "partially_refunded".
         const refundAmount = parseFloat(order.refundedAmount)
         if (wasNew && refundAmount > 0) {
-          await recordRefund(clientId, orderId, refundAmount, order.currency || undefined)
+          await recordRefund(clientId, orderId, refundAmount, order.currency || undefined, { cumulative: true })
           refundsApplied++
         }
       } catch (err) {

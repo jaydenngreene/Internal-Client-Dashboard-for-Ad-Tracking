@@ -559,8 +559,9 @@ export async function reportRoutes(app: FastifyInstance) {
              FROM lead_conversions`,
             [clientId, from, to]
           ),
+          // 2026-12-08: an order with any refund (full or partial) counts.
           db.query<{ total: string; refunded: string }>(
-            `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE refunded) AS refunded
+            `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE refunded OR refunded_amount > 0) AS refunded
              FROM purchases
              WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3`,
             [clientId, from, to]
@@ -608,8 +609,12 @@ export async function reportRoutes(app: FastifyInstance) {
           ),
           // Ecommerce's equivalent of "avg days to convert" - time from the buyer's
           // actual first tracked touch (not a leads-table row) to their purchase.
-          db.query<{ avg_days: string | null }>(
-            `SELECT AVG(EXTRACT(EPOCH FROM (p.purchased_at - first_sess.started_at)) / 86400) AS avg_days
+          // 2026-12-08: median, not average. Most buyers purchase within the
+          // hour, and a few months-long gaps dragged the average to ~11 days.
+          db.query<{ avg_days: string | null; median_days: string | null; buyers: string }>(
+            `SELECT AVG(EXTRACT(EPOCH FROM (p.purchased_at - first_sess.started_at)) / 86400) AS avg_days,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (p.purchased_at - first_sess.started_at)) / 86400) AS median_days,
+                    COUNT(*) AS buyers
              FROM purchases p
              JOIN identities i ON i.client_id = p.client_id AND i.email = p.email
              JOIN LATERAL (
@@ -621,7 +626,7 @@ export async function reportRoutes(app: FastifyInstance) {
             [clientId, from, to]
           ),
           db.query<{ date: string; total: string; refunded: string }>(
-            `SELECT purchased_at::date::text AS date, COUNT(*) AS total, COUNT(*) FILTER (WHERE refunded) AS refunded
+            `SELECT purchased_at::date::text AS date, COUNT(*) AS total, COUNT(*) FILTER (WHERE refunded OR refunded_amount > 0) AS refunded
              FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3
              GROUP BY purchased_at::date`,
             [clientId, from, to]
@@ -662,6 +667,9 @@ export async function reportRoutes(app: FastifyInstance) {
           : null
       const avgDaysFirstClickToPurchase =
         firstClickDaysRow.rows[0].avg_days !== null ? parseFloat(firstClickDaysRow.rows[0].avg_days) : null
+      const medianDaysFirstClickToPurchase =
+        firstClickDaysRow.rows[0].median_days !== null ? parseFloat(firstClickDaysRow.rows[0].median_days) : null
+      const firstClickBuyers = parseInt(firstClickDaysRow.rows[0].buyers, 10)
 
       const orderByDate = new Map(orderSeriesRow.rows.map((r) => [r.date, r]))
       const newVsReturningByDate = new Map(newVsReturningSeriesRow.rows.map((r) => [r.date, r]))
@@ -694,6 +702,8 @@ export async function reportRoutes(app: FastifyInstance) {
         returningCustomerOrders,
         repeatPurchaseRate,
         avgDaysFirstClickToPurchase,
+        medianDaysFirstClickToPurchase,
+        firstClickBuyers,
         aovBySource: aovBySource.rows.map((r) => ({
           source: r.utm_source ?? '(unknown)',
           aov: parseFloat(r.aov),
@@ -713,93 +723,107 @@ export async function reportRoutes(app: FastifyInstance) {
       const clientId = req.params.id
       const { from, to } = defaultRange(req.query.from, req.query.to)
 
-      const [sessionsRow, pageviewsRow, engagedRow, cartCountsRow, abandonedRow, sessionsByDay, pageviewsByDay, cartEventsByDay] =
+      // 2026-12-08 accuracy rework:
+      // - Visits, not raw sessions: a visitor's sessions that start within 30
+      //   minutes of their previous one are the same visit, and suspected bots
+      //   are left out.
+      // - Product views / add to cart / checkout count PEOPLE (distinct
+      //   visitors), so each funnel step is comparable with orders.
+      // - Checkout initiated comes from Shopify's checkout webhook when it's
+      //   set up; otherwise it's estimated as at least the day's orders (every
+      //   order went through checkout; the pixel can't see Shopify's checkout).
+      // - Cart abandonment = people who added to cart vs orders. It used to
+      //   count every add-to-cart from a visitor Kado couldn't match to an email
+      //   as abandoned, which most buyers are.
+      const [visitsByDay, pageviewsByDay, cartPeopleByDay, cartPeopleTotal, ordersByDay, ordersTotal, checkoutsByDay, firstCheckout] =
         await Promise.all([
-          db.query<{ total: string }>(
-            `SELECT COUNT(*) AS total FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3`,
-            [clientId, from, to]
-          ),
-          db.query<{ total: string }>(
-            `SELECT COUNT(*) AS total FROM pageviews WHERE client_id = $1 AND timestamp::date BETWEEN $2 AND $3`,
-            [clientId, from, to]
-          ),
-          // "Engaged" means the visitor looked at more than just the landing page -
-          // requiring 2+ pageviews, not merely 1. A session can't exist without at
-          // least one pageview at all, so counting "any pageview" made this read
-          // ~100% for virtually any real traffic and never actually distinguished
-          // engagement level.
-          db.query<{ total: string }>(
-            `SELECT COUNT(*) AS total FROM (
-               SELECT pv.session_id FROM pageviews pv JOIN sessions s ON s.id = pv.session_id
-               WHERE pv.client_id = $1 AND s.started_at::date BETWEEN $2 AND $3
-               GROUP BY pv.session_id HAVING COUNT(*) > 1
-             ) engaged`,
-            [clientId, from, to]
-          ),
-          db.query<{ event_type: string; total: string }>(
-            `SELECT event_type, COUNT(*) AS total FROM cart_events
-             WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3
-             GROUP BY event_type`,
-            [clientId, from, to]
-          ),
-          // A cart is "abandoned" if there's an add_to_cart with no purchase by that
-          // visitor's identified email afterward. No background job/state needed — this
-          // is computed live at report time, same style as the BOF lead-conversion query.
-          db.query<{ total: string; value: string }>(
-            `SELECT COUNT(*) AS total, COALESCE(SUM(ce.value), 0) AS value
-             FROM cart_events ce
-             JOIN sessions s ON s.id = ce.session_id
-             WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
-               AND NOT EXISTS (
-                 SELECT 1 FROM identities i
-                 JOIN purchases p ON p.client_id = i.client_id AND p.email = i.email
-                 WHERE i.client_id = ce.client_id AND i.visitor_id = s.visitor_id
-                   AND p.purchased_at >= ce.created_at
-               )`,
-            [clientId, from, to]
-          ),
-          // Day-by-day series (2026-07-25) — powers the KPI tiles' trend sparklines,
-          // same visual treatment Overview's hero row already gets.
-          db.query<{ date: string; total: string }>(
-            `SELECT started_at::date::text AS date, COUNT(*) AS total FROM sessions
-             WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 GROUP BY started_at::date`,
+          db.query<{ date: string; visits: string; engaged: string }>(
+            `WITH x AS (
+               SELECT id, visitor_id, started_at,
+                      CASE WHEN LAG(started_at) OVER w IS NULL OR started_at - LAG(started_at) OVER w >= INTERVAL '30 minutes'
+                           THEN 1 ELSE 0 END AS new_visit
+               FROM sessions
+               WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false)
+                 AND started_at >= ($2::date - 1) AND started_at < ($3::date + 1)
+               WINDOW w AS (PARTITION BY visitor_id ORDER BY started_at)
+             ), v AS (
+               SELECT id, visitor_id, started_at,
+                      SUM(new_visit) OVER (PARTITION BY visitor_id ORDER BY started_at ROWS UNBOUNDED PRECEDING) AS visit_no
+               FROM x
+             ), g AS (
+               SELECT v.visitor_id, v.visit_no, MIN(v.started_at) AS start, COUNT(pv.session_id) AS pvs
+               FROM v LEFT JOIN pageviews pv ON pv.session_id = v.id
+               GROUP BY v.visitor_id, v.visit_no
+             )
+             SELECT start::date::text AS date, COUNT(*) AS visits, COUNT(*) FILTER (WHERE pvs > 1) AS engaged
+             FROM g WHERE start::date BETWEEN $2 AND $3 GROUP BY start::date`,
             [clientId, from, to]
           ),
           db.query<{ date: string; total: string }>(
-            `SELECT timestamp::date::text AS date, COUNT(*) AS total FROM pageviews
-             WHERE client_id = $1 AND timestamp::date BETWEEN $2 AND $3 GROUP BY timestamp::date`,
+            `SELECT pv.timestamp::date::text AS date, COUNT(*) AS total
+             FROM pageviews pv JOIN sessions s ON s.id = pv.session_id
+             WHERE pv.client_id = $1 AND pv.timestamp::date BETWEEN $2 AND $3 AND NOT COALESCE(s.is_suspected_bot, false)
+             GROUP BY pv.timestamp::date`,
             [clientId, from, to]
           ),
-          db.query<{ date: string; event_type: string; total: string }>(
-            `SELECT created_at::date::text AS date, event_type, COUNT(*) AS total FROM cart_events
-             WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3 GROUP BY created_at::date, event_type`,
+          db.query<{ date: string; event_type: string; people: string }>(
+            `SELECT ce.created_at::date::text AS date, ce.event_type, COUNT(DISTINCT s.visitor_id) AS people
+             FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
+             WHERE ce.client_id = $1 AND ce.created_at::date BETWEEN $2 AND $3 AND NOT COALESCE(s.is_suspected_bot, false)
+             GROUP BY ce.created_at::date, ce.event_type`,
             [clientId, from, to]
+          ),
+          db.query<{ event_type: string; people: string }>(
+            `SELECT ce.event_type, COUNT(DISTINCT s.visitor_id) AS people
+             FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
+             WHERE ce.client_id = $1 AND ce.created_at::date BETWEEN $2 AND $3 AND NOT COALESCE(s.is_suspected_bot, false)
+             GROUP BY ce.event_type`,
+            [clientId, from, to]
+          ),
+          db.query<{ date: string; orders: string }>(
+            `SELECT purchased_at::date::text AS date, COUNT(*) AS orders FROM purchases
+             WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 GROUP BY purchased_at::date`,
+            [clientId, from, to]
+          ),
+          db.query<{ orders: string; revenue: string }>(
+            `SELECT COUNT(*) AS orders, COALESCE(SUM(revenue), 0) AS revenue FROM purchases
+             WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
+            [clientId, from, to]
+          ),
+          db.query<{ date: string; total: string }>(
+            `SELECT created_at::date::text AS date, COUNT(*) AS total FROM shopify_checkouts
+             WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3 GROUP BY created_at::date`,
+            [clientId, from, to]
+          ),
+          db.query<{ first: string | null }>(
+            `SELECT MIN(created_at)::date::text AS first FROM shopify_checkouts WHERE client_id = $1`,
+            [clientId]
           ),
         ])
 
-      const totalSessions = parseInt(sessionsRow.rows[0].total, 10)
-      const totalPageviews = parseInt(pageviewsRow.rows[0].total, 10)
-      const engagedSessions = parseInt(engagedRow.rows[0].total, 10)
-
-      const cartCounts = Object.fromEntries(cartCountsRow.rows.map((r) => [r.event_type, parseInt(r.total, 10)]))
-      const viewContentCount = cartCounts.view_item ?? 0
-      const addToCartCount = cartCounts.add_to_cart ?? 0
-      const initiateCheckoutCount = cartCounts.begin_checkout ?? 0
-      const abandonedCartCount = parseInt(abandonedRow.rows[0].total, 10)
-
-      const sessionsByDate = new Map(sessionsByDay.rows.map((r) => [r.date, parseInt(r.total, 10)]))
-      const pageviewsByDate = new Map(pageviewsByDay.rows.map((r) => [r.date, parseInt(r.total, 10)]))
+      const toMap = <T,>(rows: T[], key: (r: T) => string, val: (r: T) => number) => new Map(rows.map((r) => [key(r), val(r)]))
+      const visitsByDate = toMap(visitsByDay.rows, (r) => r.date, (r) => parseInt(r.visits, 10))
+      const engagedByDate = toMap(visitsByDay.rows, (r) => r.date, (r) => parseInt(r.engaged, 10))
+      const pageviewsByDate = toMap(pageviewsByDay.rows, (r) => r.date, (r) => parseInt(r.total, 10))
+      const ordersByDate = toMap(ordersByDay.rows, (r) => r.date, (r) => parseInt(r.orders, 10))
+      const shopifyCheckoutsByDate = toMap(checkoutsByDay.rows, (r) => r.date, (r) => parseInt(r.total, 10))
       const cartByDate = new Map<string, Record<string, number>>()
-      for (const r of cartEventsByDay.rows) {
+      for (const r of cartPeopleByDay.rows) {
         const entry = cartByDate.get(r.date) ?? {}
-        entry[r.event_type] = parseInt(r.total, 10)
+        entry[r.event_type] = parseInt(r.people, 10)
         cartByDate.set(r.date, entry)
       }
+      const firstCheckoutDay = firstCheckout.rows[0]?.first ?? null
 
       const series = dateList(from, to).map((date) => {
-        const daySessions = sessionsByDate.get(date) ?? 0
+        const daySessions = visitsByDate.get(date) ?? 0
         const dayPageviews = pageviewsByDate.get(date) ?? 0
         const dayCart = cartByDate.get(date) ?? {}
+        const dayOrders = ordersByDate.get(date) ?? 0
+        const fromShopify = firstCheckoutDay !== null && date >= firstCheckoutDay
+        const dayCheckouts = fromShopify
+          ? Math.max(shopifyCheckoutsByDate.get(date) ?? 0, dayOrders)
+          : Math.max(dayCart.begin_checkout ?? 0, dayOrders)
         return {
           date,
           sessions: daySessions,
@@ -807,9 +831,26 @@ export async function reportRoutes(app: FastifyInstance) {
           avgPageviewsPerSession: daySessions > 0 ? dayPageviews / daySessions : 0,
           viewContentCount: dayCart.view_item ?? 0,
           addToCartCount: dayCart.add_to_cart ?? 0,
-          initiateCheckoutCount: dayCart.begin_checkout ?? 0,
+          initiateCheckoutCount: dayCheckouts,
         }
       })
+
+      const sum = (f: (p: (typeof series)[number]) => number) => series.reduce((a, p) => a + f(p), 0)
+      const totalSessions = sum((p) => p.sessions)
+      const totalPageviews = sum((p) => p.pageviews)
+      const engagedSessions = [...engagedByDate.values()].reduce((a, b) => a + b, 0)
+      const cartPeople = Object.fromEntries(cartPeopleTotal.rows.map((r) => [r.event_type, parseInt(r.people, 10)]))
+      const viewContentCount = cartPeople.view_item ?? 0
+      const addToCartCount = cartPeople.add_to_cart ?? 0
+      const initiateCheckoutCount = sum((p) => p.initiateCheckoutCount)
+      const checkoutSource: 'shopify' | 'estimated' | 'mixed' =
+        firstCheckoutDay === null || firstCheckoutDay > to ? 'estimated' : firstCheckoutDay <= from ? 'shopify' : 'mixed'
+
+      const orders = parseInt(ordersTotal.rows[0].orders, 10)
+      const revenue = parseFloat(ordersTotal.rows[0].revenue)
+      const aov = orders > 0 ? revenue / orders : 0
+      const abandonedCartCount = Math.max(0, addToCartCount - orders)
+      const cartAbandonmentRate = addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null
 
       return reply.send({
         from,
@@ -822,9 +863,12 @@ export async function reportRoutes(app: FastifyInstance) {
         viewContentCount,
         addToCartCount,
         initiateCheckoutCount,
+        checkoutSource,
         abandonedCartCount,
-        abandonedCartValue: parseFloat(abandonedRow.rows[0].value),
-        cartAbandonmentRate: addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null,
+        // Valued at the store's average order value: what those carts were
+        // likely worth, not the sum of every item ever added.
+        abandonedCartValue: abandonedCartCount * aov,
+        cartAbandonmentRate,
         series,
       })
     }
@@ -845,28 +889,36 @@ export async function reportRoutes(app: FastifyInstance) {
 
       const [countsRows, abandonedRows] = await Promise.all([
         db.query<{ product_id: string; product_name: string | null; event_type: string; total: string; value: string }>(
-          `SELECT COALESCE(product_id, '(no product id)') AS product_id,
-                  MAX(product_name) AS product_name,
-                  event_type,
-                  COUNT(*) AS total,
-                  COALESCE(SUM(value), 0) AS value
-           FROM cart_events
-           WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3
-           GROUP BY COALESCE(product_id, '(no product id)'), event_type`,
+          // Counts people (distinct visitors, bots excluded), same as MOF.
+          `SELECT COALESCE(ce.product_id, '(no product id)') AS product_id,
+                  MAX(ce.product_name) AS product_name,
+                  ce.event_type,
+                  COUNT(DISTINCT s.visitor_id) AS total,
+                  COALESCE(SUM(ce.value), 0) AS value
+           FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
+           WHERE ce.client_id = $1 AND ce.created_at::date BETWEEN $2 AND $3 AND NOT COALESCE(s.is_suspected_bot, false)
+           GROUP BY COALESCE(ce.product_id, '(no product id)'), ce.event_type`,
           [clientId, from, to]
         ),
+        // 2026-12-08: abandoned = people who added this product minus orders
+        // of it (matched by product name), instead of every add from a visitor
+        // Kado couldn't match to an email.
         db.query<{ product_id: string; total: string }>(
-          `SELECT COALESCE(ce.product_id, '(no product id)') AS product_id, COUNT(*) AS total
-           FROM cart_events ce
-           JOIN sessions s ON s.id = ce.session_id
-           WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
-             AND NOT EXISTS (
-               SELECT 1 FROM identities i
-               JOIN purchases p ON p.client_id = i.client_id AND p.email = i.email
-               WHERE i.client_id = ce.client_id AND i.visitor_id = s.visitor_id
-                 AND p.purchased_at >= ce.created_at
-             )
-           GROUP BY COALESCE(ce.product_id, '(no product id)')`,
+          `WITH carts AS (
+             SELECT COALESCE(ce.product_id, '(no product id)') AS product_id, MAX(ce.product_name) AS product_name,
+                    COUNT(DISTINCT s.visitor_id) AS people
+             FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
+             WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
+               AND NOT COALESCE(s.is_suspected_bot, false)
+             GROUP BY COALESCE(ce.product_id, '(no product id)')
+           )
+           SELECT c.product_id,
+                  GREATEST(0, c.people - (
+                    SELECT COUNT(*) FROM purchases p
+                    WHERE p.client_id = $1 AND p.purchased_at::date BETWEEN $2 AND $3
+                      AND c.product_name IS NOT NULL AND lower(p.product) = lower(c.product_name)
+                  )) AS total
+           FROM carts c`,
           [clientId, from, to]
         ),
       ])
@@ -1894,8 +1946,9 @@ export async function reportRoutes(app: FastifyInstance) {
          WHERE purchased_at::date BETWEEN $3 AND $4 AND NOT refunded
          GROUP BY client_id
        ) prev_rev ON prev_rev.client_id = c.id
+       LEFT JOIN user_client_order uco ON uco.user_id = $5 AND uco.client_id = c.id
        WHERE ${accessibleClientsWhere('$5')}
-       ORDER BY c.name`,
+       ORDER BY uco.position NULLS LAST, c.name`,
       [from, to, prevFrom, prevTo, req.userId]
     )
 

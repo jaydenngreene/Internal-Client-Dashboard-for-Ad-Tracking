@@ -169,7 +169,7 @@ export async function stripeWebhookRoutes(app: FastifyInstance) {
         case 'charge.refunded': {
           const charge = event.data.object as Stripe.Charge
           const orderId = (charge.payment_intent as string) ?? charge.id
-          await recordRefund(client_id, orderId, charge.amount_refunded / 100, charge.currency?.toUpperCase())
+          await recordRefund(client_id, orderId, charge.amount_refunded / 100, charge.currency?.toUpperCase(), { cumulative: true })
           break
         }
 

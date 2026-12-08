@@ -662,7 +662,7 @@ function BestPerformingCard({
 
 export function OverviewClient({ clientId }: { clientId: string }) {
   const { preset, setPreset, customRange, setCustomRange, range } = useDateRangeState("30d");
-  const [view, setView] = useState<OverviewView>("basic");
+  const [view, setView] = useState<OverviewView>("pro");
 
 
   const { data, isLoading, isError } = useQuery({

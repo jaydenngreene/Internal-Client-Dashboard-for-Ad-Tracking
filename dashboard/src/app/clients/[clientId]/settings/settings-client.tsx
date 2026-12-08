@@ -926,10 +926,11 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: "shop_domain", label: "Shop domain" },
       { key: "webhook_secret", label: "Webhook signing secret", type: "password" },
       { key: "myshopify_domain", label: "Store's .myshopify.com address (optional)" },
-      { key: "admin_api_token", label: "Admin API access token (optional)", type: "password" },
+      { key: "app_client_id", label: "Shopify app Client ID (optional)" },
+      { key: "app_client_secret", label: "Shopify app Client secret (optional)", type: "password" },
     ],
     helpText:
-      "Follow the walkthrough above this Integrations section first, it has the copy-paste tracking snippets. The webhook signing secret comes from that walkthrough. Optional: to pull Shopify's own sessions and conversion rate, in Shopify admin go to Settings > Apps > Develop apps > Create an app, give it the read_reports Admin API scope (plus customer data access if asked), install it, and paste the Admin API access token here with the store's .myshopify.com address (Settings > Domains).",
+      "Follow the walkthrough above this Integrations section first, it has the copy-paste tracking snippets. The webhook signing secret comes from that walkthrough. Optional: to pull Shopify's own sessions and conversion rate, create an app in Shopify's Dev Dashboard with the read_reports scope, install it on this store, and paste its Client ID and Client secret (app Settings) here with the store's .myshopify.com address (Shopify admin > Settings > Domains). Kado renews the access token automatically.",
   },
   {
     platform: "stripe",
@@ -1192,10 +1193,21 @@ function IntegrationRow({
     setOpen((o) => !o);
   };
 
+  // Shopify: result of the sessions/conversion sync that runs on save.
+  const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string } | null>(null);
   const mutation = useMutation({
     mutationFn: () => saveIntegration(clientId, def.platform, values),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      const sync = (result as { analytics_sync?: { ok: boolean; days?: number; error?: string } } | null)?.analytics_sync;
+      setSyncNote(
+        sync
+          ? sync.ok
+            ? { ok: true, text: `Connected to Shopify analytics: pulled ${sync.days ?? 0} days of sessions and conversion data.` }
+            : { ok: false, text: `Saved, but Shopify analytics didn't connect: ${sync.error}` }
+          : null
+      );
       queryClient.invalidateQueries({ queryKey: ["integrations", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["webhook-receipts", clientId] });
       setOpen(false);
       setValues({});
     },
@@ -1241,6 +1253,11 @@ function IntegrationRow({
           <span className="text-xs text-muted-foreground">{open ? "Hide" : connected ? "Edit" : "Connect"}</span>
         </button>
       </div>
+      {syncNote && (
+        <p className={cn("border-t border-border px-3 py-2 text-xs", syncNote.ok ? "text-status-good" : "text-status-critical")}>
+          {syncNote.text}
+        </p>
+      )}
       {open && (
         <div className="flex flex-col gap-3 border-t border-border p-3">
           <div className="flex flex-wrap gap-2">
@@ -1281,7 +1298,7 @@ function IntegrationRow({
               );
             })}
           </div>
-          {mutation.isError && <p className="text-xs text-status-critical">Failed to save. Check the values and try again.</p>}
+          {mutation.isError && <p className="text-xs text-status-critical">{(mutation.error as Error).message || "Failed to save. Check the values and try again."}</p>}
           {disconnectMutation.isError && (
             <p className="text-xs text-status-critical">Failed to disconnect. Try again.</p>
           )}

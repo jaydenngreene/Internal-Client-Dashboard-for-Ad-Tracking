@@ -66,7 +66,7 @@ export function WebhookStatusSection({ clientId }: { clientId: string }) {
           <span className="text-muted-foreground">
             {data.shopify_analytics.last_sync
               ? `Synced ${ago(data.shopify_analytics.last_sync)} (${data.shopify_analytics.days} days of data)`
-              : "Not connected. Add an Admin API token in the Shopify row above."}
+              : "Not connected. Add the Shopify app Client ID and secret in the Shopify row above."}
           </span>
         </div>
         <p className="text-xs text-muted-foreground">

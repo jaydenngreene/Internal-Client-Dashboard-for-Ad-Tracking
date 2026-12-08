@@ -36,6 +36,7 @@ async function upsertIntegration(clientId: string, platform: string, config: Rec
 const SECRET_KEYS = new Set([
   'webhook_secret',
   'admin_api_token',
+  'app_client_secret',
   'access_token',
   'refresh_token',
   'client_secret',
@@ -397,12 +398,21 @@ export async function clientRoutes(app: FastifyInstance) {
     }
   }>('/clients/:id/integrations/shopify', async (req, reply) => {
     const { id } = req.params
-    const body = req.body as { webhook_secret?: string; shop_domain?: string; myshopify_domain?: string; admin_api_token?: string }
+    const body = req.body as {
+      webhook_secret?: string
+      shop_domain?: string
+      myshopify_domain?: string
+      admin_api_token?: string
+      app_client_id?: string
+      app_client_secret?: string
+    }
     const fields = await resolveIntegrationFields(id, 'shopify', {
       webhook_secret: body.webhook_secret,
       shop_domain: body.shop_domain,
       myshopify_domain: body.myshopify_domain?.trim() || undefined,
       admin_api_token: body.admin_api_token?.trim() || undefined,
+      app_client_id: body.app_client_id?.trim() || undefined,
+      app_client_secret: body.app_client_secret?.trim() || undefined,
     })
 
     if (!fields.webhook_secret || !fields.shop_domain) {
@@ -410,13 +420,14 @@ export async function clientRoutes(app: FastifyInstance) {
     }
     // 2026-12-08: optional Admin API token for Shopify's own sessions and
     // conversion rate. Needs the store's .myshopify.com address.
-    if (fields.admin_api_token && !normalizeShopDomain(String(fields.myshopify_domain ?? '')) && !normalizeShopDomain(String(fields.shop_domain))) {
-      return reply.code(400).send({ error: "Add the store's .myshopify.com address (Shopify admin > Settings > Domains) to use the Admin API token" })
+    const wantsAnalytics = Boolean(fields.admin_api_token || (fields.app_client_id && fields.app_client_secret))
+    if (wantsAnalytics && !normalizeShopDomain(String(fields.myshopify_domain ?? '')) && !normalizeShopDomain(String(fields.shop_domain))) {
+      return reply.code(400).send({ error: "Add the store's .myshopify.com address (Shopify admin > Settings > Domains) to pull Shopify's sessions" })
     }
-    for (const k of ['myshopify_domain', 'admin_api_token']) if (fields[k] === undefined) delete fields[k]
+    for (const k of ['myshopify_domain', 'admin_api_token', 'app_client_id', 'app_client_secret']) if (fields[k] === undefined) delete fields[k]
 
     const saved = await upsertIntegration(id, 'shopify', fields)
-    if (fields.admin_api_token) {
+    if (wantsAnalytics) {
       try {
         const { days } = await syncShopifyAnalyticsFor(id)
         return reply.code(200).send({ ...saved, analytics_sync: { ok: true, days } })

@@ -464,7 +464,7 @@ function EcommerceSnapshotCard({
           tooltip={
             data.shopify?.conversionRate != null
               ? `Orders ÷ visits, from Kado. Shopify's own figure: ${formatPercent(data.shopify.conversionRate)}.`
-              : "Orders ÷ visits. Connect a Shopify Admin API token in Settings to also see Shopify's own conversion rate."
+              : "Orders ÷ visits. Connect the Shopify app in Settings to also see Shopify's own conversion rate."
           }
           value={formatPercent(data.conversionRate ?? null)}
           tone="positive"

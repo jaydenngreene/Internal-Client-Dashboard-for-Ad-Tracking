@@ -291,8 +291,11 @@ function postIntegration(clientId: string, platform: string, body: Record<string
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  }).then((res) => {
-    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  }).then(async (res) => {
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error ?? `Request failed (${res.status})`);
+    }
     return res.json();
   });
 }

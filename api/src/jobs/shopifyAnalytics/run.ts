@@ -28,6 +28,32 @@ function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+// Apps made in Shopify's Dev Dashboard give a client ID + secret instead of a
+// permanent token; the client credentials grant swaps them for a token that
+// lasts 24 hours. Cached per store, refreshed an hour before it expires.
+const tokenCache = new Map<string, { token: string; expiresAt: number }>()
+
+async function clientCredentialsToken(domain: string, clientId: string, clientSecret: string): Promise<string> {
+  const key = `${domain}:${clientId}`
+  const cached = tokenCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) return cached.token
+  const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Kado/1.0' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }).toString(),
+  })
+  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string }
+  if (!res.ok || !body.access_token) {
+    throw new Error(
+      `Shopify ${domain} didn't give an access token (${res.status}${body.error_description ? `: ${body.error_description}` : body.error ? `: ${body.error}` : ''}). ` +
+        'Check the client ID/secret, that the app is installed on this store, and that the store is in the same Shopify organization as the app.'
+    )
+  }
+  const ttl = Math.max(60, (body.expires_in ?? 86399) - 3600) * 1000
+  tokenCache.set(key, { token: body.access_token, expiresAt: Date.now() + ttl })
+  return body.access_token
+}
+
 export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days: number }> {
   const { rows } = await db.query<{ config: Record<string, string> }>(
     `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'shopify'`,
@@ -35,8 +61,13 @@ export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days:
   )
   const cfg = rows[0]?.config ?? {}
   const domain = normalizeShopDomain(cfg.myshopify_domain) ?? normalizeShopDomain(cfg.shop_domain)
-  const token = cfg.admin_api_token
-  if (!domain || !token) return { days: 0 }
+  if (!domain) return { days: 0 }
+  const token =
+    cfg.admin_api_token ||
+    (cfg.app_client_id && cfg.app_client_secret
+      ? await clientCredentialsToken(domain, cfg.app_client_id, cfg.app_client_secret)
+      : null)
+  if (!token) return { days: 0 }
 
   const res = await fetch(`https://${domain}/admin/api/${API_VERSION}/graphql.json`, {
     method: 'POST',
@@ -94,7 +125,7 @@ export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days:
 
 export async function runShopifyAnalyticsSync(): Promise<void> {
   const { rows } = await db.query<{ client_id: string }>(
-    `SELECT client_id FROM client_integrations WHERE platform = 'shopify' AND config ? 'admin_api_token'`
+    `SELECT client_id FROM client_integrations WHERE platform = 'shopify' AND (config ? 'admin_api_token' OR config ? 'app_client_secret')`
   )
   const failures: string[] = []
   for (const r of rows) {

@@ -407,14 +407,6 @@ export async function recordRefund(
 ): Promise<void> {
   if (refundAmount <= 0) return
 
-  if (opts.refundKey) {
-    const { rowCount } = await db.query(
-      `INSERT INTO processed_refunds (client_id, refund_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [clientId, opts.refundKey]
-    )
-    if (!rowCount) return
-  }
-
   const baseCurrency = await getClientCurrency(clientId)
   refundAmount = await convertToBaseCurrency(refundAmount, currency, baseCurrency)
 
@@ -424,6 +416,13 @@ export async function recordRefund(
     [clientId, orderId]
   )
   if (current.length === 0) return
+  if (opts.refundKey) {
+    const { rowCount } = await db.query(
+      `INSERT INTO processed_refunds (client_id, refund_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [clientId, opts.refundKey]
+    )
+    if (!rowCount) return
+  }
   const { id: purchaseId, email } = current[0]
   const gross = parseFloat(current[0].gross)
   const already = parseFloat(current[0].refunded_amount)

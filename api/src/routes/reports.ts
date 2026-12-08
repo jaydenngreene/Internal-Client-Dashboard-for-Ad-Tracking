@@ -735,7 +735,7 @@ export async function reportRoutes(app: FastifyInstance) {
       // - Cart abandonment = people who added to cart vs orders. It used to
       //   count every add-to-cart from a visitor Kado couldn't match to an email
       //   as abandoned, which most buyers are.
-      const [visitsByDay, pageviewsByDay, cartPeopleByDay, cartPeopleTotal, ordersByDay, ordersTotal, checkoutsByDay, firstCheckout] =
+      const [visitsByDay, pageviewsByDay, cartPeopleByDay, cartPeopleTotal, ordersByDay, ordersTotal, checkoutsByDay, firstCheckout, shopifySessions] =
         await Promise.all([
           db.query<{ date: string; visits: string; engaged: string }>(
             `WITH x AS (
@@ -799,6 +799,12 @@ export async function reportRoutes(app: FastifyInstance) {
             `SELECT MIN(created_at)::date::text AS first FROM shopify_checkouts WHERE client_id = $1`,
             [clientId]
           ),
+          // Shopify's own storefront numbers, when an Admin API token is set.
+          db.query<{ date: string; sessions: number; cart_sessions: number | null; checkout_sessions: number | null; completed_sessions: number | null }>(
+            `SELECT date::text AS date, sessions, cart_sessions, checkout_sessions, completed_sessions
+             FROM shopify_daily_sessions WHERE client_id = $1 AND date BETWEEN $2 AND $3`,
+            [clientId, from, to]
+          ),
         ])
 
       const toMap = <T,>(rows: T[], key: (r: T) => string, val: (r: T) => number) => new Map(rows.map((r) => [key(r), val(r)]))
@@ -852,6 +858,24 @@ export async function reportRoutes(app: FastifyInstance) {
       const abandonedCartCount = Math.max(0, addToCartCount - orders)
       const cartAbandonmentRate = addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null
 
+      // Conversion rate: Kado's (orders ÷ visits) and, when synced, Shopify's
+      // own (sessions that completed checkout ÷ sessions).
+      const conversionRate = totalSessions > 0 ? (orders / totalSessions) * 100 : null
+      const sh = shopifySessions.rows
+      const shSum = (k: 'sessions' | 'cart_sessions' | 'checkout_sessions' | 'completed_sessions') =>
+        sh.reduce((a, r) => a + (Number(r[k]) || 0), 0)
+      const shopify =
+        sh.length > 0
+          ? {
+              days: sh.length,
+              sessions: shSum('sessions'),
+              cartSessions: shSum('cart_sessions'),
+              checkoutSessions: shSum('checkout_sessions'),
+              completedSessions: shSum('completed_sessions'),
+              conversionRate: shSum('sessions') > 0 ? (shSum('completed_sessions') / shSum('sessions')) * 100 : null,
+            }
+          : null
+
       return reply.send({
         from,
         to,
@@ -869,6 +893,8 @@ export async function reportRoutes(app: FastifyInstance) {
         // likely worth, not the sum of every item ever added.
         abandonedCartValue: abandonedCartCount * aov,
         cartAbandonmentRate,
+        conversionRate,
+        shopify,
         series,
       })
     }

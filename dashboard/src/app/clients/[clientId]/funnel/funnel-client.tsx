@@ -184,7 +184,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
             const series = mof.data!.series ?? [];
             const dates = series.map((p) => p.date);
             return (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <KpiTile
                   label="Visits"
                   value={formatNumber(mof.data!.totalSessions)}
@@ -217,6 +217,16 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                   value={formatPercent(mof.data!.engagementRate)}
                   fromDate={mof.data!.from}
                   sublabel={`${formatNumber(mof.data!.engagedSessions)} visits with 2+ pages`}
+                />
+                <KpiTile
+                  label="Conversion Rate"
+                  value={formatPercent(mof.data!.conversionRate ?? null)}
+                  fromDate={mof.data!.from}
+                  sublabel={
+                    mof.data!.shopify?.conversionRate != null
+                      ? `Shopify: ${formatPercent(mof.data!.shopify.conversionRate)} of ${formatNumber(mof.data!.shopify.sessions)} sessions`
+                      : "orders ÷ visits"
+                  }
                 />
               </div>
             );

@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
+import { normalizeShopDomain, syncShopifyAnalyticsFor } from '../jobs/shopifyAnalytics/run'
 import { v4 as uuidv4 } from 'uuid'
 import { isValidUrl, isValidEmail } from '../lib/validation'
 import { isClientOwner } from '../lib/ownership'
@@ -34,6 +35,7 @@ async function upsertIntegration(clientId: string, platform: string, config: Rec
 // always wins, so actually replacing a secret still works exactly as before.
 const SECRET_KEYS = new Set([
   'webhook_secret',
+  'admin_api_token',
   'access_token',
   'refresh_token',
   'client_secret',
@@ -125,8 +127,22 @@ export async function clientRoutes(app: FastifyInstance) {
     )
   })
 
+  // 2026-12-08: when each incoming webhook last arrived (Settings > Integrations).
+  app.get<{ Params: { id: string } }>('/clients/:id/webhook-receipts', async (req, reply) => {
+    const { rows } = await db.query(
+      `SELECT source, topic, last_status, last_received_at, received_count FROM webhook_receipts
+       WHERE client_id = $1 ORDER BY source, topic`,
+      [req.params.id]
+    )
+    const { rows: sync } = await db.query(
+      `SELECT MAX(synced_at) AS last_sync, COUNT(*)::int AS days FROM shopify_daily_sessions WHERE client_id = $1`,
+      [req.params.id]
+    )
+    return reply.send({ receipts: rows, shopify_analytics: sync[0] })
+  })
+
   // 2026-12-08: save this person's drag-and-drop order of their client list.
-  app.put<{ Body: { client_ids?: unknown } }>('/clients/order', async (req, reply) => {
+  app.post<{ Body: { client_ids?: unknown } }>('/clients/order', async (req, reply) => {
     const ids = Array.isArray(req.body?.client_ids) ? req.body.client_ids.filter((x): x is string => typeof x === 'string') : []
     if (ids.length === 0 || ids.length > 500) return reply.code(400).send({ error: 'client_ids required' })
     await db.query(
@@ -381,16 +397,34 @@ export async function clientRoutes(app: FastifyInstance) {
     }
   }>('/clients/:id/integrations/shopify', async (req, reply) => {
     const { id } = req.params
+    const body = req.body as { webhook_secret?: string; shop_domain?: string; myshopify_domain?: string; admin_api_token?: string }
     const fields = await resolveIntegrationFields(id, 'shopify', {
-      webhook_secret: req.body.webhook_secret,
-      shop_domain: req.body.shop_domain,
+      webhook_secret: body.webhook_secret,
+      shop_domain: body.shop_domain,
+      myshopify_domain: body.myshopify_domain?.trim() || undefined,
+      admin_api_token: body.admin_api_token?.trim() || undefined,
     })
 
     if (!fields.webhook_secret || !fields.shop_domain) {
       return reply.code(400).send({ error: 'webhook_secret and shop_domain required' })
     }
+    // 2026-12-08: optional Admin API token for Shopify's own sessions and
+    // conversion rate. Needs the store's .myshopify.com address.
+    if (fields.admin_api_token && !normalizeShopDomain(String(fields.myshopify_domain ?? '')) && !normalizeShopDomain(String(fields.shop_domain))) {
+      return reply.code(400).send({ error: "Add the store's .myshopify.com address (Shopify admin > Settings > Domains) to use the Admin API token" })
+    }
+    for (const k of ['myshopify_domain', 'admin_api_token']) if (fields[k] === undefined) delete fields[k]
 
-    return reply.code(200).send(await upsertIntegration(id, 'shopify', fields))
+    const saved = await upsertIntegration(id, 'shopify', fields)
+    if (fields.admin_api_token) {
+      try {
+        const { days } = await syncShopifyAnalyticsFor(id)
+        return reply.code(200).send({ ...saved, analytics_sync: { ok: true, days } })
+      } catch (err) {
+        return reply.code(200).send({ ...saved, analytics_sync: { ok: false, error: (err as Error).message } })
+      }
+    }
+    return reply.code(200).send(saved)
   })
 
   // Save or update a Stripe integration for a client

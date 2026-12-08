@@ -1152,9 +1152,15 @@ export interface TeamData {
   clients: { id: string; name: string }[];
 }
 
+export interface WebhookReceipts {
+  receipts: { source: string; topic: string; last_status: number; last_received_at: string; received_count: number }[];
+  shopify_analytics: { last_sync: string | null; days: number };
+}
+export const getWebhookReceipts = (clientId: string) => fetchJson<WebhookReceipts>(`/clients/${clientId}/webhook-receipts`);
+
 // Saves this person's drag-and-drop order of their client list.
 export const saveClientOrder = (clientIds: string[]) =>
-  sendJson<{ ok: true }>("/clients/order", "PUT", { client_ids: clientIds });
+  sendJson<{ ok: true }>("/clients/order", "POST", { client_ids: clientIds });
 
 export const getTeam = () => fetchJson<TeamData>("/team");
 
@@ -1455,6 +1461,17 @@ export interface MofReport {
   // "shopify" = real checkout starts from Shopify's webhook; "estimated" = at
   // least the day's orders; "mixed" = webhook started partway through the range.
   checkoutSource?: "shopify" | "estimated" | "mixed";
+  // Orders ÷ visits, as a percent.
+  conversionRate?: number | null;
+  // Shopify's own storefront numbers when an Admin API token is connected.
+  shopify?: {
+    days: number;
+    sessions: number;
+    cartSessions: number;
+    checkoutSessions: number;
+    completedSessions: number;
+    conversionRate: number | null;
+  } | null;
   abandonedCartCount: number;
   abandonedCartValue: number;
   cartAbandonmentRate: number | null;

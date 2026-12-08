@@ -1,0 +1,108 @@
+import { db } from '../../db'
+
+// 2026-12-08: pulls Shopify's own storefront sessions and conversion rate
+// (ShopifyQL `FROM sessions`) for every store that has an Admin API token.
+// The token comes from a custom app the store owner creates in Shopify admin
+// with the read_reports scope. Day boundaries are the store's own time zone.
+
+const API_VERSION = '2025-10'
+const QUERY =
+  'FROM sessions SHOW sessions, online_store_visitors, sessions_with_cart_additions, ' +
+  'sessions_that_reached_checkout, sessions_that_completed_checkout, conversion_rate ' +
+  'TIMESERIES day SINCE -35d UNTIL today ORDER BY day ASC'
+
+export function normalizeShopDomain(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const host = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+  return host.endsWith('.myshopify.com') ? host : null
+}
+
+interface TableData {
+  columns: { name: string; dataType: string }[]
+  rows: Record<string, string | number | null>[] | (string | number | null)[][]
+}
+
+function num(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null
+  const n = typeof v === 'number' ? v : parseFloat(String(v))
+  return Number.isFinite(n) ? n : null
+}
+
+export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days: number }> {
+  const { rows } = await db.query<{ config: Record<string, string> }>(
+    `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'shopify'`,
+    [clientId]
+  )
+  const cfg = rows[0]?.config ?? {}
+  const domain = normalizeShopDomain(cfg.myshopify_domain) ?? normalizeShopDomain(cfg.shop_domain)
+  const token = cfg.admin_api_token
+  if (!domain || !token) return { days: 0 }
+
+  const res = await fetch(`https://${domain}/admin/api/${API_VERSION}/graphql.json`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
+    body: JSON.stringify({
+      query: `query($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name dataType } rows } parseErrors } }`,
+      variables: { q: QUERY },
+    }),
+  })
+  if (!res.ok) throw new Error(`Shopify ${domain} responded ${res.status}`)
+  const body = (await res.json()) as {
+    data?: { shopifyqlQuery?: { tableData: TableData | null; parseErrors: string[] } }
+    errors?: { message: string }[]
+  }
+  if (body.errors?.length) throw new Error(`Shopify ${domain}: ${body.errors.map((e) => e.message).join('; ')}`)
+  const result = body.data?.shopifyqlQuery
+  if (!result) throw new Error(`Shopify ${domain}: empty response`)
+  if (result.parseErrors?.length) throw new Error(`Shopify ${domain}: ${result.parseErrors.join('; ')}`)
+  const table = result.tableData
+  if (!table) return { days: 0 }
+
+  // Rows may come back as objects keyed by column name or as positional arrays.
+  const names = table.columns.map((c) => c.name)
+  const records = (table.rows as unknown[]).map((r) =>
+    Array.isArray(r) ? Object.fromEntries(names.map((n, i) => [n, r[i]])) : (r as Record<string, unknown>)
+  )
+  let days = 0
+  for (const r of records) {
+    const date = String(r.day ?? '').slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+    // Shopify returns percentages as 0-1 fractions or 0-100; store as 0-100.
+    let rate = num(r.conversion_rate)
+    if (rate !== null && rate <= 1) rate = rate * 100
+    await db.query(
+      `INSERT INTO shopify_daily_sessions (client_id, date, sessions, visitors, cart_sessions, checkout_sessions, completed_sessions, conversion_rate, synced_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+       ON CONFLICT (client_id, date) DO UPDATE SET sessions = EXCLUDED.sessions, visitors = EXCLUDED.visitors,
+         cart_sessions = EXCLUDED.cart_sessions, checkout_sessions = EXCLUDED.checkout_sessions,
+         completed_sessions = EXCLUDED.completed_sessions, conversion_rate = EXCLUDED.conversion_rate, synced_at = NOW()`,
+      [
+        clientId,
+        date,
+        num(r.sessions) ?? 0,
+        num(r.online_store_visitors),
+        num(r.sessions_with_cart_additions),
+        num(r.sessions_that_reached_checkout),
+        num(r.sessions_that_completed_checkout),
+        rate,
+      ]
+    )
+    days++
+  }
+  return { days }
+}
+
+export async function runShopifyAnalyticsSync(): Promise<void> {
+  const { rows } = await db.query<{ client_id: string }>(
+    `SELECT client_id FROM client_integrations WHERE platform = 'shopify' AND config ? 'admin_api_token'`
+  )
+  const failures: string[] = []
+  for (const r of rows) {
+    try {
+      await syncShopifyAnalyticsFor(r.client_id)
+    } catch (err) {
+      failures.push((err as Error).message)
+    }
+  }
+  if (failures.length) throw new Error(failures.join(' | '))
+}

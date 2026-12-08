@@ -88,6 +88,22 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
     (_req, body, done) => done(null, body)
   )
 
+  // 2026-12-08: remember when each webhook last arrived and how Kado answered
+  // (401 = wrong signing secret), so a misconfigured webhook is visible.
+  app.addHook('onResponse', async (req, reply) => {
+    const m = /^\/webhooks\/shopify\/([0-9a-f-]{36})\/([a-z]+)/i.exec(req.url)
+    if (!m) return
+    await db
+      .query(
+        `INSERT INTO webhook_receipts (client_id, source, topic, last_status)
+         SELECT $1, 'shopify', $2, $3 WHERE EXISTS (SELECT 1 FROM clients WHERE id = $1)
+         ON CONFLICT (client_id, source, topic) DO UPDATE
+           SET last_status = EXCLUDED.last_status, last_received_at = NOW(), received_count = webhook_receipts.received_count + 1`,
+        [m[1], m[2], reply.statusCode]
+      )
+      .catch(() => {})
+  })
+
   // orders/create — new purchase
   app.post(
     '/webhooks/shopify/:client_id/orders',

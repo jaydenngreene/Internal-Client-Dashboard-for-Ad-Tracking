@@ -1,4 +1,5 @@
 import cron from 'node-cron'
+import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { db } from '../db'
 import { runAdCostSync } from '../jobs/adCosts/run'
 import { refreshCustomerLtv } from '../jobs/ltv/run'
@@ -48,6 +49,11 @@ async function runAndRecord(jobName: string, fn: () => Promise<unknown>): Promis
 // running continuously (see the module-level comment in index.ts where this is
 // wired in).
 export function startScheduledJobs(): void {
+  // Shopify's own sessions / conversion rate (ShopifyQL), every 6 hours.
+  cron.schedule('40 */6 * * *', () => {
+    runAndRecord('shopify_analytics', runShopifyAnalyticsSync)
+  })
+
   // Ad platforms report spend with a short lag, so every-6-hours (not daily) keeps
   // ROAS/CPC close to live without hammering any platform's rate limits.
   cron.schedule('0 */6 * * *', () => {

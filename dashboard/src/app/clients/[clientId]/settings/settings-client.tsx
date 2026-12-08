@@ -1,6 +1,7 @@
 "use client";
 
 import { ClientPeopleSection } from "@/components/client-people-section";
+import { WebhookStatusSection } from "@/components/webhook-status-section";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -924,9 +925,11 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [
       { key: "shop_domain", label: "Shop domain" },
       { key: "webhook_secret", label: "Webhook signing secret", type: "password" },
+      { key: "myshopify_domain", label: "Store's .myshopify.com address (optional)" },
+      { key: "admin_api_token", label: "Admin API access token (optional)", type: "password" },
     ],
     helpText:
-      "Follow the walkthrough above this Integrations section first, it has the copy-paste tracking snippets. This row just stores the webhook signing secret Shopify hands you during that same walkthrough.",
+      "Follow the walkthrough above this Integrations section first, it has the copy-paste tracking snippets. The webhook signing secret comes from that walkthrough. Optional: to pull Shopify's own sessions and conversion rate, in Shopify admin go to Settings > Apps > Develop apps > Create an app, give it the read_reports Admin API scope (plus customer data access if asked), install it, and paste the Admin API access token here with the store's .myshopify.com address (Settings > Domains).",
   },
   {
     platform: "stripe",
@@ -2015,7 +2018,12 @@ export function SettingsClient({ clientId }: { clientId: string }) {
 
           {tab === "general" && <GeneralSection clientId={clientId} client={client} />}
 
-          {tab === "integrations" && <IntegrationsSection clientId={clientId} />}
+          {tab === "integrations" && (
+            <div className="flex flex-col gap-6">
+              <IntegrationsSection clientId={clientId} />
+              <WebhookStatusSection clientId={clientId} />
+            </div>
+          )}
 
           {tab === "sharing" && (
             <div className="flex flex-col gap-6">

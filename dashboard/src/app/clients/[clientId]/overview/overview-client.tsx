@@ -460,6 +460,16 @@ function EcommerceSnapshotCard({
         />
         <SnapshotStat label="Added to Cart" tooltip="People who added at least one item to cart in this range (bots excluded)." value={formatNumber(data.addToCartCount)} />
         <SnapshotStat
+          label="Conversion Rate"
+          tooltip={
+            data.shopify?.conversionRate != null
+              ? `Orders ÷ visits, from Kado. Shopify's own figure: ${formatPercent(data.shopify.conversionRate)}.`
+              : "Orders ÷ visits. Connect a Shopify Admin API token in Settings to also see Shopify's own conversion rate."
+          }
+          value={formatPercent(data.conversionRate ?? null)}
+          tone="positive"
+        />
+        <SnapshotStat
           label="Checkout Initiated"
           tooltip={data.checkoutSource === "shopify" ? "Checkouts started, from Shopify." : "Estimated: at least the number of orders, since Shopify's checkout can't be seen by the site pixel. Add Shopify's Checkout creation webhook for exact counts."}
           value={formatNumber(data.initiateCheckoutCount)}

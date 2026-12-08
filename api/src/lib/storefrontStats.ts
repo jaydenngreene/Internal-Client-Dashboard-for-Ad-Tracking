@@ -1,4 +1,41 @@
 import { db } from '../db'
+import { getShopifyVisitors } from '../jobs/shopifyAnalytics/run'
+
+// 2026-12-08: unique people who visited, split new vs returning. The total
+// comes from Shopify (bots excluded) when connected; Shopify doesn't report
+// new vs returning, so the split uses Kado's share: a visitor whose first
+// tracked visit ever falls inside the range is new.
+export interface PeopleStats {
+  source: 'shopify' | 'kado'
+  people: number
+  newPeople: number
+  returningPeople: number
+}
+
+export async function getPeopleStats(clientId: string, from: string, to: string): Promise<PeopleStats> {
+  const [kado, shopifyPeople] = await Promise.all([
+    db.query<{ people: number; new_people: number }>(
+      `WITH v AS (
+         SELECT DISTINCT visitor_id FROM sessions
+         WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false) AND started_at::date BETWEEN $2 AND $3
+       )
+       SELECT COUNT(*)::int AS people,
+              COUNT(*) FILTER (WHERE NOT EXISTS (
+                SELECT 1 FROM sessions s WHERE s.client_id = $1 AND s.visitor_id = v.visitor_id AND s.started_at::date < $2
+              ))::int AS new_people
+       FROM v`,
+      [clientId, from, to]
+    ),
+    getShopifyVisitors(clientId, from, to),
+  ])
+  const k = kado.rows[0]
+  const newShare = k.people > 0 ? k.new_people / k.people : 0
+  if (shopifyPeople !== null) {
+    const newPeople = Math.round(shopifyPeople * newShare)
+    return { source: 'shopify', people: shopifyPeople, newPeople, returningPeople: shopifyPeople - newPeople }
+  }
+  return { source: 'kado', people: k.people, newPeople: k.new_people, returningPeople: k.people - k.new_people }
+}
 
 // 2026-12-08: shared storefront numbers for the dashboard and Slack.
 //
@@ -56,12 +93,13 @@ export interface StorefrontStats {
   // Abandonment before the "bought later" adjustment (Shopify only).
   rawAbandonRate: number | null
   boughtLaterPct: number | null
+  people: PeopleStats
 }
 
 // Shopify's numbers when the whole window is synced, else Kado's own.
 export async function getStorefrontStats(clientId: string, from: string, to: string): Promise<StorefrontStats> {
   const span = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1
-  const [sh, late] = await Promise.all([
+  const [sh, late, people] = await Promise.all([
     db.query<{ days: number; sessions: number; cart: number | null; checkout: number | null; done: number | null }>(
       `SELECT COUNT(*)::int AS days, COALESCE(SUM(sessions), 0)::int AS sessions, SUM(cart_sessions)::int AS cart,
               SUM(checkout_sessions)::int AS checkout, SUM(completed_sessions)::int AS done
@@ -69,6 +107,7 @@ export async function getStorefrontStats(clientId: string, from: string, to: str
       [clientId, from, to]
     ),
     getLateBuyShare(clientId, from, to),
+    getPeopleStats(clientId, from, to),
   ])
   const s = sh.rows[0]
   if (s.days >= span && s.cart != null) {
@@ -84,6 +123,7 @@ export async function getStorefrontStats(clientId: string, from: string, to: str
       abandonRate: s.cart > 0 ? (abandoned / s.cart) * 100 : null,
       rawAbandonRate: s.cart > 0 ? (raw / s.cart) * 100 : null,
       boughtLaterPct: late.share !== null ? late.share * 100 : null,
+      people,
     }
   }
 
@@ -119,5 +159,6 @@ export async function getStorefrontStats(clientId: string, from: string, to: str
     abandonRate: addToCarts > 0 ? (abandoned / addToCarts) * 100 : null,
     rawAbandonRate: null,
     boughtLaterPct: null,
+    people,
   }
 }

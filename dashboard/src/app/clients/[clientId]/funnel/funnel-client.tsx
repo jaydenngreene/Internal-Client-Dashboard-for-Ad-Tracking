@@ -184,7 +184,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
             const series = mof.data!.series ?? [];
             const dates = series.map((p) => p.date);
             return (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <KpiTile
                   label={mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "Visits" : "Sessions"}
                   value={formatNumber(mof.data!.totalSessions)}
@@ -201,6 +201,14 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                   dates={dates}
                   formatValue={formatNumber}
                 />
+                {mof.data!.people && (
+                  <KpiTile
+                    label="People Who Visited"
+                    value={formatNumber(mof.data!.people.people)}
+                    fromDate={mof.data!.from}
+                    sublabel={`${formatNumber(mof.data!.people.newPeople)} new · ${formatNumber(mof.data!.people.returningPeople)} returning`}
+                  />
+                )}
                 <KpiTile
                   label="Pageviews"
                   value={formatNumber(mof.data!.totalPageviews)}

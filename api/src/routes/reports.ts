@@ -1,4 +1,4 @@
-import { getLateBuyShare } from '../lib/storefrontStats'
+import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
 import { FastifyInstance } from 'fastify'
 import { accessibleClientsWhere } from '../lib/access'
 import { db } from '../db'
@@ -877,7 +877,10 @@ export async function reportRoutes(app: FastifyInstance) {
       const addToCartCount = sessionSource === 'kado' ? cartPeople.add_to_cart ?? 0 : sum((p) => p.addToCartCount)
       // Shopify counts an add on Monday + purchase on Wednesday as abandoned;
       // take out the share Kado saw come back and buy within 7 days.
-      const lateBuy = sessionSource === 'kado' ? null : await getLateBuyShare(clientId, from, to)
+      const [lateBuy, people] = await Promise.all([
+        sessionSource === 'kado' ? Promise.resolve(null) : getLateBuyShare(clientId, from, to),
+        getPeopleStats(clientId, from, to),
+      ])
       const rawAbandoned = sessionSource === 'kado' ? Math.max(0, addToCartCount - orders) : sum((p) => p.abandonedCount)
       const abandonedCartCount = Math.round(rawAbandoned * (1 - (lateBuy?.share ?? 0)))
       const cartAbandonmentRate = addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null
@@ -910,6 +913,8 @@ export async function reportRoutes(app: FastifyInstance) {
         to,
         totalSessions,
         sessionSource,
+        // Unique people (bots excluded), split new vs returning.
+        people,
         kadoVisits,
         totalPageviews,
         engagedSessions,

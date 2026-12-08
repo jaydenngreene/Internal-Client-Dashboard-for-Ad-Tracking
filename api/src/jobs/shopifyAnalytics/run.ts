@@ -10,7 +10,8 @@ const API_VERSION = '2025-10'
 const query = (since: string) =>
   'FROM sessions SHOW sessions, online_store_visitors, sessions_with_cart_additions, ' +
   'sessions_that_reached_checkout, sessions_that_completed_checkout, conversion_rate ' +
-  `TIMESERIES day SINCE ${since} UNTIL today ORDER BY day ASC`
+  // Bots excluded (Shopify flags them per session).
+  `WHERE human_or_bot_session = 'human' TIMESERIES day SINCE ${since} UNTIL today ORDER BY day ASC`
 
 export function normalizeShopDomain(raw: string | null | undefined): string | null {
   if (!raw) return null
@@ -63,32 +64,31 @@ async function clientCredentialsToken(domain: string, clientId: string, clientSe
   return body.access_token
 }
 
-export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days: number }> {
+// The store's .myshopify.com address and a working Admin API token, or null
+// when the client hasn't connected the Kado app.
+export async function shopifyAuth(clientId: string): Promise<{ domain: string; token: string } | null> {
   const { rows } = await db.query<{ config: Record<string, string> }>(
     `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'shopify'`,
     [clientId]
   )
   const cfg = rows[0]?.config ?? {}
   const domain = normalizeShopDomain(cfg.myshopify_domain) ?? normalizeShopDomain(cfg.shop_domain)
-  if (!domain) return { days: 0 }
+  if (!domain) return null
   const token =
     cfg.admin_api_token ||
     (cfg.app_client_id && cfg.app_client_secret
       ? await clientCredentialsToken(domain, cfg.app_client_id, cfg.app_client_secret)
       : null)
-  if (!token) return { days: 0 }
-  const { rows: have } = await db.query<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM shopify_daily_sessions WHERE client_id = $1`,
-    [clientId]
-  )
-  const since = have[0].n < 60 ? '-365d' : '-35d'
+  return token ? { domain, token } : null
+}
 
+export async function runShopifyQL(domain: string, token: string, q: string): Promise<Record<string, unknown>[] | null> {
   const res = await fetch(`https://${domain}/admin/api/${API_VERSION}/graphql.json`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
     body: JSON.stringify({
       query: `query($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name dataType } rows } parseErrors } }`,
-      variables: { q: query(since) },
+      variables: { q },
     }),
   })
   if (!res.ok) throw new Error(`Shopify ${domain} responded ${res.status}`)
@@ -101,13 +101,52 @@ export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days:
   if (!result) throw new Error(`Shopify ${domain}: empty response`)
   if (result.parseErrors?.length) throw new Error(`Shopify ${domain}: ${result.parseErrors.join('; ')}`)
   const table = result.tableData
-  if (!table) return { days: 0 }
-
+  if (!table) return null
   // Rows may come back as objects keyed by column name or as positional arrays.
   const names = table.columns.map((c) => c.name)
-  const records = (table.rows as unknown[]).map((r) =>
+  return (table.rows as unknown[]).map((r) =>
     Array.isArray(r) ? Object.fromEntries(names.map((n, i) => [n, r[i]])) : (r as Record<string, unknown>)
   )
+}
+
+// Unique people (bots excluded) for an exact date range. Daily visitor counts
+// can't be added up (someone visiting on 3 days is 1 person), so this asks
+// Shopify for the range itself. Cached 15 minutes.
+const visitorCache = new Map<string, { value: number | null; at: number }>()
+export async function getShopifyVisitors(clientId: string, from: string, to: string): Promise<number | null> {
+  const key = `${clientId}:${from}:${to}`
+  const hit = visitorCache.get(key)
+  if (hit && Date.now() - hit.at < 15 * 60 * 1000) return hit.value
+  let value: number | null = null
+  try {
+    const auth = await shopifyAuth(clientId)
+    if (auth) {
+      const rows = await runShopifyQL(
+        auth.domain,
+        auth.token,
+        `FROM sessions SHOW online_store_visitors WHERE human_or_bot_session = 'human' SINCE ${from} UNTIL ${to}`
+      )
+      value = num(rows?.[0]?.online_store_visitors)
+    }
+  } catch (err) {
+    console.error('[shopify visitors]', (err as Error).message)
+  }
+  visitorCache.set(key, { value, at: Date.now() })
+  return value
+}
+
+export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days: number }> {
+  const auth = await shopifyAuth(clientId)
+  if (!auth) return { days: 0 }
+  const { domain, token } = auth
+  const { rows: have } = await db.query<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM shopify_daily_sessions WHERE client_id = $1`,
+    [clientId]
+  )
+  const since = have[0].n < 60 ? '-365d' : '-35d'
+
+  const records = await runShopifyQL(domain, token, query(since))
+  if (!records) return { days: 0 }
   let days = 0
   for (const r of records) {
     const date = String(r.day ?? '').slice(0, 10)

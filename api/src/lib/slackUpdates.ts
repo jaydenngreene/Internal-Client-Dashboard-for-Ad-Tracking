@@ -197,6 +197,9 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     `• ${cart.source === 'shopify' ? 'Sessions (Shopify)' : 'Sessions'}: ${count(cart.sessions)}${delta(pctChange(cart.sessions, prevCart.sessions))}  ·  Conversion rate: *${pct1(cart.conversionRate)}*${prevCart.conversionRate !== null ? ` (was ${pct1(prevCart.conversionRate)})` : ''}`
   )
   t.push(
+    `• People who visited: ${count(cart.people.people)}${delta(pctChange(cart.people.people, prevCart.people.people))}  ·  New: ${count(cart.people.newPeople)}${delta(pctChange(cart.people.newPeople, prevCart.people.newPeople))}  ·  Returning: ${count(cart.people.returningPeople)}${delta(pctChange(cart.people.returningPeople, prevCart.people.returningPeople))}`
+  )
+  t.push(
     `• ${cart.source === 'shopify' ? 'Sessions with add to cart' : 'People adding to cart'}: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}${cart.checkouts !== null ? `  ·  Reached checkout: ${count(cart.checkouts)}` : ''}`
   )
   t.push(
@@ -283,6 +286,11 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   c.push(`*${client.name}: weekly update, ${range}*`)
   c.push('')
   c.push(clientBlock(w, pw, 'the week before'))
+  if (cart.people.people > 0) {
+    c.push(
+      `• People who visited the site: *${count(cart.people.people)}*${words(pctChange(cart.people.people, prevCart.people.people), 'the week before')}  ·  New visitors: *${count(cart.people.newPeople)}*  ·  Returning visitors: *${count(cart.people.returningPeople)}*`
+    )
+  }
   if (recap) {
     c.push('')
     c.push(`*${monthName(lastMonthStart)} recap*`)

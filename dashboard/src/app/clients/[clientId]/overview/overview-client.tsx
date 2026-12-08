@@ -446,6 +446,20 @@ function EcommerceSnapshotCard({
         </Link>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-6 px-0">
+        {data.people && (
+          <>
+            <SnapshotStat
+              label="New Visitors"
+              tooltip={`People visiting for the first time in this range. ${data.people.source === "shopify" ? "Total people from Shopify (bots excluded); Shopify doesn't report new vs returning, so the split uses Kado's tracking." : "From Kado's tracking (bots excluded)."}`}
+              value={formatNumber(data.people.newPeople)}
+            />
+            <SnapshotStat
+              label="Returning Visitors"
+              tooltip="People who had visited before this range and came back."
+              value={formatNumber(data.people.returningPeople)}
+            />
+          </>
+        )}
         <SnapshotStat
           label="AOV"
           tooltip="Average order value: total revenue ÷ number of orders."

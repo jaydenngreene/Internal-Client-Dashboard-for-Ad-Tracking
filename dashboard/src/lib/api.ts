@@ -1470,6 +1470,8 @@ export interface MofReport {
   // Where sessions / add-to-cart / abandonment come from: Shopify's own counts
   // on synced days, Kado's elsewhere.
   sessionSource?: "shopify" | "kado" | "mixed";
+  // Unique people who visited (bots excluded), split new vs returning.
+  people?: { source: "shopify" | "kado"; people: number; newPeople: number; returningPeople: number };
   // Shopify's abandonment before removing carts Kado saw bought within 7 days.
   rawCartAbandonmentRate?: number | null;
   boughtLaterPct?: number | null;

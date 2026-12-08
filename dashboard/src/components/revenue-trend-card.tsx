@@ -3,50 +3,81 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from "lucide-react";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
-import {
-  ChartConfig,
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-} from "@/components/ui/chart";
+import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
+import { ChartConfig, ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
-import { getOverview } from "@/lib/api";
+import { getOverview, type DateRange } from "@/lib/api";
+import type { RangePreset } from "@/lib/date-range";
 import { formatCurrency, formatDateShort } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-// Month-over-month revenue trend (2026-12-08). Always the last 30 complete
-// days vs the 30 before them, whatever range the page is set to, so the
-// "are we going up, down or flat" read is the same every time you look.
-// Lines are 7-day rolling averages: daily store revenue is too spiky to read
-// a direction from. Today is left out because a partial day always looks
-// like a drop.
+// Revenue trend (2026-12-08). Follows the page's date range: the picked range
+// becomes the latest period, and the bars show it next to earlier periods of
+// the same length (7 days → last 4 weeks, 30 days → last 6 months-ish, This
+// month / Last month → last 6 calendar months). Up/down/flat is judged on
+// revenue PER DAY, so a period that's still in progress (it includes today)
+// or a shorter calendar month doesn't read as a drop.
 
-const DAYS = 30;
-const SMOOTH = 7;
 const FLAT_BAND = 5; // within ±5% counts as flat
+const MAX_HISTORY_DAYS = 400;
 
-function localIso(d: Date): string {
+interface Bucket {
+  from: string;
+  to: string;
+  label: string;
+  rangeLabel: string;
+  days: number;
+}
+
+function parse(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function iso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function shift(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return localIso(d);
+function addDays(isoDate: string, n: number): string {
+  const d = parse(isoDate);
+  d.setDate(d.getDate() + n);
+  return iso(d);
 }
 
-const config = {
-  current: { label: "Last 30 days", color: "var(--color-chart-1)" },
-  previous: { label: "Previous 30 days", color: "var(--muted-foreground)" },
-} satisfies ChartConfig;
+function daysBetween(from: string, to: string): number {
+  return Math.round((parse(to).getTime() - parse(from).getTime()) / 86400000) + 1;
+}
+
+function periodsFor(length: number): number {
+  const wanted = length <= 14 ? 4 : length <= 62 ? 6 : 4;
+  return Math.max(2, Math.min(wanted, Math.floor(MAX_HISTORY_DAYS / length)));
+}
+
+function buildBuckets(range: DateRange, preset: RangePreset): Bucket[] {
+  if (preset === "this_month" || preset === "last_month") {
+    const end = parse(range.to);
+    return Array.from({ length: 6 }, (_, i) => {
+      const start = new Date(end.getFullYear(), end.getMonth() - (5 - i), 1);
+      const monthEnd = new Date(start.getFullYear(), start.getMonth() + 1, 0);
+      const to = i === 5 ? range.to : iso(monthEnd);
+      const from = iso(start);
+      const label = new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" }).format(start);
+      return { from, to, label, rangeLabel: `${formatDateShort(from)} to ${formatDateShort(to)}`, days: daysBetween(from, to) };
+    });
+  }
+  const length = daysBetween(range.from, range.to);
+  const count = periodsFor(length);
+  return Array.from({ length: count }, (_, i) => {
+    const to = addDays(range.to, -(count - 1 - i) * length);
+    const from = addDays(to, -(length - 1));
+    const rangeLabel = `${formatDateShort(from)} to ${formatDateShort(to)}`;
+    return { from, to, label: length === 1 ? formatDateShort(to) : `${formatDateShort(from)}–${formatDateShort(to)}`, rangeLabel, days: length };
+  });
+}
 
 type Verdict = "up" | "down" | "flat";
-
 const VERDICT: Record<Verdict, { label: string; icon: typeof ArrowUpRight; className: string }> = {
   up: { label: "Trending up", icon: ArrowUpRight, className: "text-status-good" },
   down: { label: "Trending down", icon: ArrowDownRight, className: "text-status-critical" },
@@ -58,173 +89,181 @@ function verdictOf(pct: number | null): Verdict {
   return pct > 0 ? "up" : "down";
 }
 
-function pctChange(now: number, before: number): number | null {
-  return before > 0 ? ((now - before) / before) * 100 : null;
-}
-
 function signedPct(pct: number | null): string {
   if (pct === null) return "n/a";
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
-export function RevenueTrendCard({ clientId }: { clientId: string }) {
-  // 2 x 30 days plus a 6-day warm-up so the first previous-period point is
-  // already a full 7-day average.
-  const range = { from: shift(-(DAYS * 2 + SMOOTH - 1)), to: shift(-1) };
+const config = { revenue: { label: "Revenue", color: "var(--color-chart-1)" } } satisfies ChartConfig;
+
+interface Point extends Bucket {
+  revenue: number;
+  perDay: number | null;
+  partial: boolean;
+  completeDays: number;
+}
+
+export function RevenueTrendCard({
+  clientId,
+  range,
+  preset,
+}: {
+  clientId: string;
+  range: DateRange;
+  preset: RangePreset;
+}) {
+  const buckets = useMemo(() => buildBuckets(range, preset), [range, preset]);
+  const fetchRange = { from: buckets[0].from, to: buckets[buckets.length - 1].to };
   const { data, isLoading, isError } = useQuery({
-    queryKey: ["revenue-trend", clientId, range.from, range.to],
-    queryFn: () => getOverview(clientId, range),
+    queryKey: ["revenue-trend", clientId, fetchRange.from, fetchRange.to],
+    queryFn: () => getOverview(clientId, fetchRange),
   });
 
   const model = useMemo(() => {
     if (!data) return null;
-    const rev = data.series.map((p) => p.revenue);
-    const dates = data.series.map((p) => p.date);
-    const n = rev.length;
-    if (n < DAYS * 2) return null;
-    const avg = (end: number) => {
-      const start = Math.max(0, end - SMOOTH + 1);
-      const slice = rev.slice(start, end + 1);
-      return slice.reduce((s, v) => s + v, 0) / slice.length;
-    };
-    const curStart = n - DAYS;
-    const prevStart = n - DAYS * 2;
-    const points = Array.from({ length: DAYS }, (_, i) => ({
-      label: formatDateShort(dates[curStart + i]),
-      previousDate: formatDateShort(dates[prevStart + i]),
-      current: Math.round(avg(curStart + i)),
-      previous: Math.round(avg(prevStart + i)),
-    }));
-    const sum = (a: number, b: number) => rev.slice(a, b).reduce((s, v) => s + v, 0);
-    const current = sum(curStart, n);
-    const previous = sum(prevStart, curStart);
-    const last7 = sum(n - 7, n) / 7;
-    const prior23 = sum(curStart, n - 7) / (DAYS - 7);
-    return {
-      points,
-      current,
-      previous,
-      change: pctChange(current, previous),
-      last7,
-      momentum: pctChange(last7, prior23),
-      currentRange: `${formatDateShort(dates[curStart])} to ${formatDateShort(dates[n - 1])}`,
-      previousRange: `${formatDateShort(dates[prevStart])} to ${formatDateShort(dates[curStart - 1])}`,
-    };
-  }, [data]);
+    const today = iso(new Date());
+    const byDate = new Map(data.series.map((p) => [p.date, p.revenue]));
+    const points: Point[] = buckets.map((b) => {
+      let revenue = 0;
+      let completeRevenue = 0;
+      let completeDays = 0;
+      for (let d = b.from; d <= b.to; d = addDays(d, 1)) {
+        const v = byDate.get(d) ?? 0;
+        revenue += v;
+        if (d < today) {
+          completeRevenue += v;
+          completeDays += 1;
+        }
+      }
+      return {
+        ...b,
+        revenue,
+        completeDays,
+        partial: b.to >= today,
+        perDay: completeDays > 0 ? completeRevenue / completeDays : null,
+      };
+    });
+    const cur = points[points.length - 1];
+    const prev = points[points.length - 2];
+    const change = cur.perDay !== null && prev.perDay ? ((cur.perDay - prev.perDay) / prev.perDay) * 100 : null;
 
-  const verdict = verdictOf(model?.change ?? null);
-  const V = VERDICT[verdict];
-  const momentumVerdict = verdictOf(model?.momentum ?? null);
+    // Direction across all periods: least-squares slope of revenue/day,
+    // as % of the average per period.
+    const ys = points.map((p, i) => ({ x: i, y: p.perDay })).filter((p): p is { x: number; y: number } => p.y !== null);
+    let trend: number | null = null;
+    if (ys.length >= 3) {
+      const mx = ys.reduce((s, p) => s + p.x, 0) / ys.length;
+      const my = ys.reduce((s, p) => s + p.y, 0) / ys.length;
+      const num = ys.reduce((s, p) => s + (p.x - mx) * (p.y - my), 0);
+      const den = ys.reduce((s, p) => s + (p.x - mx) ** 2, 0);
+      trend = my > 0 && den > 0 ? (num / den / my) * 100 : null;
+    }
+    const earlier = points.slice(0, -1);
+    const earlierAvg = earlier.reduce((s, p) => s + p.revenue, 0) / earlier.length;
+    const pace = cur.partial && cur.perDay !== null ? cur.perDay * cur.days : null;
+    return { points, cur, prev, change, trend, earlierAvg, pace };
+  }, [data, buckets]);
+
+  const unit = preset === "this_month" || preset === "last_month" ? "month" : "period";
 
   return (
     <Card className="px-4">
       <CardHeader className="px-0">
         <div className="flex items-center gap-1.5">
-          <CardTitle>Revenue trend: month over month</CardTitle>
-          <InfoTooltip text="Store revenue (refunds excluded) for the last 30 complete days vs the 30 days before. Lines are 7-day rolling averages so the direction is readable. Within ±5% counts as flat. Today is excluded because it isn't over yet. Always uses these fixed windows, not the date range picker." />
+          <CardTitle>Revenue trend</CardTitle>
+          <InfoTooltip text="Store revenue (refunds excluded) for the selected date range next to earlier periods of the same length, so you can see whether revenue is trending up, down or flat. Change and trend compare revenue per day, so a period still in progress or a shorter month isn't counted as a drop. Within ±5% counts as flat." />
         </div>
+        <p className="text-xs text-muted-foreground">
+          {buckets.length} {unit === "month" ? "months" : `periods of ${buckets[0].days} day${buckets[0].days === 1 ? "" : "s"}`}, ending{" "}
+          {formatDateShort(buckets[buckets.length - 1].to)}
+        </p>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 px-0">
         {isLoading && <Skeleton className="h-72 w-full" />}
         {isError && <p className="text-sm text-status-critical">Couldn&apos;t load the revenue trend.</p>}
-        {!isLoading && !isError && !model && (
-          <p className="text-sm text-muted-foreground">Not enough history yet: this needs 60 days of data.</p>
-        )}
         {model && (
           <>
             <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
               <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: config.current.color }} />
-                  <p className="text-xs font-medium text-muted-foreground">Last 30 days</p>
-                </div>
-                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.current)}</p>
-                <p className="text-xs text-muted-foreground">{model.currentRange}</p>
-              </div>
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: config.previous.color }} />
-                  <p className="text-xs font-medium text-muted-foreground">Previous 30 days</p>
-                </div>
-                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.previous)}</p>
-                <p className="text-xs text-muted-foreground">{model.previousRange}</p>
-              </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-xs font-medium text-muted-foreground">Change</p>
-                <p className={cn("flex items-center gap-1 text-xl font-semibold tabular-nums", V.className)}>
-                  <V.icon className="size-5" />
-                  {signedPct(model.change)}
+                <p className="text-xs font-medium text-muted-foreground">
+                  This {unit}
+                  {model.cur.partial ? " (so far)" : ""}
                 </p>
-                <p className={cn("text-xs font-medium", V.className)}>
-                  {model.change === null ? "No revenue in the previous 30 days to compare" : V.label}
+                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.cur.revenue)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {model.pace !== null ? `On pace for ${formatCurrency(model.pace)}` : model.cur.rangeLabel}
                 </p>
               </div>
               <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-1.5">
-                  <p className="text-xs font-medium text-muted-foreground">Last 7 days pace</p>
-                  <InfoTooltip text="Average revenue per day over the last 7 days, compared with the 23 days before that in the same 30-day window. Shows whether the most recent week is speeding up or slowing down." />
-                </div>
-                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.last7)}/day</p>
-                <p className={cn("text-xs font-medium", VERDICT[momentumVerdict].className)}>
-                  {signedPct(model.momentum)} vs earlier this month
-                </p>
+                <p className="text-xs font-medium text-muted-foreground">Previous {unit}</p>
+                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.prev.revenue)}</p>
+                <p className="text-xs text-muted-foreground">{model.prev.rangeLabel}</p>
               </div>
+              <Change label={`Change vs previous ${unit}`} pct={model.change} note="revenue per day" />
+              <Change
+                label={`Trend over ${model.points.length} ${unit === "month" ? "months" : "periods"}`}
+                pct={model.trend}
+                note={`per ${unit} · avg ${formatCurrency(model.earlierAvg)} before this one`}
+              />
             </div>
             <ChartContainer config={config} className="aspect-auto h-64 w-full">
-              <LineChart data={model.points} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
+              <BarChart data={model.points} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
                 <CartesianGrid vertical={false} stroke="var(--border)" />
-                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={8} fontSize={11} />
                 <YAxis
                   tickLine={false}
                   axisLine={false}
                   tickMargin={8}
                   width={56}
-                  tickFormatter={(v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v}`)}
+                  tickFormatter={(v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : `$${v}`)}
                 />
                 <ChartTooltip
-                  content={
-                    <ChartTooltipContent
-                      indicator="line"
-                      labelFormatter={(label, payload) => {
-                        const prev = payload?.[0]?.payload?.previousDate;
-                        return `${label}${prev ? ` vs ${prev}` : ""} (7-day avg/day)`;
-                      }}
-                      formatter={(value, name) => (
-                        <div className="flex w-full items-center justify-between gap-3">
-                          <span className="text-muted-foreground">
-                            {config[name as keyof typeof config]?.label ?? name}
-                          </span>
-                          <span className="font-medium tabular-nums text-foreground">
-                            {formatCurrency(Number(value))}
-                          </span>
-                        </div>
-                      )}
-                    />
-                  }
+                  cursor={{ fill: "var(--muted)", opacity: 0.4 }}
+                  content={({ active, payload }) => {
+                    const p = active ? (payload?.[0]?.payload as Point | undefined) : undefined;
+                    if (!p) return null;
+                    return (
+                      <div className="rounded-lg border bg-background px-3 py-2 text-xs shadow-md">
+                        <p className="font-medium text-foreground">{p.rangeLabel}{p.partial ? " (in progress)" : ""}</p>
+                        <p className="mt-1 tabular-nums text-foreground">{formatCurrency(p.revenue)} revenue</p>
+                        <p className="tabular-nums text-muted-foreground">
+                          {p.perDay !== null ? `${formatCurrency(p.perDay)}/day` : "no complete days yet"}
+                        </p>
+                      </div>
+                    );
+                  }}
                 />
-                <Line
-                  dataKey="previous"
-                  type="monotone"
-                  stroke="var(--color-previous)"
-                  strokeWidth={2}
-                  strokeDasharray="4 4"
-                  dot={false}
-                  isAnimationActive={false}
-                />
-                <Line
-                  dataKey="current"
-                  type="monotone"
-                  stroke="var(--color-current)"
-                  strokeWidth={2}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-                <ChartLegend content={<ChartLegendContent />} />
-              </LineChart>
+                <Bar dataKey="revenue" radius={[4, 4, 0, 0]} maxBarSize={56} isAnimationActive={false}>
+                  {model.points.map((p) => (
+                    <Cell key={p.from} fill="var(--color-revenue)" fillOpacity={p.partial ? 0.45 : 1} />
+                  ))}
+                </Bar>
+              </BarChart>
             </ChartContainer>
+            {model.cur.partial && (
+              <p className="text-xs text-muted-foreground">
+                The lighter bar is still in progress (it includes today), so it&apos;s compared per day, not by total.
+              </p>
+            )}
           </>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function Change({ label, pct, note }: { label: string; pct: number | null; note: string }) {
+  const v = VERDICT[verdictOf(pct)];
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <p className={cn("flex items-center gap-1 text-xl font-semibold tabular-nums", v.className)}>
+        <v.icon className="size-5" />
+        {signedPct(pct)}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        <span className={cn("font-medium", v.className)}>{pct === null ? "Not enough history" : v.label}</span> · {note}
+      </p>
+    </div>
   );
 }

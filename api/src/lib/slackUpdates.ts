@@ -63,8 +63,9 @@ function pctChange(now: number | null | undefined, before: number | null | undef
 // Team: compact arrow + signed %.
 function delta(p: number | null): string {
   if (p === null) return ''
+  const r = Math.round(p)
   const arrow = Math.abs(p) < 5 ? '→' : p > 0 ? '↑' : '↓'
-  return ` (${arrow} ${p > 0 ? '+' : ''}${p.toFixed(0)}%)`
+  return ` (${arrow} ${r > 0 ? '+' : ''}${r === 0 ? 0 : r}%)`
 }
 
 // Client: plain words.
@@ -173,7 +174,11 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
       [clientId]
     ),
     db.query<{ message: string; severity: string }>(
-      `SELECT message, severity FROM tracking_health_signals WHERE client_id = $1 AND status = 'active' ORDER BY severity, created_at`,
+      // Last 7 days only: old signals never auto-resolve, and a months-old
+      // "sessions dropped yesterday" would read as a live problem.
+      `SELECT message, severity FROM tracking_health_signals
+       WHERE client_id = $1 AND status = 'active' AND created_at > NOW() - INTERVAL '7 days'
+       ORDER BY severity, created_at`,
       [clientId]
     ),
   ])
@@ -197,7 +202,11 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     `• Add to carts: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}  ·  Cart abandonment: ${cart.abandonRate !== null ? `${cart.abandonRate.toFixed(0)}%` : 'n/a'}${prevCart.abandonRate !== null ? ` (was ${prevCart.abandonRate.toFixed(0)}%)` : ''}`
   )
   const tr = week.trend
-  const trendWord = (v: number | null) => (v === null ? 'n/a' : `${Math.abs(v) < 5 ? 'flat' : v > 0 ? 'up' : 'down'} ${v > 0 ? '+' : ''}${v.toFixed(0)}%/wk`)
+  const trendWord = (v: number | null) => {
+    if (v === null) return 'n/a'
+    const r = Math.round(v)
+    return `${Math.abs(v) < 5 ? 'flat' : v > 0 ? 'up' : 'down'} ${r > 0 ? '+' : ''}${r === 0 ? 0 : r}%/wk`
+  }
   t.push(`• 4-week trend: revenue ${trendWord(tr.revenue)}, profit ${trendWord(tr.profit)}, new customers ${trendWord(tr.newCustomers)}`)
 
   if (month && month.current.perDay && month.current.projected) {
@@ -206,7 +215,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     const m = month.current
     t.push('')
     t.push(`*${monthName(monthStart)} so far* (${m.completeDays} of ${m.days} days)`)
-    t.push(`• Revenue ${money(m.totals.revenue)} so far, on pace for *${money(mProj.revenue)}*  ·  per day vs last month:${delta(month.change.revenue)}`)
+    t.push(`• Revenue ${money(m.totals.revenue)} so far, on pace for *${money(mProj.revenue)}*  ·  per day vs last month${delta(month.change.revenue)}`)
     t.push(`• Profit on pace for *${money(mProj.profit)}*  ·  Blended ROAS on pace for ${roasX(m.projectedBlendedRoas)}`)
     if (month.goal) {
       const g = month.goal

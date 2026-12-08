@@ -48,6 +48,7 @@ function touchFromVisit(v: Visit) {
     ttclid: fromUrl?.ttclid ?? null,
     msclkid: fromUrl?.msclkid ?? null,
     landing_page: v.landingPage,
+    referrer: v.referrerUrl,
     started_at: v.occurredAt,
   }
   const isAd = Boolean(t.utm_source || t.utm_campaign || t.fbclid || t.gclid || t.ttclid || t.msclkid)
@@ -118,6 +119,7 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
         .filter((v, idx, all) => idx === 0 || v.occurredAt !== all[0].occurredAt)
         .map(touchFromVisit)
       const adTouches = touches.filter((t) => t.isAd)
+      let creditedToAd = false
 
       if (adTouches.length > 0) {
         const visitorId = await resolveVisitor({
@@ -130,10 +132,10 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
         for (const t of touches) {
           const { rows } = await db.query<TouchSession>(
             `INSERT INTO sessions
-               (client_id, visitor_id, fbclid, gclid, ttclid, msclkid, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_page, started_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               (client_id, visitor_id, fbclid, gclid, ttclid, msclkid, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_page, referrer, started_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              RETURNING id, utm_campaign, utm_content, utm_source, fbclid, gclid, msclkid, started_at`,
-            [clientId, visitorId, t.fbclid, t.gclid, t.ttclid, t.msclkid, t.utm_source, t.utm_medium, t.utm_campaign, t.utm_content, t.utm_term, t.landing_page, t.started_at]
+            [clientId, visitorId, t.fbclid, t.gclid, t.ttclid, t.msclkid, t.utm_source, t.utm_medium, t.utm_campaign, t.utm_content, t.utm_term, t.landing_page, t.referrer, t.started_at]
           )
           sessions.push(rows[0])
         }
@@ -142,11 +144,20 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
         await creditTouches(clientId, p.id, p.email, parseFloat(p.revenue), new Date(p.purchased_at), sessions, {
           ltvAlreadyCounted: p.has_attr,
         })
-        credited++
+        // The client's model decides which visit gets the credit (last click can
+        // land on a later direct/Google visit); only count it if an ad got credit.
+        const { rows: adCredit } = await db.query<{ n: number }>(
+          `SELECT COUNT(*)::int AS n FROM attributions a JOIN sessions s ON s.id = a.session_id
+           WHERE a.purchase_id = $1 AND (s.utm_source IS NOT NULL OR s.utm_campaign IS NOT NULL
+             OR s.fbclid IS NOT NULL OR s.gclid IS NOT NULL OR s.ttclid IS NOT NULL OR s.msclkid IS NOT NULL)`,
+          [p.id]
+        )
+        creditedToAd = adCredit[0].n > 0
+        if (creditedToAd) credited++
       }
       await db.query(
         `UPDATE purchases SET shopify_journey = $2, shopify_journey_checked_at = NOW(), journey_credited = $3 WHERE id = $1`,
-        [p.id, journey ? JSON.stringify(journey) : null, adTouches.length > 0]
+        [p.id, journey ? JSON.stringify(journey) : null, creditedToAd]
       )
     }
   }

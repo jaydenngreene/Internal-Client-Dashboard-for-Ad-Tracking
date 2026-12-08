@@ -82,7 +82,7 @@ export function WebhookStatusSection({ clientId }: { clientId: string }) {
             {!data.shopify_journey
               ? "Not checked yet (runs hourly once the Shopify app is connected)."
               : data.shopify_journey.status === "ok"
-                ? `Working. ${data.shopify_journey.credited} orders credited to an ad from Shopify's visit history.`
+                ? `Working. ${data.shopify_journey.credited} orders credited to a tracked source (ad, email or referral link) from Shopify's visit history.`
                 : data.shopify_journey.status === "no_permission"
                   ? "Needs the read_orders permission: add it to the Kado app, release the version, and approve the update on this store."
                   : data.shopify_journey.status === "error"

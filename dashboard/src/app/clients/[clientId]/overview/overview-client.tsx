@@ -23,6 +23,7 @@ import { KpiTile } from "@/components/kpi-tile";
 import { StatLabel } from "@/components/stat-label";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { StatChartCard } from "@/components/stat-chart-card";
+import { RevenueTrendCard } from "@/components/revenue-trend-card";
 import { DonutChart } from "@/components/donut-chart";
 import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { SegmentedToggle } from "@/components/segmented-toggle";
@@ -707,6 +708,8 @@ export function OverviewClient({ clientId }: { clientId: string }) {
         <>
           <HeroKpiRow data={data} goal={goal} />
 
+          <RevenueTrendCard clientId={clientId} />
+
           <div className="flex flex-col gap-3">
             <p className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               {isEcomLike(niche) ? "Orders" : "Funnel"}
@@ -751,6 +754,8 @@ export function OverviewClient({ clientId }: { clientId: string }) {
       {data && view === "pro" && (
         <>
           <HeroKpiRow data={data} goal={goal} />
+
+          <RevenueTrendCard clientId={clientId} />
 
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <div className="lg:col-span-2">

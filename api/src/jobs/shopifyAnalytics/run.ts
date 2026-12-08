@@ -42,7 +42,15 @@ async function clientCredentialsToken(domain: string, clientId: string, clientSe
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Kado/1.0' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }).toString(),
   })
-  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string }
+  const text = await res.text()
+  let body: { access_token?: string; expires_in?: number; error?: string; error_description?: string } = {}
+  try {
+    body = JSON.parse(text)
+  } catch {
+    // Shopify answers token errors with an HTML page; pull out "Oauth error ...".
+    const m = /Oauth error [^<]*/i.exec(text)
+    if (m) body.error_description = m[0].trim()
+  }
   if (!res.ok || !body.access_token) {
     throw new Error(
       `Shopify ${domain} didn't give an access token (${res.status}${body.error_description ? `: ${body.error_description}` : body.error ? `: ${body.error}` : ''}). ` +

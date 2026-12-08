@@ -2,6 +2,7 @@ import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
+import { chartImage, COLORS, dayLabel, shortLabel, SlackImage, slackBlocks } from './slackCharts'
 
 // Slack updates (2026-12-08). Every Monday at 8am (client's timezone):
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
@@ -33,12 +34,20 @@ export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
   }
 }
 
-export async function postSlack(url: string, text: string): Promise<void> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false }),
-  })
+export async function postSlack(url: string, text: string, images: SlackImage[] = []): Promise<void> {
+  const send = (body: Record<string, unknown>) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false, ...body }),
+    })
+  if (images.length > 0) {
+    const res = await send({ blocks: slackBlocks(text, images) })
+    if (res.ok) return
+    // A chart Slack couldn't fetch must never cost us the report: resend as text.
+    console.error(`[slack] post with charts failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; resending text only`)
+  }
+  const res = await send({})
   if (!res.ok) throw new Error(`Slack webhook failed (${res.status})`)
 }
 
@@ -130,6 +139,8 @@ async function adLines(clientId: string, from: string, to: string, margin: Margi
 export interface WeeklyUpdate {
   team: string
   client: string
+  teamImages: SlackImage[]
+  clientImages: SlackImage[]
   includesMonthlyRecap: boolean
   week: { from: string; to: string }
 }
@@ -287,7 +298,64 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   c.push('')
   c.push('_Sales = total store sales (refunds excluded). Return on ad spend = total sales ÷ ad spend._')
 
-  return { team: t.join('\n'), client: c.join('\n'), includesMonthlyRecap, week: { from, to } }
+  // ----- CHARTS -----
+  // Team: 4-week trend, this week by day, top/losing ads. Client: sales only.
+  const weeks = week.periods
+  const weekLabels = weeks.map((p) => shortLabel(p.from))
+  const days = week.daily.filter((d) => d.date >= from && d.date <= to)
+  const adRows = [...ads.top, ...ads.losing]
+  const teamImages = [
+    chartImage(
+      {
+        k: 'bars',
+        t: 'Last 4 weeks',
+        s: 'Week starting',
+        l: weekLabels,
+        series: [
+          { n: 'Revenue', c: COLORS.revenue, v: weeks.map((p) => p.totals.revenue) },
+          { n: 'Profit', c: COLORS.profit, v: weeks.map((p) => p.totals.profit) },
+          { n: 'Ad spend', c: COLORS.spend, v: weeks.map((p) => p.totals.spend) },
+        ],
+      },
+      `${client.name}: revenue, profit and ad spend for the last 4 weeks`
+    ),
+    days.length > 0
+      ? chartImage(
+          {
+            k: 'bars',
+            t: `This week by day (${range})`,
+            l: days.map((d) => dayLabel(d.date)),
+            series: [
+              { n: 'Revenue', c: COLORS.revenue, v: days.map((d) => d.revenue) },
+              { n: 'Profit', c: COLORS.profit, v: days.map((d) => d.profit) },
+              { n: 'Ad spend', c: COLORS.spend, v: days.map((d) => d.spend) },
+            ],
+          },
+          `${client.name}: revenue, profit and ad spend by day`
+        )
+      : null,
+    adRows.length > 0
+      ? chartImage(
+          {
+            k: 'hbars',
+            t: 'Ads by profit (last 7 days)',
+            s: 'Top earners and money losers',
+            c: COLORS.profit,
+            nc: COLORS.loss,
+            rows: adRows.map((a) => ({ n: a.name, v: a.profit, sub: `${money(a.spend)} spend · ${roasX(a.roas)} ROAS` })),
+          },
+          `${client.name}: top ads by profit`
+        )
+      : null,
+  ].filter((i): i is SlackImage => i !== null)
+  const clientImages = [
+    chartImage(
+      { k: 'bars', t: 'Sales, last 4 weeks', s: 'Week starting', l: weekLabels, series: [{ n: 'Sales', c: COLORS.revenue, v: weeks.map((p) => p.totals.revenue) }] },
+      `${client.name}: sales for the last 4 weeks`
+    ),
+  ].filter((i): i is SlackImage => i !== null)
+
+  return { team: t.join('\n'), client: c.join('\n'), teamImages, clientImages, includesMonthlyRecap, week: { from, to } }
 }
 
 // Client comparisons use plain totals (what a client would check by hand),
@@ -326,15 +394,15 @@ export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean 
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildWeeklyUpdate(clientId)
   const testTag = opts.test ? '🧪 *TEST* (only posted here)\n' : ''
-  await postSlack(cfg.teamUrl, testTag + u.team)
+  await postSlack(cfg.teamUrl, testTag + u.team, u.teamImages)
   // A test never posts to the client's channel.
   if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    await postSlack(cfg.clientUrl, u.client)
+    await postSlack(cfg.clientUrl, u.client, u.clientImages)
     await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
     return { team: true, client: 'channel' }
   }
   // Separate message so "Share message" forwards only the client text.
   await postSlack(cfg.teamUrl, `${testTag}👇 _Client-ready version below: use "Share message" to send it to the client channel._`)
-  await postSlack(cfg.teamUrl, u.client)
+  await postSlack(cfg.teamUrl, u.client, u.clientImages)
   return { team: true, client: 'team' }
 }

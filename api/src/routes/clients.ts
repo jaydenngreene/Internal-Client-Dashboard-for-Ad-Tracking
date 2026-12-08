@@ -420,6 +420,11 @@ export async function clientRoutes(app: FastifyInstance) {
     }
     // 2026-12-08: optional Admin API token for Shopify's own sessions and
     // conversion rate. Needs the store's .myshopify.com address.
+    if (fields.app_client_id && fields.app_client_secret && fields.app_client_id === fields.app_client_secret) {
+      return reply.code(400).send({
+        error: "The Client secret is the same as the Client ID. In Shopify's Dev Dashboard open the app's Settings, click the eye/copy button next to Secret, and paste that instead.",
+      })
+    }
     const wantsAnalytics = Boolean(fields.admin_api_token || (fields.app_client_id && fields.app_client_secret))
     if (wantsAnalytics && !normalizeShopDomain(String(fields.myshopify_domain ?? '')) && !normalizeShopDomain(String(fields.shop_domain))) {
       return reply.code(400).send({ error: "Add the store's .myshopify.com address (Shopify admin > Settings > Domains) to pull Shopify's sessions" })

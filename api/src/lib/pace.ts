@@ -55,6 +55,15 @@ export interface PaceReport {
   change: Record<PaceMetric, number | null> // per-day % vs previous period
   trend: Record<PaceMetric, number | null> // least-squares slope, % of mean per period
   goal: PaceGoal | null
+  daily: PaceDay[] // every day across all periods, oldest first
+}
+
+export interface PaceDay {
+  date: string
+  revenue: number
+  spend: number
+  orders: number
+  profit: number
 }
 
 const DAYS_PER_MONTH = 365.25 / 12
@@ -154,6 +163,16 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
     [clientId, start, end]
   )
   const byDate = new Map(rows.map((r) => [r.date, r]))
+  const daily: PaceDay[] = rows.map((r) => {
+    const v = {
+      revenue: Number(r.revenue),
+      orders: Number(r.orders),
+      newCustomers: Number(r.new_customers),
+      returningCustomers: Number(r.returning_customers),
+      spend: Number(r.spend),
+    }
+    return { date: r.date, revenue: v.revenue, spend: v.spend, orders: v.orders, profit: profitOf(margin, v) }
+  })
 
   const periods: PacePeriod[] = spans.map((s) => {
     const days = daysBetween(s.from, s.end)
@@ -245,7 +264,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
     }
   }
 
-  return { mode, today, periods, current, previous, change, trend, goal }
+  return { mode, today, periods, current, previous, change, trend, goal, daily }
 }
 
 // Plain-English lines shared by the export README and report emails.

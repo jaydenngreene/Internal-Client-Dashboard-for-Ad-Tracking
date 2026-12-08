@@ -506,22 +506,42 @@ export async function clientRoutes(app: FastifyInstance) {
   // (see lib/alerts.ts), so no separate SMS credential lives here.
   app.post<{
     Params: { id: string }
-    Body: { slack_webhook_url?: string; alert_email?: string; alert_phone?: string }
+    Body: {
+      slack_webhook_url?: string
+      slack_client_webhook_url?: string
+      client_auto_send?: string | boolean
+      alert_email?: string
+      alert_phone?: string
+    }
   }>('/clients/:id/integrations/alerts', async (req, reply) => {
     const { id } = req.params
-    const { slack_webhook_url, alert_email, alert_phone } = req.body
+    const { slack_webhook_url, slack_client_webhook_url, alert_email, alert_phone } = req.body
+    // 2026-12-08: client channel webhook + auto-send toggle for the Monday
+    // client update (lib/slackUpdates.ts). Team webhook = slack_webhook_url.
+    const client_auto_send = req.body.client_auto_send === true || req.body.client_auto_send === 'true'
     if (!slack_webhook_url && !alert_email && !alert_phone) {
       return reply.code(400).send({ error: 'at least one of slack_webhook_url, alert_email, alert_phone required' })
     }
     if (alert_email && !isValidEmail(alert_email)) {
       return reply.code(400).send({ error: 'alert_email must be a valid email' })
     }
-    if (slack_webhook_url && !isValidUrl(slack_webhook_url)) {
-      return reply.code(400).send({ error: 'slack_webhook_url must be a valid URL' })
+    for (const [key, url] of Object.entries({ slack_webhook_url, slack_client_webhook_url })) {
+      if (url && !isValidUrl(url)) return reply.code(400).send({ error: `${key} must be a valid URL` })
+    }
+    if (slack_client_webhook_url && slack_client_webhook_url === slack_webhook_url) {
+      return reply.code(400).send({ error: 'The client webhook must be a different channel from the team webhook' })
     }
     return reply
       .code(200)
-      .send(await upsertIntegration(id, 'alerts', { slack_webhook_url, alert_email, alert_phone }))
+      .send(
+        await upsertIntegration(id, 'alerts', {
+          slack_webhook_url,
+          slack_client_webhook_url,
+          client_auto_send,
+          alert_email,
+          alert_phone,
+        })
+      )
   })
 
   // Register a tracking number the client already purchased in their own Twilio

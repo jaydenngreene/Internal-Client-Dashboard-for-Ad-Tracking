@@ -88,24 +88,15 @@ export async function evaluatePaceAlerts(client: { id: string; name: string; tim
   return alerts
 }
 
-export async function detectPaceAlerts(): Promise<number> {
-  const { rows: clients } = await db.query<{ id: string; name: string; timezone: string | null }>(
-    `SELECT c.id, c.name, c.timezone FROM clients c
-     WHERE c.monthly_revenue_goal > 0
-        OR EXISTS (SELECT 1 FROM purchases p WHERE p.client_id = c.id AND p.purchased_at > NOW() - INTERVAL '60 days')`
-  )
+// Sends this client's pace alerts (each kind once a week). Called from the
+// 8am-local Slack runner (jobs/slackUpdates), so alerts land with the updates.
+export async function sendPaceAlertsFor(client: { id: string; name: string; timezone: string | null }): Promise<number> {
   let sent = 0
-  for (const client of clients) {
-    try {
-      const week = weekStart(todayIn(client.timezone))
-      for (const a of await evaluatePaceAlerts(client)) {
-        if (await record(client.id, a.kind, week, a.message)) {
-          await sendAlert(client.id, a.title, a.message)
-          sent++
-        }
-      }
-    } catch (err) {
-      console.error(`[paceAlerts] client ${client.id} failed:`, (err as Error).message)
+  const week = weekStart(todayIn(client.timezone))
+  for (const a of await evaluatePaceAlerts(client)) {
+    if (await record(client.id, a.kind, week, a.message)) {
+      await sendAlert(client.id, a.title, a.message)
+      sent++
     }
   }
   return sent

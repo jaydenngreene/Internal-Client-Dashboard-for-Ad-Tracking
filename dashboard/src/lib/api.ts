@@ -2332,7 +2332,7 @@ export async function downloadClientExport(clientId: string, range: DateRange, m
 // 2026-12-08 — Pace: the range next to earlier same-length periods (or calendar
 // months), per-day change, trend and "on pace for" projections. ROAS is blended.
 export type PaceMode = "days" | "months";
-export type PaceMetric = "revenue" | "profit" | "orders" | "newCustomers" | "spend";
+export type PaceMetric = "revenue" | "profit" | "orders" | "newCustomers" | "returningCustomers" | "spend";
 export type PaceValues = Record<PaceMetric, number>;
 
 export interface PacePeriod {
@@ -2381,6 +2381,17 @@ export function updateRevenueGoal(clientId: string, monthly_revenue_goal: number
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ monthly_revenue_goal }),
   }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
+}
+
+// 2026-12-08 — post a TEST weekly Slack update to the team channel only.
+export function sendSlackUpdateTest(clientId: string): Promise<{ team: boolean; client: string }> {
+  return apiRequest(`${API_URL}/clients/${clientId}/slack-update/test`, { method: "POST" }).then(async (res) => {
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error ?? `Request failed (${res.status})`);

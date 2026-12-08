@@ -16,7 +16,8 @@ import { addDays, todayIn } from './recommendations/performance'
 // (ad platforms + custom costs). Never platform-reported ROAS.
 
 export type PaceMode = 'days' | 'months'
-export const METRICS = ['revenue', 'profit', 'orders', 'newCustomers', 'spend'] as const
+// returningCustomers = orders from customers who had already ordered before.
+export const METRICS = ['revenue', 'profit', 'orders', 'newCustomers', 'returningCustomers', 'spend'] as const
 export type PaceMetric = (typeof METRICS)[number]
 type Values = Record<PaceMetric, number>
 
@@ -125,7 +126,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
   const start = spans[0].from
   const end = spans[spans.length - 1].to
 
-  const { rows } = await db.query<{ date: string; spend: string; revenue: string; orders: string; new_customers: string }>(
+  const { rows } = await db.query<{ date: string; spend: string; revenue: string; orders: string; new_customers: string; returning_customers: string }>(
     `WITH days AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS date),
      spend AS (
        SELECT date, SUM(spend) s FROM (
@@ -140,13 +141,14 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
      ),
      store AS (
        SELECT p.purchased_at::date AS d, SUM(p.revenue) rev, COUNT(*) o,
-              COUNT(*) FILTER (WHERE f.first_at = p.purchased_at) nc
+              COUNT(*) FILTER (WHERE f.first_at = p.purchased_at) nc,
+              COUNT(*) FILTER (WHERE f.first_at < p.purchased_at) rc
        FROM purchases p LEFT JOIN firsts f ON f.ckey = COALESCE(NULLIF(p.email, ''), p.phone)
        WHERE p.client_id = $1 AND p.purchased_at::date BETWEEN $2 AND $3 AND NOT p.refunded
        GROUP BY 1
      )
      SELECT days.date::text AS date, COALESCE(spend.s, 0) spend, COALESCE(store.rev, 0) revenue,
-            COALESCE(store.o, 0) orders, COALESCE(store.nc, 0) new_customers
+            COALESCE(store.o, 0) orders, COALESCE(store.nc, 0) new_customers, COALESCE(store.rc, 0) returning_customers
      FROM days LEFT JOIN spend ON spend.date = days.date LEFT JOIN store ON store.d = days.date
      ORDER BY days.date`,
     [clientId, start, end]
@@ -155,8 +157,8 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
 
   const periods: PacePeriod[] = spans.map((s) => {
     const days = daysBetween(s.from, s.end)
-    const all = { revenue: 0, orders: 0, newCustomers: 0, spend: 0 }
-    const complete = { revenue: 0, orders: 0, newCustomers: 0, spend: 0 }
+    const all = { revenue: 0, orders: 0, newCustomers: 0, returningCustomers: 0, spend: 0 }
+    const complete = { revenue: 0, orders: 0, newCustomers: 0, returningCustomers: 0, spend: 0 }
     let completeDays = 0
     for (let d = s.from; d <= s.to; d = addDays(d, 1)) {
       const r = byDate.get(d)
@@ -164,6 +166,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
         revenue: Number(r?.revenue ?? 0),
         orders: Number(r?.orders ?? 0),
         newCustomers: Number(r?.new_customers ?? 0),
+        returningCustomers: Number(r?.returning_customers ?? 0),
         spend: Number(r?.spend ?? 0),
       }
       for (const k of Object.keys(all) as (keyof typeof all)[]) all[k] += v[k]
@@ -180,6 +183,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
             revenue: complete.revenue / completeDays,
             orders: complete.orders / completeDays,
             newCustomers: complete.newCustomers / completeDays,
+            returningCustomers: complete.returningCustomers / completeDays,
             spend: complete.spend / completeDays,
             profit: profitOf(margin, complete) / completeDays,
           }
@@ -252,15 +256,15 @@ export function paceSummaryLines(r: PaceReport, money: (v: number) => string): s
   const unit = r.mode === 'months' ? 'month' : `${c.days}-day period`
   if (c.partial && c.projected) {
     lines.push(
-      `This ${unit} so far (${c.completeDays} of ${c.days} days complete): revenue ${money(c.totals.revenue)}, on pace for ${money(c.projected.revenue)}; profit on pace for ${money(c.projected.profit)}; ${Math.round(c.projected.orders)} orders and ${Math.round(c.projected.newCustomers)} new customers projected; blended ROAS on pace for ${c.projectedBlendedRoas !== null ? c.projectedBlendedRoas.toFixed(2) + 'x' : 'n/a'}.`
+      `This ${unit} so far (${c.completeDays} of ${c.days} days complete): revenue ${money(c.totals.revenue)}, on pace for ${money(c.projected.revenue)}; profit on pace for ${money(c.projected.profit)}; ${Math.round(c.projected.orders)} orders, ${Math.round(c.projected.newCustomers)} new and ${Math.round(c.projected.returningCustomers)} returning customers projected; blended ROAS on pace for ${c.projectedBlendedRoas !== null ? c.projectedBlendedRoas.toFixed(2) + 'x' : 'n/a'}.`
     )
   } else {
     lines.push(
-      `This ${unit}: revenue ${money(c.totals.revenue)}, profit ${money(c.totals.profit)}, ${c.totals.orders} orders, ${c.totals.newCustomers} new customers, blended ROAS ${c.blendedRoas !== null ? c.blendedRoas.toFixed(2) + 'x' : 'n/a'}.`
+      `This ${unit}: revenue ${money(c.totals.revenue)}, profit ${money(c.totals.profit)}, ${c.totals.orders} orders, ${c.totals.newCustomers} new and ${c.totals.returningCustomers} returning customers, blended ROAS ${c.blendedRoas !== null ? c.blendedRoas.toFixed(2) + 'x' : 'n/a'}.`
     )
   }
   lines.push(
-    `Per day vs the previous ${unit}: revenue ${sign(r.change.revenue)}, profit ${sign(r.change.profit)}, orders ${sign(r.change.orders)}, new customers ${sign(r.change.newCustomers)}, ad spend ${sign(r.change.spend)}.`
+    `Per day vs the previous ${unit}: revenue ${sign(r.change.revenue)}, profit ${sign(r.change.profit)}, orders ${sign(r.change.orders)}, new customers ${sign(r.change.newCustomers)}, returning customers ${sign(r.change.returningCustomers)}, ad spend ${sign(r.change.spend)}.`
   )
   lines.push(
     `Trend across the last ${r.periods.length} ${r.mode === 'months' ? 'months' : 'periods'} (change per period): revenue ${sign(r.trend.revenue)}, profit ${sign(r.trend.profit)}, orders ${sign(r.trend.orders)}, new customers ${sign(r.trend.newCustomers)}.`

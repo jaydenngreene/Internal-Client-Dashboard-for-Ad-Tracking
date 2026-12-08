@@ -322,13 +322,13 @@ export async function buildClientExport(
   add(
     'periods.csv',
     toCsv(
-      ['period_from', 'period_to', 'days', 'complete_days', 'in_progress', 'revenue', 'profit', 'orders', 'new_customers', 'total_spend', 'blended_roas',
-        'revenue_per_day', 'profit_per_day', 'orders_per_day', 'new_customers_per_day', 'spend_per_day',
+      ['period_from', 'period_to', 'days', 'complete_days', 'in_progress', 'revenue', 'profit', 'orders', 'new_customers', 'returning_customers', 'total_spend', 'blended_roas',
+        'revenue_per_day', 'profit_per_day', 'orders_per_day', 'new_customers_per_day', 'returning_customers_per_day', 'spend_per_day',
         'projected_revenue', 'projected_profit', 'projected_orders', 'projected_new_customers', 'projected_spend', 'projected_blended_roas', 'revenue_goal'],
       pace.periods.map((p) => [
-        p.from, p.to, p.days, p.completeDays, p.partial, r2(p.totals.revenue), r2(p.totals.profit), p.totals.orders, p.totals.newCustomers, r2(p.totals.spend),
+        p.from, p.to, p.days, p.completeDays, p.partial, r2(p.totals.revenue), r2(p.totals.profit), p.totals.orders, p.totals.newCustomers, p.totals.returningCustomers, r2(p.totals.spend),
         p.blendedRoas !== null ? r2(p.blendedRoas) : null,
-        perDay(p.perDay?.revenue), perDay(p.perDay?.profit), perDay(p.perDay?.orders), perDay(p.perDay?.newCustomers), perDay(p.perDay?.spend),
+        perDay(p.perDay?.revenue), perDay(p.perDay?.profit), perDay(p.perDay?.orders), perDay(p.perDay?.newCustomers), perDay(p.perDay?.returningCustomers), perDay(p.perDay?.spend),
         p.projected ? r2(p.projected.revenue) : null, p.projected ? r2(p.projected.profit) : null, p.projected ? r2(p.projected.orders) : null,
         p.projected ? r2(p.projected.newCustomers) : null, p.projected ? r2(p.projected.spend) : null,
         p.projectedBlendedRoas !== null ? r2(p.projectedBlendedRoas) : null, p.revenueGoal !== null ? r2(p.revenueGoal) : null,
@@ -387,7 +387,7 @@ ${paceSection}
 - **orders.csv**: every order in the range with product, refund status, whether it was the customer's first order ever, and the ad touch credited most (source, campaign, ad set in attributed_adset, ad in attributed_ad), plus days from that click to purchase.
 - **products.csv**: orders and revenue per product (from the order's main product).
 - **traffic.csv**: sessions and unique visitors per day by traffic source/medium/campaign.
-${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported purchases by age, gender and placement (Meta's numbers, not Kado's).\n" : ''}${email.rows.length > 0 ? '- **email_sms.csv**: Klaviyo email/SMS campaign stats per day.\n' : ''}${customCosts.rows.length > 0 ? '- **other_costs.csv**: non-ad costs logged in Kado.\n' : ''}- **periods.csv**: this range and the earlier periods before it: revenue, profit, orders, new customers, total spend (ads + other costs), blended ROAS, per-day averages, and for a period in progress the projected (on pace) totals. revenue_goal appears only if a monthly revenue goal is set.
+${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported purchases by age, gender and placement (Meta's numbers, not Kado's).\n" : ''}${email.rows.length > 0 ? '- **email_sms.csv**: Klaviyo email/SMS campaign stats per day.\n' : ''}${customCosts.rows.length > 0 ? '- **other_costs.csv**: non-ad costs logged in Kado.\n' : ''}- **periods.csv**: this range and the earlier periods before it: revenue, profit, orders, new and returning customers, total spend (ads + other costs), blended ROAS, per-day averages, and for a period in progress the projected (on pace) totals. revenue_goal appears only if a monthly revenue goal is set.
 - **recommendations.csv**: Kado's pause, budget and creative-fatigue recommendations created in this range (plus any still open), with status and, for confirmed ones, profit 7 days before vs after.
 
 ## Notes for analysis

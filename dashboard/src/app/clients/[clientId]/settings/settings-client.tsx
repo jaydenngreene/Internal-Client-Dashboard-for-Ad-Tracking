@@ -25,6 +25,7 @@ import {
   updateClientBranding,
   updateBudgetTarget,
   updateRevenueGoal,
+  sendSlackUpdateTest,
   generateShareLink,
   revokeShareLink,
   getUtmMismatches,
@@ -458,6 +459,8 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
     },
   });
 
+  const slackTestMutation = useMutation({ mutationFn: () => sendSlackUpdateTest(clientId) });
+
   const [currency, setCurrency] = useState(client.currency);
   const currencyMutation = useMutation({
     mutationFn: () => updateClientCurrency(clientId, currency),
@@ -868,6 +871,23 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
             <p className="text-xs text-status-critical">{(revenueGoalMutation.error as Error).message}</p>
           )}
         </div>
+        <div className="flex flex-col gap-2 border-t border-border pt-4">
+          <p className="text-sm font-medium">Slack weekly update</p>
+          <p className="text-xs text-muted-foreground">
+            Posts every Monday at 8am (this client&apos;s timezone) to the team Slack channel set under Integrations → Alerts,
+            with a client-ready version (sales, orders, new and returning customers, ad spend, return on ad spend; a
+            monthly recap on the first Monday). Send a test to see it now. Tests only ever go to the team channel.
+          </p>
+          <div>
+            <Button size="sm" variant="outline" disabled={slackTestMutation.isPending} onClick={() => slackTestMutation.mutate()}>
+              {slackTestMutation.isPending ? "Sending…" : "Send test to team channel"}
+            </Button>
+          </div>
+          {slackTestMutation.isSuccess && <p className="text-xs text-status-good">Sent. Check the team channel.</p>}
+          {slackTestMutation.isError && (
+            <p className="text-xs text-status-critical">{(slackTestMutation.error as Error).message}</p>
+          )}
+        </div>
       </CardContent>
     </Card>
   );
@@ -1109,12 +1129,19 @@ const INTEGRATIONS: IntegrationDef[] = [
     label: "Alerts (Slack / Email / SMS)",
     category: "Alerts",
     fields: [
-      { key: "slack_webhook_url", label: "Slack incoming webhook URL", optional: true },
+      { key: "slack_webhook_url", label: "Team Slack webhook (private GCG channel)", optional: true },
+      { key: "slack_client_webhook_url", label: "Client Slack webhook (channel shared with the client)", optional: true },
+      {
+        key: "client_auto_send",
+        label: "Post the Monday client update straight to the client channel",
+        type: "checkbox",
+        optional: true,
+      },
       { key: "alert_email", label: "Alert email", optional: true },
       { key: "alert_phone", label: "Alert phone (SMS, needs Twilio + a tracking number above)", optional: true },
     ],
     helpText:
-      "Slack: create an Incoming Webhook for the channel you want alerts in (Slack → Apps → Incoming Webhooks → Add to Slack), paste the URL it gives you. Email is just an inbox to send to. SMS needs Twilio connected above plus at least one tracking number provisioned.",
+      "Slack: for each channel, create an Incoming Webhook (Slack → Apps → Incoming Webhooks → Add to Slack → pick the channel) and paste the URL it gives you. The TEAM webhook (your private GCG channel) gets every alert plus the Monday 8am weekly update (client's timezone). The client-ready version of that update is posted in the team channel for you to share, unless a CLIENT webhook is set and the box is ticked, then it goes straight to the client channel. Clients never get profit, recommendations, tracking problems or cart data. Email is just an inbox to send to. SMS needs Twilio connected above plus at least one tracking number provisioned.",
   },
   {
     platform: "bigquery",
@@ -1157,6 +1184,7 @@ function IntegrationRow({
       for (const f of def.fields) {
         const saved = savedConfig?.[f.key];
         if (f.type !== "password" && typeof saved === "string") seeded[f.key] = saved;
+        else if (typeof saved === "boolean") seeded[f.key] = String(saved);
       }
       setValues(seeded);
     }
@@ -1221,6 +1249,19 @@ function IntegrationRow({
               // signal available that one is already saved — the value itself
               // never round-trips here, by design.
               const isSavedSecret = f.type === "password" && connected;
+              if (f.type === "checkbox") {
+                return (
+                  <label key={f.key} className="flex max-w-56 items-start gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={values[f.key] === "true"}
+                      onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.checked ? "true" : "false" }))}
+                    />
+                    {f.label}
+                  </label>
+                );
+              }
               return (
                 <div key={f.key} className="flex flex-col gap-1">
                   <FieldLabel>

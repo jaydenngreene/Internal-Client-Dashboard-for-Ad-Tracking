@@ -14,7 +14,7 @@ import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
 import { detectReallocationOpportunities } from '../lib/budgetReallocation'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
-import { detectPaceAlerts } from '../jobs/paceAlerts/run'
+import { runSlackUpdates } from '../jobs/slackUpdates/run'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
@@ -112,10 +112,10 @@ export function startScheduledJobs(): void {
     runAndRecord('recommendation_outcomes', evaluateRecommendationOutcomes)
   })
 
-  // Revenue / goal / profit pace for the current month (see jobs/paceAlerts).
-  cron.schedule('25 7 * * *', () => {
-    console.log('[scheduler] checking pace alerts')
-    runAndRecord('pace_alerts', detectPaceAlerts)
+  // Hourly on the hour: sends to clients where it's 8am local (Monday weekly
+  // update + daily team-only alerts + pace alerts). See jobs/slackUpdates.
+  cron.schedule('0 * * * *', () => {
+    runAndRecord('slack_updates', runSlackUpdates)
   })
 
   // Same 7am slot as anomaly detection — both are "daily creative/campaign health

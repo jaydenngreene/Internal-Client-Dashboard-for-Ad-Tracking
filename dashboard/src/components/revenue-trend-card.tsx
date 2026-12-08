@@ -32,6 +32,7 @@ const TILES: { key: TileMetric; label: string; money: boolean }[] = [
   { key: "profit", label: "Profit", money: true },
   { key: "orders", label: "Orders", money: false },
   { key: "newCustomers", label: "New customers", money: false },
+  { key: "returningCustomers", label: "Returning customers", money: false },
 ];
 
 const config = {
@@ -107,7 +108,7 @@ export function RevenueTrendCard({
           <>
             {data.goal && <GoalPanel report={data} unit={unit} />}
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
               {TILES.map((t) => (
                 <MetricTile
                   key={t.key}

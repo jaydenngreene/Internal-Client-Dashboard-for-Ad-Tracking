@@ -7,7 +7,7 @@ const MAX_DAYS = 400
 // Data Export: GET a zip of CSVs for one client and date range. See
 // lib/dataExport.ts.
 export async function dataExportRoutes(app: FastifyInstance) {
-  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string } }>('/clients/:id/export', async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string; mode?: string } }>('/clients/:id/export', async (req, reply) => {
     const { from, to } = req.query
     if (!from || !to || !DATE.test(from) || !DATE.test(to)) {
       return reply.code(400).send({ error: 'from and to are required as YYYY-MM-DD' })
@@ -17,7 +17,7 @@ export async function dataExportRoutes(app: FastifyInstance) {
     if (days > MAX_DAYS) return reply.code(400).send({ error: `Range too long (max ${MAX_DAYS} days)` })
 
     try {
-      const { filename, buffer } = await buildClientExport(req.params.id, from, to)
+      const { filename, buffer } = await buildClientExport(req.params.id, from, to, req.query.mode === 'months' ? 'months' : 'days')
       return reply
         .header('Content-Type', 'application/zip')
         .header('Content-Disposition', `attachment; filename="${filename}"`)

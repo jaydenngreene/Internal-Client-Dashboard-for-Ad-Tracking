@@ -1,0 +1,43 @@
+import { FastifyInstance } from 'fastify'
+import { db } from '../db'
+import { getPaceReport, PaceMode } from '../lib/pace'
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+
+// Pace (2026-12-08): the revenue/profit/orders/new-customer trend + on-pace
+// numbers for a range, and the optional monthly revenue goal that scales to it.
+export async function paceRoutes(app: FastifyInstance) {
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string; mode?: string } }>(
+    '/clients/:id/pace',
+    async (req, reply) => {
+      const { from, to } = req.query
+      const mode: PaceMode = req.query.mode === 'months' ? 'months' : 'days'
+      if (!from || !to || !DATE.test(from) || !DATE.test(to) || from > to) {
+        return reply.code(400).send({ error: 'from and to are required as YYYY-MM-DD, from <= to' })
+      }
+      try {
+        return reply.send(await getPaceReport(req.params.id, from, to, mode))
+      } catch (err) {
+        if ((err as Error).message === 'Client not found') return reply.code(404).send({ error: 'Not found' })
+        throw err
+      }
+    }
+  )
+
+  // 0 = no goal: every goal number is hidden across the app.
+  app.patch<{ Params: { id: string }; Body: { monthly_revenue_goal?: number } }>(
+    '/clients/:id/revenue-goal',
+    async (req, reply) => {
+      const goal = req.body?.monthly_revenue_goal ?? 0
+      if (typeof goal !== 'number' || !Number.isFinite(goal) || goal < 0) {
+        return reply.code(400).send({ error: 'monthly_revenue_goal must be 0 or a positive number' })
+      }
+      const { rows } = await db.query(`UPDATE clients SET monthly_revenue_goal = $1 WHERE id = $2 RETURNING *`, [
+        goal,
+        req.params.id,
+      ])
+      if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+      return reply.send(rows[0])
+    }
+  )
+}

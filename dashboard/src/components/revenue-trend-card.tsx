@@ -1,86 +1,48 @@
 "use client";
 
-import { useMemo } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownRight, ArrowRight, ArrowUpRight } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, CheckCircle2, Target, XCircle } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
 import { ChartConfig, ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
-import { getOverview, type DateRange } from "@/lib/api";
+import { getPace, type DateRange, type PaceMetric, type PaceMode, type PacePeriod, type PaceReport } from "@/lib/api";
 import type { RangePreset } from "@/lib/date-range";
 import { formatCurrency, formatDateShort } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-// Revenue trend (2026-12-08). Follows the page's date range: the picked range
-// becomes the latest period, and the bars show it next to earlier periods of
-// the same length (7 days → last 4 weeks, 30 days → last 6 months-ish, This
-// month / Last month → last 6 calendar months). Up/down/flat is judged on
-// revenue PER DAY, so a period that's still in progress (it includes today)
-// or a shorter calendar month doesn't read as a drop.
+// Trend & pace (2026-12-08). Follows the page's date range: the picked range
+// is the latest bar, next to earlier periods of the same length (or the last
+// 6 calendar months for This month / Last month). All numbers come from the
+// API's pace engine (api/src/lib/pace.ts), the same one the Data Export,
+// pace alerts and report emails use. Up/down is judged per complete day, so
+// an in-progress period never reads as a drop. ROAS is blended.
 
-const FLAT_BAND = 5; // within ±5% counts as flat
-const MAX_HISTORY_DAYS = 400;
+const FLAT_BAND = 5;
 
-interface Bucket {
-  from: string;
-  to: string;
-  label: string;
-  rangeLabel: string;
-  days: number;
+export function paceModeFor(preset: RangePreset): PaceMode {
+  return preset === "this_month" || preset === "last_month" ? "months" : "days";
 }
 
-function parse(iso: string): Date {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y, m - 1, d);
-}
+type TileMetric = Exclude<PaceMetric, "spend">;
+const TILES: { key: TileMetric; label: string; money: boolean }[] = [
+  { key: "revenue", label: "Revenue", money: true },
+  { key: "profit", label: "Profit", money: true },
+  { key: "orders", label: "Orders", money: false },
+  { key: "newCustomers", label: "New customers", money: false },
+];
 
-function iso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function addDays(isoDate: string, n: number): string {
-  const d = parse(isoDate);
-  d.setDate(d.getDate() + n);
-  return iso(d);
-}
-
-function daysBetween(from: string, to: string): number {
-  return Math.round((parse(to).getTime() - parse(from).getTime()) / 86400000) + 1;
-}
-
-function periodsFor(length: number): number {
-  const wanted = length <= 14 ? 4 : length <= 62 ? 6 : 4;
-  return Math.max(2, Math.min(wanted, Math.floor(MAX_HISTORY_DAYS / length)));
-}
-
-function buildBuckets(range: DateRange, preset: RangePreset): Bucket[] {
-  if (preset === "this_month" || preset === "last_month") {
-    const end = parse(range.to);
-    return Array.from({ length: 6 }, (_, i) => {
-      const start = new Date(end.getFullYear(), end.getMonth() - (5 - i), 1);
-      const monthEnd = new Date(start.getFullYear(), start.getMonth() + 1, 0);
-      const to = i === 5 ? range.to : iso(monthEnd);
-      const from = iso(start);
-      const label = new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" }).format(start);
-      return { from, to, label, rangeLabel: `${formatDateShort(from)} to ${formatDateShort(to)}`, days: daysBetween(from, to) };
-    });
-  }
-  const length = daysBetween(range.from, range.to);
-  const count = periodsFor(length);
-  return Array.from({ length: count }, (_, i) => {
-    const to = addDays(range.to, -(count - 1 - i) * length);
-    const from = addDays(to, -(length - 1));
-    const rangeLabel = `${formatDateShort(from)} to ${formatDateShort(to)}`;
-    return { from, to, label: length === 1 ? formatDateShort(to) : `${formatDateShort(from)}–${formatDateShort(to)}`, rangeLabel, days: length };
-  });
-}
+const config = {
+  actual: { label: "Actual", color: "var(--color-chart-1)" },
+  pace: { label: "On pace", color: "var(--color-chart-1)" },
+} satisfies ChartConfig;
 
 type Verdict = "up" | "down" | "flat";
 const VERDICT: Record<Verdict, { label: string; icon: typeof ArrowUpRight; className: string }> = {
-  up: { label: "Trending up", icon: ArrowUpRight, className: "text-status-good" },
-  down: { label: "Trending down", icon: ArrowDownRight, className: "text-status-critical" },
+  up: { label: "Up", icon: ArrowUpRight, className: "text-status-good" },
+  down: { label: "Down", icon: ArrowDownRight, className: "text-status-critical" },
   flat: { label: "Flat", icon: ArrowRight, className: "text-muted-foreground" },
 };
 
@@ -94,13 +56,16 @@ function signedPct(pct: number | null): string {
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
-const config = { revenue: { label: "Revenue", color: "var(--color-chart-1)" } } satisfies ChartConfig;
+function fmt(v: number, money: boolean): string {
+  return money ? formatCurrency(v) : Math.round(v).toLocaleString("en-US");
+}
 
-interface Point extends Bucket {
-  revenue: number;
-  perDay: number | null;
-  partial: boolean;
-  completeDays: number;
+function periodLabel(p: PacePeriod, mode: PaceMode): string {
+  if (mode === "months") {
+    const [y, m] = p.from.split("-").map(Number);
+    return new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" }).format(new Date(y, m - 1, 1));
+  }
+  return p.days === 1 ? formatDateShort(p.to) : `${formatDateShort(p.from)}–${formatDateShort(p.to)}`;
 }
 
 export function RevenueTrendCard({
@@ -112,139 +77,65 @@ export function RevenueTrendCard({
   range: DateRange;
   preset: RangePreset;
 }) {
-  const buckets = useMemo(() => buildBuckets(range, preset), [range, preset]);
-  const fetchRange = { from: buckets[0].from, to: buckets[buckets.length - 1].to };
+  const mode = paceModeFor(preset);
+  const [metric, setMetric] = useState<TileMetric>("revenue");
   const { data, isLoading, isError } = useQuery({
-    queryKey: ["revenue-trend", clientId, fetchRange.from, fetchRange.to],
-    queryFn: () => getOverview(clientId, fetchRange),
+    queryKey: ["pace", clientId, range.from, range.to, mode],
+    queryFn: () => getPace(clientId, range, mode),
   });
 
-  const model = useMemo(() => {
-    if (!data) return null;
-    const today = iso(new Date());
-    const byDate = new Map(data.series.map((p) => [p.date, p.revenue]));
-    const points: Point[] = buckets.map((b) => {
-      let revenue = 0;
-      let completeRevenue = 0;
-      let completeDays = 0;
-      for (let d = b.from; d <= b.to; d = addDays(d, 1)) {
-        const v = byDate.get(d) ?? 0;
-        revenue += v;
-        if (d < today) {
-          completeRevenue += v;
-          completeDays += 1;
-        }
-      }
-      return {
-        ...b,
-        revenue,
-        completeDays,
-        partial: b.to >= today,
-        perDay: completeDays > 0 ? completeRevenue / completeDays : null,
-      };
-    });
-    const cur = points[points.length - 1];
-    const prev = points[points.length - 2];
-    const change = cur.perDay !== null && prev.perDay ? ((cur.perDay - prev.perDay) / prev.perDay) * 100 : null;
-
-    // Direction across all periods: least-squares slope of revenue/day,
-    // as % of the average per period.
-    const ys = points.map((p, i) => ({ x: i, y: p.perDay })).filter((p): p is { x: number; y: number } => p.y !== null);
-    let trend: number | null = null;
-    if (ys.length >= 3) {
-      const mx = ys.reduce((s, p) => s + p.x, 0) / ys.length;
-      const my = ys.reduce((s, p) => s + p.y, 0) / ys.length;
-      const num = ys.reduce((s, p) => s + (p.x - mx) * (p.y - my), 0);
-      const den = ys.reduce((s, p) => s + (p.x - mx) ** 2, 0);
-      trend = my > 0 && den > 0 ? (num / den / my) * 100 : null;
-    }
-    const earlier = points.slice(0, -1);
-    const earlierAvg = earlier.reduce((s, p) => s + p.revenue, 0) / earlier.length;
-    const pace = cur.partial && cur.perDay !== null ? cur.perDay * cur.days : null;
-    return { points, cur, prev, change, trend, earlierAvg, pace };
-  }, [data, buckets]);
-
-  const unit = preset === "this_month" || preset === "last_month" ? "month" : "period";
+  const unit = mode === "months" ? "month" : "period";
 
   return (
     <Card className="px-4">
       <CardHeader className="px-0">
         <div className="flex items-center gap-1.5">
-          <CardTitle>Revenue trend</CardTitle>
-          <InfoTooltip text="Store revenue (refunds excluded) for the selected date range next to earlier periods of the same length, so you can see whether revenue is trending up, down or flat. Change and trend compare revenue per day, so a period still in progress or a shorter month isn't counted as a drop. Within ±5% counts as flat." />
+          <CardTitle>Trend &amp; pace</CardTitle>
+          <InfoTooltip text="The selected date range next to earlier periods of the same length (or the last 6 calendar months for This month / Last month). Changes compare values per complete day, so a period still in progress or a shorter month isn't counted as a drop; within ±5% counts as flat. 'On pace for' = average per complete day so far × the period's full length. Profit is after ad spend and margins. ROAS is blended: store revenue ÷ ad spend." />
         </div>
-        <p className="text-xs text-muted-foreground">
-          {buckets.length} {unit === "month" ? "months" : `periods of ${buckets[0].days} day${buckets[0].days === 1 ? "" : "s"}`}, ending{" "}
-          {formatDateShort(buckets[buckets.length - 1].to)}
-        </p>
+        {data && (
+          <p className="text-xs text-muted-foreground">
+            {data.periods.length} {mode === "months" ? "months" : `periods of ${data.current.days} day${data.current.days === 1 ? "" : "s"}`}, ending{" "}
+            {formatDateShort(data.current.to)}
+          </p>
+        )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4 px-0">
-        {isLoading && <Skeleton className="h-72 w-full" />}
-        {isError && <p className="text-sm text-status-critical">Couldn&apos;t load the revenue trend.</p>}
-        {model && (
+        {isLoading && <Skeleton className="h-80 w-full" />}
+        {isError && <p className="text-sm text-status-critical">Couldn&apos;t load the trend.</p>}
+        {data && (
           <>
-            <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
-              <div className="flex flex-col gap-1">
-                <p className="text-xs font-medium text-muted-foreground">
-                  This {unit}
-                  {model.cur.partial ? " (so far)" : ""}
-                </p>
-                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.cur.revenue)}</p>
-                <p className="text-xs text-muted-foreground">
-                  {model.pace !== null ? `On pace for ${formatCurrency(model.pace)}` : model.cur.rangeLabel}
-                </p>
-              </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-xs font-medium text-muted-foreground">Previous {unit}</p>
-                <p className="text-xl font-semibold tabular-nums text-foreground">{formatCurrency(model.prev.revenue)}</p>
-                <p className="text-xs text-muted-foreground">{model.prev.rangeLabel}</p>
-              </div>
-              <Change label={`Change vs previous ${unit}`} pct={model.change} note="revenue per day" />
-              <Change
-                label={`Trend over ${model.points.length} ${unit === "month" ? "months" : "periods"}`}
-                pct={model.trend}
-                note={`per ${unit} · avg ${formatCurrency(model.earlierAvg)} before this one`}
-              />
+            {data.goal && <GoalPanel report={data} unit={unit} />}
+
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {TILES.map((t) => (
+                <MetricTile
+                  key={t.key}
+                  report={data}
+                  metric={t.key}
+                  label={t.label}
+                  money={t.money}
+                  unit={unit}
+                  selected={metric === t.key}
+                  onSelect={() => setMetric(t.key)}
+                />
+              ))}
             </div>
-            <ChartContainer config={config} className="aspect-auto h-64 w-full">
-              <BarChart data={model.points} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="var(--border)" />
-                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={8} fontSize={11} />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  tickMargin={8}
-                  width={56}
-                  tickFormatter={(v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : `$${v}`)}
-                />
-                <ChartTooltip
-                  cursor={{ fill: "var(--muted)", opacity: 0.4 }}
-                  content={({ active, payload }) => {
-                    const p = active ? (payload?.[0]?.payload as Point | undefined) : undefined;
-                    if (!p) return null;
-                    return (
-                      <div className="rounded-lg border bg-background px-3 py-2 text-xs shadow-md">
-                        <p className="font-medium text-foreground">{p.rangeLabel}{p.partial ? " (in progress)" : ""}</p>
-                        <p className="mt-1 tabular-nums text-foreground">{formatCurrency(p.revenue)} revenue</p>
-                        <p className="tabular-nums text-muted-foreground">
-                          {p.perDay !== null ? `${formatCurrency(p.perDay)}/day` : "no complete days yet"}
-                        </p>
-                      </div>
-                    );
-                  }}
-                />
-                <Bar dataKey="revenue" radius={[4, 4, 0, 0]} maxBarSize={56} isAnimationActive={false}>
-                  {model.points.map((p) => (
-                    <Cell key={p.from} fill="var(--color-revenue)" fillOpacity={p.partial ? 0.45 : 1} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ChartContainer>
-            {model.cur.partial && (
-              <p className="text-xs text-muted-foreground">
-                The lighter bar is still in progress (it includes today), so it&apos;s compared per day, not by total.
-              </p>
-            )}
+
+            <p className="text-xs text-muted-foreground">
+              Blended ROAS:{" "}
+              <span className="font-medium tabular-nums text-foreground">
+                {data.current.blendedRoas !== null ? `${data.current.blendedRoas.toFixed(2)}x` : "n/a"}
+              </span>
+              {data.current.projectedBlendedRoas !== null && (
+                <> · on pace for <span className="font-medium tabular-nums text-foreground">{data.current.projectedBlendedRoas.toFixed(2)}x</span></>
+              )}
+              {data.previous.blendedRoas !== null && (
+                <> · previous {unit} {data.previous.blendedRoas.toFixed(2)}x</>
+              )}
+            </p>
+
+            <PaceChart report={data} metric={metric} money={TILES.find((t) => t.key === metric)!.money} />
           </>
         )}
       </CardContent>
@@ -252,18 +143,185 @@ export function RevenueTrendCard({
   );
 }
 
-function Change({ label, pct, note }: { label: string; pct: number | null; note: string }) {
-  const v = VERDICT[verdictOf(pct)];
+function MetricTile({
+  report,
+  metric,
+  label,
+  money,
+  unit,
+  selected,
+  onSelect,
+}: {
+  report: PaceReport;
+  metric: TileMetric;
+  label: string;
+  money: boolean;
+  unit: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const cur = report.current;
+  const change = report.change[metric];
+  const v = VERDICT[verdictOf(change)];
+  const trend = report.trend[metric];
+  const tv = VERDICT[verdictOf(trend)];
   return (
-    <div className="flex flex-col gap-1">
-      <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <p className={cn("flex items-center gap-1 text-xl font-semibold tabular-nums", v.className)}>
-        <v.icon className="size-5" />
-        {signedPct(pct)}
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={selected}
+      className={cn(
+        "flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors hover:bg-muted/40",
+        selected ? "border-foreground/40 bg-muted/30" : "border-border"
+      )}
+    >
+      <p className="text-xs font-medium text-muted-foreground">
+        {label}
+        {cur.partial ? " so far" : ""}
+      </p>
+      <p className="text-lg font-semibold tabular-nums text-foreground">{fmt(cur.totals[metric], money)}</p>
+      {cur.projected && (
+        <p className="text-xs text-muted-foreground">
+          On pace for <span className="font-medium tabular-nums text-foreground">{fmt(cur.projected[metric], money)}</span>
+        </p>
+      )}
+      <p className={cn("flex items-center gap-0.5 text-xs font-medium tabular-nums", v.className)}>
+        <v.icon className="size-3.5" />
+        {signedPct(change)} <span className="font-normal text-muted-foreground">per day vs last {unit}</span>
       </p>
       <p className="text-xs text-muted-foreground">
-        <span className={cn("font-medium", v.className)}>{pct === null ? "Not enough history" : v.label}</span> · {note}
+        Trend: <span className={cn("font-medium", tv.className)}>{trend === null ? "n/a" : `${tv.label} ${signedPct(trend)}/${unit}`}</span>
+      </p>
+    </button>
+  );
+}
+
+function GoalPanel({ report, unit }: { report: PaceReport; unit: string }) {
+  const g = report.goal!;
+  const done = g.status === "hit" || g.status === "missed";
+  const tone =
+    g.status === "hit" || g.status === "ahead"
+      ? "text-status-good"
+      : g.status === "on_track"
+        ? "text-foreground"
+        : "text-status-critical";
+  const statusLabel = { hit: "Goal hit", missed: "Goal missed", ahead: "Ahead of goal", on_track: "On track", behind: "Behind goal" }[g.status];
+  const Icon = g.status === "hit" ? CheckCircle2 : g.status === "missed" ? XCircle : Target;
+  const soFarPct = Math.min(100, (g.soFar / g.period) * 100);
+  const pacePct = Math.min(100, g.pctOfGoal);
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-xs font-medium text-muted-foreground">
+          Revenue goal for this {unit}: <span className="font-semibold tabular-nums text-foreground">{formatCurrency(g.period)}</span>
+          {report.mode === "days" && <> ({formatCurrency(g.monthly)}/month)</>}
+        </p>
+        <p className={cn("flex items-center gap-1 text-sm font-semibold", tone)}>
+          <Icon className="size-4" />
+          {statusLabel}
+        </p>
+      </div>
+      <div
+        className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted"
+        role="img"
+        aria-label={`${soFarPct.toFixed(0)}% of goal so far, on pace for ${g.pctOfGoal.toFixed(0)}%`}
+      >
+        {!done && <div className="absolute inset-y-0 left-0 rounded-full bg-chart-1/30" style={{ width: `${pacePct}%` }} />}
+        <div className="absolute inset-y-0 left-0 rounded-full bg-chart-1" style={{ width: `${soFarPct}%` }} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        <span className="font-medium tabular-nums text-foreground">{formatCurrency(g.soFar)}</span> so far ({((g.soFar / g.period) * 100).toFixed(0)}%)
+        {!done && (
+          <>
+            {" "}· on pace for <span className="font-medium tabular-nums text-foreground">{formatCurrency(g.projected)}</span> ({g.pctOfGoal.toFixed(0)}% of goal)
+            {g.neededPerDay !== null && g.neededPerDay > 0 && (
+              <>
+                {" "}· needs <span className="font-medium tabular-nums text-foreground">{formatCurrency(g.neededPerDay)}/day</span> for the last{" "}
+                {g.remainingDays} day{g.remainingDays === 1 ? "" : "s"}
+                {report.current.perDay && <> (currently {formatCurrency(report.current.perDay.revenue)}/day)</>}
+              </>
+            )}
+          </>
+        )}
       </p>
     </div>
+  );
+}
+
+interface ChartPoint {
+  label: string;
+  period: PacePeriod;
+  actual: number;
+  pace: number;
+}
+
+function PaceChart({ report, metric, money }: { report: PaceReport; metric: TileMetric; money: boolean }) {
+  const points: ChartPoint[] = report.periods.map((p) => {
+    const actual = p.totals[metric];
+    const projected = p.projected?.[metric] ?? actual;
+    return { label: periodLabel(p, report.mode), period: p, actual, pace: actual >= 0 && projected > actual ? projected - actual : 0 };
+  });
+  const goal = metric === "revenue" && report.goal ? report.goal.period : null;
+  const tick = (v: number) => (money ? (Math.abs(v) >= 1000 ? `$${(v / 1000).toFixed(Math.abs(v) >= 10000 ? 0 : 1)}k` : `$${v}`) : `${v}`);
+
+  return (
+    <>
+      <ChartContainer config={config} className="aspect-auto h-64 w-full">
+        <BarChart data={points} margin={{ left: 0, right: 12, top: 16, bottom: 0 }}>
+          <CartesianGrid vertical={false} stroke="var(--border)" />
+          <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={8} fontSize={11} />
+          <YAxis tickLine={false} axisLine={false} tickMargin={8} width={56} tickFormatter={tick} />
+          {goal !== null && (
+            <ReferenceLine
+              y={goal}
+              stroke="var(--muted-foreground)"
+              strokeDasharray="4 4"
+              label={{ value: "Goal", position: "insideTopRight", fontSize: 11, fill: "var(--muted-foreground)" }}
+            />
+          )}
+          <ChartTooltip
+            cursor={{ fill: "var(--muted)", opacity: 0.4 }}
+            content={({ active, payload }) => {
+              const pt = active ? (payload?.[0]?.payload as ChartPoint | undefined) : undefined;
+              if (!pt) return null;
+              const p = pt.period;
+              return (
+                <div className="rounded-lg border bg-background px-3 py-2 text-xs shadow-md">
+                  <p className="font-medium text-foreground">
+                    {formatDateShort(p.from)} to {formatDateShort(p.to)}
+                    {p.partial ? " (in progress)" : ""}
+                  </p>
+                  <p className="mt-1 tabular-nums text-foreground">{fmt(p.totals[metric], money)}</p>
+                  {p.projected && <p className="tabular-nums text-foreground">On pace for {fmt(p.projected[metric], money)}</p>}
+                  <p className="tabular-nums text-muted-foreground">
+                    {p.perDay ? `${fmt(p.perDay[metric], money)}/day` : "no complete days yet"}
+                  </p>
+                  <p className="tabular-nums text-muted-foreground">
+                    Blended ROAS {p.blendedRoas !== null ? `${p.blendedRoas.toFixed(2)}x` : "n/a"}
+                  </p>
+                </div>
+              );
+            }}
+          />
+          <Bar dataKey="actual" stackId="a" fill="var(--color-actual)" radius={[4, 4, 0, 0]} maxBarSize={56} isAnimationActive={false} />
+          <Bar
+            dataKey="pace"
+            stackId="a"
+            fill="var(--color-pace)"
+            fillOpacity={0.18}
+            stroke="var(--color-pace)"
+            strokeDasharray="3 3"
+            radius={[4, 4, 0, 0]}
+            maxBarSize={56}
+            isAnimationActive={false}
+          />
+        </BarChart>
+      </ChartContainer>
+      {report.current.partial && (
+        <p className="text-xs text-muted-foreground">
+          The dashed top on the last bar is where it&apos;s on pace to finish. Click a tile above to chart that metric.
+        </p>
+      )}
+    </>
   );
 }

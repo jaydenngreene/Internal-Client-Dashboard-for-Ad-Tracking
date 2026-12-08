@@ -54,11 +54,14 @@ interface ScheduledReportSummary {
   cost: number
   revenue: number
   profit: number
-  roas: number | null
+  roas: number | null // blended: store revenue / ad spend
   leads: number
   sales: number
   currency: string
+  paceLines?: string[] // lib/pace paceSummaryLines (2026-12-08)
 }
+
+const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 const money = (n: number, currency: string) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }).format(n)
@@ -74,12 +77,17 @@ export function sendScheduledReportEmail(to: string, s: ScheduledReportSummary):
     `<p>Here's how <strong>${s.clientName}</strong> performed from ${s.from} to ${s.to}:</p>
      <ul>
        <li>Ad spend: ${money(s.cost, s.currency)}</li>
-       <li>Attributed revenue: ${money(s.revenue, s.currency)}</li>
-       <li>Profit: ${money(s.profit, s.currency)}</li>
-       <li>ROAS: ${s.roas === null ? 'n/a (no spend in this window)' : `${s.roas.toFixed(2)}x`}</li>
+       <li>Revenue (store total, refunds excluded): ${money(s.revenue, s.currency)}</li>
+       <li>Profit (after ad spend and margins): ${money(s.profit, s.currency)}</li>
+       <li>Blended ROAS: ${s.roas === null ? 'n/a (no spend in this window)' : `${s.roas.toFixed(2)}x`}</li>
        <li>Leads: ${s.leads}</li>
        <li>Sales: ${s.sales}</li>
      </ul>
+     ${
+       s.paceLines && s.paceLines.length > 0
+         ? `<p><strong>Trend and pace</strong></p><ul>${s.paceLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>`
+         : ''
+     }
      <p>Log in to the dashboard for the full breakdown by campaign and source.</p>
      <p style="color:#888;font-size:12px">You're receiving this because scheduled reports are enabled for this client in Settings. You can turn this off there at any time.</p>`
   )

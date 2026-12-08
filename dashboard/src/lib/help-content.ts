@@ -33,7 +33,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         slug: "basic-pro-view",
         title: "Basic View vs. Pro View",
         purpose:
-          "Overview has two densities. Basic View is a fast glance: headline numbers plus the month-over-month revenue trend. Pro View adds the full widget set: trend charts, conversion breakdown, best performing ads, budget pacing, forecast, and insights.",
+          "Overview has two densities. Basic View is a fast glance: headline numbers plus the Trend & pace card (the selected range next to the periods before it, with on-pace projections for revenue, profit, orders and new customers, and progress toward the monthly revenue goal if one is set in Settings). Pro View adds the full widget set: trend charts, conversion breakdown, best performing ads, budget pacing, forecast, and insights.",
         howToUse: "Switch anytime with the toggle at the top of Overview. Your choice isn't saved between visits yet, it always opens on Basic View.",
       },
       {

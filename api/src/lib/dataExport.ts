@@ -4,6 +4,7 @@ import { db } from '../db'
 import { getWindowPerformance, EntityPerf, revenueOf, salesOf, roasOf, cpaOf } from './recommendations/performance'
 import { getClientTarget } from './recommendations/targets'
 import { computeTrueProfit, MarginConfig } from './margin'
+import { getPaceReport, paceSummaryLines, PaceMode } from './pace'
 
 // Data Export (2026-12-04) — replaces Gojo (AI chat/insights, removed so the
 // app needs no Anthropic API credits). Everything Kado knows about one client
@@ -83,7 +84,12 @@ const METRIC_HEADERS = [
   'traced_revenue', 'traced_sales', 'blended_revenue', 'blended_sales', 'blended_roas', 'blended_cpa', 'blended_profit',
 ]
 
-export async function buildClientExport(clientId: string, from: string, to: string): Promise<{ filename: string; buffer: Buffer }> {
+export async function buildClientExport(
+  clientId: string,
+  from: string,
+  to: string,
+  paceMode: PaceMode = 'days'
+): Promise<{ filename: string; buffer: Buffer }> {
   const { rows: clientRows } = await db.query<{
     name: string
     niche: string
@@ -102,9 +108,10 @@ export async function buildClientExport(clientId: string, from: string, to: stri
   if (!client) throw new Error('Client not found')
   const margin: MarginConfig = client
 
-  const [perf, target, daily, adDaily, orders, traffic, products, breakdowns, email, customCosts, pauseRecs, budgetRecs, fatigue] = await Promise.all([
+  const [perf, target, pace, daily, adDaily, orders, traffic, products, breakdowns, email, customCosts, pauseRecs, budgetRecs, fatigue] = await Promise.all([
     getWindowPerformance(clientId, from, to),
     getClientTarget(clientId),
+    getPaceReport(clientId, from, to, paceMode),
     db.query(
       `WITH days AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS date),
        spend AS (SELECT date, SUM(spend) s, SUM(impressions) i, SUM(clicks) c FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 GROUP BY date),
@@ -135,7 +142,7 @@ export async function buildClientExport(clientId: string, from: string, to: stri
     db.query(
       `WITH firsts AS (
          SELECT COALESCE(NULLIF(email, ''), phone) AS ckey, MIN(purchased_at) AS first_at
-         FROM purchases WHERE client_id = $1 GROUP BY 1
+         FROM purchases WHERE client_id = $1 AND NOT COALESCE(refunded, false) GROUP BY 1
        ),
        top_touch AS (
          SELECT DISTINCT ON (a.purchase_id) a.purchase_id, a.credit_fraction, s.utm_source, s.utm_medium, s.utm_campaign,
@@ -307,7 +314,28 @@ export async function buildClientExport(clientId: string, from: string, to: stri
   ]
   add('recommendations.csv', toCsv(['type', 'created_at', 'status', 'platform', 'campaign', 'adset', 'ad', 'reason', 'confidence', 'current_daily_budget', 'suggested_daily_budget', 'outcome', 'profit_7d_before', 'profit_7d_after'], recRows))
 
-  const money = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const money = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+  // Trend & pace: this range next to earlier periods of the same length (or
+  // calendar months), same engine as the Overview revenue trend card.
+  const perDay = (v: number | undefined) => (v === undefined ? null : r2(v))
+  add(
+    'periods.csv',
+    toCsv(
+      ['period_from', 'period_to', 'days', 'complete_days', 'in_progress', 'revenue', 'profit', 'orders', 'new_customers', 'total_spend', 'blended_roas',
+        'revenue_per_day', 'profit_per_day', 'orders_per_day', 'new_customers_per_day', 'spend_per_day',
+        'projected_revenue', 'projected_profit', 'projected_orders', 'projected_new_customers', 'projected_spend', 'projected_blended_roas', 'revenue_goal'],
+      pace.periods.map((p) => [
+        p.from, p.to, p.days, p.completeDays, p.partial, r2(p.totals.revenue), r2(p.totals.profit), p.totals.orders, p.totals.newCustomers, r2(p.totals.spend),
+        p.blendedRoas !== null ? r2(p.blendedRoas) : null,
+        perDay(p.perDay?.revenue), perDay(p.perDay?.profit), perDay(p.perDay?.orders), perDay(p.perDay?.newCustomers), perDay(p.perDay?.spend),
+        p.projected ? r2(p.projected.revenue) : null, p.projected ? r2(p.projected.profit) : null, p.projected ? r2(p.projected.orders) : null,
+        p.projected ? r2(p.projected.newCustomers) : null, p.projected ? r2(p.projected.spend) : null,
+        p.projectedBlendedRoas !== null ? r2(p.projectedBlendedRoas) : null, p.revenueGoal !== null ? r2(p.revenueGoal) : null,
+      ])
+    )
+  )
+  const paceSection = paceSummaryLines(pace, money).map((l) => `- ${l}`).join('\n')
   const marginLine =
     client.cogs_percent || client.payment_fee_percent || client.fulfillment_cost_flat
       ? `COGS ${client.cogs_percent ?? 0}% of revenue, payment fees ${client.payment_fee_percent ?? 0}%, fulfillment $${client.fulfillment_cost_flat ?? 0}/order`
@@ -335,6 +363,12 @@ Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: ${clien
 Margins: ${marginLine}.
 Recommendation target (what Kado judges ads against): ${target.label}.${target.breakEvenRoas !== null ? ` Break-even ROAS: ${target.breakEvenRoas.toFixed(2)}x.` : ''}${target.baselineMonthlyRevenue !== null ? ` Revenue baseline: ${money(target.baselineMonthlyRevenue)}/month; current pace ${target.revenuePace30d !== null ? money(target.revenuePace30d) : 'n/a'}/month (both as of today, not this range).` : ''}
 
+## Trend and pace
+
+This range compared with the ${pace.periods.length - 1} ${pace.mode === 'months' ? 'months' : 'periods of the same length'} before it (full table in periods.csv). Changes compare values **per complete day**, so a period that is still in progress, or a shorter month, isn't counted as a drop. "On pace for" = per-day average so far x the period's full length.
+
+${paceSection}
+
 ## Key definitions
 
 - **Traced** revenue/sales: orders Kado matched to an ad click through UTM parameters (platform + campaign + ad set + ad). Undercounts real results, since not every buyer's click can be tracked.
@@ -353,9 +387,13 @@ Recommendation target (what Kado judges ads against): ${target.label}.${target.b
 - **orders.csv**: every order in the range with product, refund status, whether it was the customer's first order ever, and the ad touch credited most (source, campaign, ad set in attributed_adset, ad in attributed_ad), plus days from that click to purchase.
 - **products.csv**: orders and revenue per product (from the order's main product).
 - **traffic.csv**: sessions and unique visitors per day by traffic source/medium/campaign.
-${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported purchases by age, gender and placement (Meta's numbers, not Kado's).\n" : ''}${email.rows.length > 0 ? '- **email_sms.csv**: Klaviyo email/SMS campaign stats per day.\n' : ''}${customCosts.rows.length > 0 ? '- **other_costs.csv**: non-ad costs logged in Kado.\n' : ''}- **recommendations.csv**: Kado's pause, budget and creative-fatigue recommendations created in this range (plus any still open), with status and, for confirmed ones, profit 7 days before vs after.
+${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported purchases by age, gender and placement (Meta's numbers, not Kado's).\n" : ''}${email.rows.length > 0 ? '- **email_sms.csv**: Klaviyo email/SMS campaign stats per day.\n' : ''}${customCosts.rows.length > 0 ? '- **other_costs.csv**: non-ad costs logged in Kado.\n' : ''}- **periods.csv**: this range and the earlier periods before it: revenue, profit, orders, new customers, total spend (ads + other costs), blended ROAS, per-day averages, and for a period in progress the projected (on pace) totals. revenue_goal appears only if a monthly revenue goal is set.
+- **recommendations.csv**: Kado's pause, budget and creative-fatigue recommendations created in this range (plus any still open), with status and, for confirmed ones, profit 7 days before vs after.
 
 ## Notes for analysis
+
+- Every ROAS in this export is **blended ROAS** (store revenue / ad spend), never the ad platform's own reported ROAS.
+- A **new customer** is an order that was that customer's first ever non-refunded order (matched by email/phone, never exported).
 
 - Platform-reported numbers (e.g. Meta's own purchase counts) usually exceed Kado's traced numbers; store totals in daily.csv are the ground truth.
 - Recent days can still gain traced sales as delayed purchases attribute back to earlier clicks.

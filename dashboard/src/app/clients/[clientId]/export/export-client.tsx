@@ -8,10 +8,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useDateRangeState } from "@/lib/date-range";
 import { downloadClientExport } from "@/lib/api";
+import { paceModeFor } from "@/components/revenue-trend-card";
 
 const FILES: { name: string; what: string }[] = [
-  { name: "README.md", what: "Headline numbers for the range, margins, target, and what every file and column means" },
+  { name: "README.md", what: "Headline numbers, trend and pace vs earlier periods, margins, target, and what every file and column means" },
   { name: "daily.csv", what: "Spend, store revenue/orders, refunds, traced sales, blended ROAS, leads and sessions per day" },
+  { name: "periods.csv", what: "This range next to the periods before it: revenue, profit, orders, new customers, spend, blended ROAS, and on-pace projections (plus the revenue goal, if set)" },
   { name: "campaigns.csv / adsets.csv / ads.csv", what: "Range totals per campaign, ad set and ad, traced and blended, with creative copy on ads" },
   { name: "ad_daily.csv", what: "Daily spend, impressions, clicks, frequency and video views per ad" },
   { name: "orders.csv", what: "Every order: product, refund, first-time customer or not, and the ad that drove it" },
@@ -25,7 +27,7 @@ const FILES: { name: string; what: string }[] = [
 // then load it into this client's Claude project and ask questions there.
 export function ExportClient({ clientId }: { clientId: string }) {
   const { preset, setPreset, customRange, setCustomRange, range } = useDateRangeState("30d");
-  const download = useMutation({ mutationFn: () => downloadClientExport(clientId, range) });
+  const download = useMutation({ mutationFn: () => downloadClientExport(clientId, range, paceModeFor(preset)) });
 
   return (
     <div className="flex flex-col gap-6 p-6">

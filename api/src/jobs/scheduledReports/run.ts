@@ -1,12 +1,33 @@
 import { db } from '../../db'
 import { getOverviewSummary } from '../../lib/overviewSummary'
 import { sendScheduledReportEmail } from '../../lib/email'
+import { getPaceReport, paceSummaryLines } from '../../lib/pace'
+import { todayIn } from '../../lib/recommendations/performance'
 
 interface ScheduledClient {
   id: string
   name: string
   currency: string
   email: string
+  timezone: string | null
+}
+
+// Report period vs the periods before it, plus this calendar month's pace
+// (and the monthly revenue goal, if one is set). Never blocks the email.
+async function paceLinesFor(client: ScheduledClient, from: string, to: string): Promise<string[]> {
+  try {
+    const fmt = (n: number) =>
+      new Intl.NumberFormat('en-US', { style: 'currency', currency: client.currency || 'USD', maximumFractionDigits: 0 }).format(n)
+    const period = await getPaceReport(client.id, from, to, 'days')
+    const lines = paceSummaryLines(period, fmt).slice(1, 3) // change vs previous + trend
+    const today = todayIn(client.timezone)
+    const month = await getPaceReport(client.id, `${today.slice(0, 7)}-01`, today, 'months')
+    const monthLines = paceSummaryLines(month, fmt)
+    return [monthLines[0], ...(month.goal ? [monthLines[monthLines.length - 1]] : []), ...lines]
+  } catch (err) {
+    console.error(`[scheduledReports] pace failed for client ${client.id}:`, (err as Error).message)
+    return []
+  }
 }
 
 function isoDate(d: Date): string {
@@ -18,7 +39,7 @@ function isoDate(d: Date): string {
 // account, same choice password-reset/verification emails already made).
 async function getScheduledClients(frequency: 'weekly' | 'monthly'): Promise<ScheduledClient[]> {
   const { rows } = await db.query<ScheduledClient>(
-    `SELECT clients.id, clients.name, clients.currency, users.email
+    `SELECT clients.id, clients.name, clients.currency, clients.timezone, users.email
      FROM clients JOIN users ON users.id = clients.owner_user_id
      WHERE clients.report_schedule_frequency = $1`,
     [frequency]
@@ -41,11 +62,12 @@ async function sendReportsFor(frequency: 'weekly' | 'monthly', from: string, to:
         to,
         cost: summary.cost,
         revenue: summary.revenue,
-        profit: summary.profit,
-        roas: summary.roas,
+        profit: summary.trueProfit,
+        roas: summary.blendedRoas,
         leads: summary.leads,
         sales: summary.sales,
         currency: client.currency,
+        paceLines: await paceLinesFor(client, from, to),
       })
       sent++
     } catch (err) {

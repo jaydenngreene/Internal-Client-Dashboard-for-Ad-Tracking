@@ -233,6 +233,7 @@ export interface Client {
   // Step 43 — account-wide, not per-campaign, matching this app's existing
   // "one number per client" simplicity (same level as the margin fields above).
   monthly_budget_target: number | null;
+  monthly_revenue_goal?: number | string | null;
   // Step 48 — the client's reporting/base currency; ad spend and purchase
   // revenue in a different currency are converted to this at ingestion.
   currency: string;
@@ -2308,8 +2309,8 @@ export function getRecommendationOutcomes(clientId: string): Promise<Recommendat
 // 2026-12-04 — Data Export: zip of CSVs + README for one client and range.
 // Fetched as a blob (the auth header can't ride on a plain link) and saved via
 // a temporary object URL.
-export async function downloadClientExport(clientId: string, range: DateRange): Promise<string> {
-  const res = await apiRequest(`${API_URL}/clients/${clientId}/export${rangeQuery(range)}`);
+export async function downloadClientExport(clientId: string, range: DateRange, mode: PaceMode = "days"): Promise<string> {
+  const res = await apiRequest(`${API_URL}/clients/${clientId}/export${rangeQuery(range, { mode })}`);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `Export failed (${res.status})`);
@@ -2326,4 +2327,64 @@ export async function downloadClientExport(clientId: string, range: DateRange): 
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return filename;
+}
+
+// 2026-12-08 — Pace: the range next to earlier same-length periods (or calendar
+// months), per-day change, trend and "on pace for" projections. ROAS is blended.
+export type PaceMode = "days" | "months";
+export type PaceMetric = "revenue" | "profit" | "orders" | "newCustomers" | "spend";
+export type PaceValues = Record<PaceMetric, number>;
+
+export interface PacePeriod {
+  from: string;
+  to: string;
+  days: number;
+  completeDays: number;
+  partial: boolean;
+  totals: PaceValues;
+  blendedRoas: number | null;
+  perDay: PaceValues | null;
+  projected: PaceValues | null;
+  projectedBlendedRoas: number | null;
+  revenueGoal: number | null;
+}
+
+export interface PaceGoal {
+  monthly: number;
+  period: number;
+  soFar: number;
+  projected: number;
+  pctOfGoal: number;
+  remainingDays: number;
+  neededPerDay: number | null;
+  status: "hit" | "missed" | "ahead" | "on_track" | "behind";
+}
+
+export interface PaceReport {
+  mode: PaceMode;
+  today: string;
+  periods: PacePeriod[];
+  current: PacePeriod;
+  previous: PacePeriod;
+  change: Record<PaceMetric, number | null>;
+  trend: Record<PaceMetric, number | null>;
+  goal: PaceGoal | null;
+}
+
+export function getPace(clientId: string, range: DateRange, mode: PaceMode): Promise<PaceReport> {
+  return fetchJson<PaceReport>(`/clients/${clientId}/pace${rangeQuery(range, { mode })}`);
+}
+
+export function updateRevenueGoal(clientId: string, monthly_revenue_goal: number): Promise<Client> {
+  return apiRequest(`${API_URL}/clients/${clientId}/revenue-goal`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ monthly_revenue_goal }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
 }

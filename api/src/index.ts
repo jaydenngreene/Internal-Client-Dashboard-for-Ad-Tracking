@@ -39,6 +39,7 @@ import { creativeTagRoutes } from './routes/creativeTags'
 import { budgetReallocationRoutes } from './routes/budgetReallocation'
 import { recommendationRoutes } from './routes/recommendations'
 import { dataExportRoutes } from './routes/dataExport'
+import { paceRoutes } from './routes/pace'
 import { geoLiftRoutes } from './routes/geoLift'
 import { auditLogRoutes } from './routes/auditLogRoutes'
 import { customCostsRoutes } from './routes/customCosts'
@@ -223,6 +224,7 @@ app.register(
     instance.register(budgetReallocationRoutes)
     instance.register(recommendationRoutes)
     instance.register(dataExportRoutes)
+    instance.register(paceRoutes)
     instance.register(geoLiftRoutes)
     instance.register(customCostsRoutes)
     instance.register(shopifyImportRoutes)

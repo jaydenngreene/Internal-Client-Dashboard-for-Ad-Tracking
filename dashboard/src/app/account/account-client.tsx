@@ -27,6 +27,7 @@ const JOB_LABEL: Record<string, string> = {
   budget_reallocation: "Budget recommendations",
   pause_candidates: "Pause candidate detection",
   recommendation_outcomes: "Recommendation outcome scoring",
+  pace_alerts: "Pace alerts (revenue, goal, profit)",
   cost_per_purchase_refresh: "Cost-per-purchase refresh",
   tracking_health: "Tracking health checks",
 };

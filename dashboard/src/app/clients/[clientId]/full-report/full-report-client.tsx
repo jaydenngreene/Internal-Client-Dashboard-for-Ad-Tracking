@@ -20,6 +20,7 @@ import { formatCurrency, formatNumber, formatPercent, formatRoas } from "@/lib/f
 import { vocabularyForNiche } from "@/lib/niche-vocabulary";
 import { StatTile } from "@/components/stat-tile";
 import { StatChartCard } from "@/components/stat-chart-card";
+import { RevenueTrendCard } from "@/components/revenue-trend-card";
 import { FunnelBars } from "@/components/funnel-bars";
 import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { LtvTable } from "@/components/ltv-table";
@@ -124,7 +125,7 @@ function AdBreakdownDimensionCard({ clientId, from, to, type, label }: { clientI
 }
 
 export function FullReportClient({ clientId }: { clientId: string }) {
-  const { range } = useDateRangeState("30d");
+  const { range, preset } = useDateRangeState("30d");
   const { from, to } = range;
 
   const { data: clients } = useQuery({ queryKey: ["clients"], queryFn: getClients });
@@ -173,6 +174,10 @@ export function FullReportClient({ clientId }: { clientId: string }) {
           Export PDF
         </Button>
       </div>
+
+      <Section title="Trend & pace" subtitle="This range next to the periods before it, and where it's on pace to finish. Blended ROAS.">
+        <RevenueTrendCard clientId={clientId} range={range} preset={preset} />
+      </Section>
 
       <Section title="Overview">
         {overview.isLoading && <Skeleton className="h-20 w-full" />}

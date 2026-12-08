@@ -14,6 +14,7 @@ import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
 import { detectReallocationOpportunities } from '../lib/budgetReallocation'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
+import { detectPaceAlerts } from '../jobs/paceAlerts/run'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
@@ -109,6 +110,12 @@ export function startScheduledJobs(): void {
   cron.schedule('20 7 * * *', () => {
     console.log('[scheduler] evaluating recommendation outcomes')
     runAndRecord('recommendation_outcomes', evaluateRecommendationOutcomes)
+  })
+
+  // Revenue / goal / profit pace for the current month (see jobs/paceAlerts).
+  cron.schedule('25 7 * * *', () => {
+    console.log('[scheduler] checking pace alerts')
+    runAndRecord('pace_alerts', detectPaceAlerts)
   })
 
   // Same 7am slot as anomaly detection — both are "daily creative/campaign health

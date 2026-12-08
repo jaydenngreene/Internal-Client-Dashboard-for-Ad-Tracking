@@ -24,6 +24,7 @@ import {
   updateReportSchedule,
   updateClientBranding,
   updateBudgetTarget,
+  updateRevenueGoal,
   generateShareLink,
   revokeShareLink,
   getUtmMismatches,
@@ -444,6 +445,19 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
     onSuccess: invalidateClient,
   });
 
+  // 2026-12-08: 0 = no goal, and every goal number is hidden app-wide.
+  const [revenueGoal, setRevenueGoal] = useState(
+    Number(client.monthly_revenue_goal ?? 0) > 0 ? String(Number(client.monthly_revenue_goal)) : ""
+  );
+  const revenueGoalMutation = useMutation({
+    mutationFn: (value: number) => updateRevenueGoal(clientId, value),
+    onSuccess: (_, value) => {
+      invalidateClient();
+      queryClient.invalidateQueries({ queryKey: ["pace", clientId] });
+      if (value === 0) setRevenueGoal("");
+    },
+  });
+
   const [currency, setCurrency] = useState(client.currency);
   const currencyMutation = useMutation({
     mutationFn: () => updateClientCurrency(clientId, currency),
@@ -811,6 +825,47 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
           </div>
           {budgetMutation.isError && (
             <p className="text-xs text-status-critical">{(budgetMutation.error as Error).message}</p>
+          )}
+        </div>
+        <div className="flex flex-col gap-2 border-t border-border pt-4">
+          <p className="text-sm font-medium">Monthly revenue goal</p>
+          <p className="text-xs text-muted-foreground">
+            Store revenue you&apos;re aiming for each month. It scales to whatever date range you&apos;re viewing (e.g. a 7-day
+            range gets 7 days&apos; worth) and powers the goal progress on Overview&apos;s Trend &amp; pace card, the Full Report,
+            report emails, the Data Export and the &quot;pacing below goal&quot; alert. Leave it at 0 to hide all goal tracking.
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-col gap-1">
+              <FieldLabel>Goal ($ / month)</FieldLabel>
+              <Input
+                className="w-40"
+                type="number"
+                min={0}
+                step="1"
+                placeholder="0 (no goal)"
+                value={revenueGoal}
+                onChange={(e) => setRevenueGoal(e.target.value)}
+              />
+            </div>
+            <Button
+              size="sm"
+              disabled={revenueGoalMutation.isPending}
+              onClick={() => {
+                const v = revenueGoal.trim() === "" ? 0 : parseFloat(revenueGoal);
+                revenueGoalMutation.mutate(Number.isFinite(v) && v > 0 ? v : 0);
+              }}
+            >
+              Save goal
+            </Button>
+            {Number(client.monthly_revenue_goal ?? 0) > 0 && (
+              <Button size="sm" variant="outline" disabled={revenueGoalMutation.isPending} onClick={() => revenueGoalMutation.mutate(0)}>
+                Clear goal
+              </Button>
+            )}
+          </div>
+          {revenueGoalMutation.isSuccess && <p className="text-xs text-status-good">Saved.</p>}
+          {revenueGoalMutation.isError && (
+            <p className="text-xs text-status-critical">{(revenueGoalMutation.error as Error).message}</p>
           )}
         </div>
       </CardContent>

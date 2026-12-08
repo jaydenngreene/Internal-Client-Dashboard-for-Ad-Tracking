@@ -118,6 +118,8 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/targets': 'client',
   '/clients/:id/recommendation-outcomes': 'client',
   '/clients/:id/export': 'client',
+  '/clients/:id/pace': 'client',
+  '/clients/:id/revenue-goal': 'client',
   '/clients/:id/geo-lift-tests': 'client',
   '/clients/:id/shopify-import': 'client',
   '/reports/agency-overview': 'skip',

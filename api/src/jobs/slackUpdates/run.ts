@@ -15,10 +15,13 @@ import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 //
 // New winning ad = an ad live 21 days or less (since its first spend) that,
 // over the last 14 days, has spent at least max(3x the account's cost per
-// order, $50), has 5+ sales, and runs at 1.25x+ the account's blended ROAS
+// order, $50), has 5+ sales, and runs at a blended ROAS of at least 2.5x AND
+// 1.25x the account's blended ROAS (whichever is higher)
 // for the same 14 days. Announced once per ad.
 //   - Every day: pace alerts (jobs/paceAlerts: below last month / goal,
 //     profit pacing negative).
+
+const WIN_MIN_ROAS = 2.5 // winning-ad blended ROAS floor
 
 const money = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`
 
@@ -145,7 +148,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
       const daysLive = live.ads.get(e.key)
       const roas = roasOf(e)
       if (daysLive === undefined || daysLive > 21 || roas === null) continue
-      if (e.spend < Math.max(3 * accountCpa, 50) || salesOf(e) < 5 || roas < accountRoas * 1.25) continue
+      if (e.spend < Math.max(3 * accountCpa, 50) || salesOf(e) < 5 || roas < Math.max(WIN_MIN_ROAS, accountRoas * 1.25)) continue
       alerts.push({
         kind: `winning_ad:${e.key}`,
         periodStart: '2000-01-01',

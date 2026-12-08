@@ -69,6 +69,27 @@ export function WebhookStatusSection({ clientId }: { clientId: string }) {
               : "Not connected. Add the Shopify app Client ID and secret in the Shopify row above."}
           </span>
         </div>
+        <div className="flex items-center gap-2">
+          {data.shopify_journey?.status === "ok" ? (
+            <CheckCircle2 className="size-4 text-status-good" aria-hidden />
+          ) : data.shopify_journey?.status === "no_permission" || data.shopify_journey?.status === "error" ? (
+            <AlertTriangle className="size-4 text-status-warning" aria-hidden />
+          ) : (
+            <CircleDashed className="size-4 text-muted-foreground" aria-hidden />
+          )}
+          <span className="w-40 font-medium">Order visit history</span>
+          <span className="text-muted-foreground">
+            {!data.shopify_journey
+              ? "Not checked yet (runs hourly once the Shopify app is connected)."
+              : data.shopify_journey.status === "ok"
+                ? `Working. ${data.shopify_journey.credited} orders credited to an ad from Shopify's visit history.`
+                : data.shopify_journey.status === "no_permission"
+                  ? "Needs the read_orders permission: add it to the Kado app, release the version, and approve the update on this store."
+                  : data.shopify_journey.status === "error"
+                    ? "Last check failed; it retries every hour."
+                    : "Connect the Shopify app above."}
+          </span>
+        </div>
         <p className="text-xs text-muted-foreground">
           Tracking started Dec 8, 2026. Use Shopify&apos;s &quot;Send test notification&quot; on a webhook to check it right away.
         </p>

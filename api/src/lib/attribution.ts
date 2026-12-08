@@ -42,7 +42,7 @@ export interface NormalizedConversion {
 
 type AttributionModel = 'first_click' | 'last_click' | 'linear' | 'time_decay' | 'u_shaped'
 
-interface TouchSession {
+export interface TouchSession {
   id: string
   utm_campaign: string | null
   utm_content: string | null
@@ -85,6 +85,75 @@ export function uShapedWeights(count: number): number[] {
 // a second time, later, from attemptRetroactiveAttribution below — see that
 // function's own comment for why a purchase can legitimately need a second
 // attempt. Returns whether attribution succeeded (a session was found).
+// Split a purchase's revenue across its touches per the client's attribution
+// model and roll it into customer_ltv. Shared by live attribution and the
+// Shopify customer-journey backfill (lib/../jobs/shopifyJourney).
+export async function creditTouches(
+  clientId: string,
+  purchaseId: string,
+  email: string,
+  revenue: number,
+  purchaseTime: Date,
+  sessionRows: TouchSession[],
+  opts: { ltvAlreadyCounted?: boolean } = {}
+): Promise<AttributionModel> {
+  const { rows: clientRows } = await db.query<{ attribution_model: AttributionModel }>(
+    'SELECT attribution_model FROM clients WHERE id = $1',
+    [clientId]
+  )
+  const model: AttributionModel = clientRows[0]?.attribution_model ?? 'first_click'
+
+  // Acquisition channel for LTV is always the true first touch, independent of
+  // attribution model — the model only changes how revenue credit is split for ROAS.
+  const firstSession = sessionRows[0]
+
+  const timeDecayWeightsForSessions = model === 'time_decay' ? timeDecayWeights(sessionRows, purchaseTime) : null
+  const uShapedWeightsForSessions = model === 'u_shaped' ? uShapedWeights(sessionRows.length) : null
+
+  const creditedTouches: Array<{ session: TouchSession; fraction: number }> =
+    model === 'last_click'
+      ? [{ session: sessionRows[sessionRows.length - 1], fraction: 1 }]
+      : model === 'linear'
+        ? sessionRows.map((session) => ({ session, fraction: 1 / sessionRows.length }))
+        : timeDecayWeightsForSessions
+          ? sessionRows.map((session, i) => ({ session, fraction: timeDecayWeightsForSessions[i] }))
+          : uShapedWeightsForSessions
+            ? sessionRows.map((session, i) => ({ session, fraction: uShapedWeightsForSessions[i] }))
+            : [{ session: firstSession, fraction: 1 }]
+
+  for (const { session, fraction } of creditedTouches) {
+    await db.query(
+      `INSERT INTO attributions (client_id, purchase_id, session_id, model, credit_fraction, attributed_revenue)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [clientId, purchaseId, session.id, model, fraction, revenue * fraction]
+    )
+  }
+
+  if (opts.ltvAlreadyCounted) {
+    // The purchase was already in customer_ltv (credited to a non-ad visit);
+    // only fill in the acquisition channel.
+    await db.query(
+      `UPDATE customer_ltv SET acquisition_campaign = COALESCE(acquisition_campaign, $3),
+         acquisition_ad = COALESCE(acquisition_ad, $4), acquisition_source = COALESCE(acquisition_source, $5), last_updated = NOW()
+       WHERE client_id = $1 AND email = $2`,
+      [clientId, email, firstSession.utm_campaign, firstSession.utm_content, firstSession.utm_source]
+    )
+    return model
+  }
+  await db.query(
+    `INSERT INTO customer_ltv
+       (client_id, email, acquisition_campaign, acquisition_ad, acquisition_source, first_purchase_date, revenue_lifetime, purchase_count)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 1)
+     ON CONFLICT (client_id, email)
+     DO UPDATE SET
+       revenue_lifetime = customer_ltv.revenue_lifetime + EXCLUDED.revenue_lifetime,
+       purchase_count   = customer_ltv.purchase_count + 1,
+       last_updated     = NOW()`,
+    [clientId, email, firstSession.utm_campaign, firstSession.utm_content, firstSession.utm_source, purchaseTime, revenue]
+  )
+  return model
+}
+
 async function attributePurchase(
   clientId: string,
   purchaseId: string,
@@ -199,49 +268,7 @@ async function attributePurchase(
     return false // no ad history to attribute (yet)
   }
 
-  const { rows: clientRows } = await db.query<{ attribution_model: AttributionModel }>(
-    'SELECT attribution_model FROM clients WHERE id = $1',
-    [clientId]
-  )
-  const model: AttributionModel = clientRows[0]?.attribution_model ?? 'first_click'
-
-  // Acquisition channel for LTV is always the true first touch, independent of
-  // attribution model — the model only changes how revenue credit is split for ROAS.
-  const firstSession = sessionRows[0]
-
-  const timeDecayWeightsForSessions = model === 'time_decay' ? timeDecayWeights(sessionRows, purchaseTime) : null
-  const uShapedWeightsForSessions = model === 'u_shaped' ? uShapedWeights(sessionRows.length) : null
-
-  const creditedTouches: Array<{ session: TouchSession; fraction: number }> =
-    model === 'last_click'
-      ? [{ session: sessionRows[sessionRows.length - 1], fraction: 1 }]
-      : model === 'linear'
-        ? sessionRows.map((session) => ({ session, fraction: 1 / sessionRows.length }))
-        : timeDecayWeightsForSessions
-          ? sessionRows.map((session, i) => ({ session, fraction: timeDecayWeightsForSessions[i] }))
-          : uShapedWeightsForSessions
-            ? sessionRows.map((session, i) => ({ session, fraction: uShapedWeightsForSessions[i] }))
-            : [{ session: firstSession, fraction: 1 }]
-
-  for (const { session, fraction } of creditedTouches) {
-    await db.query(
-      `INSERT INTO attributions (client_id, purchase_id, session_id, model, credit_fraction, attributed_revenue)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [clientId, purchaseId, session.id, model, fraction, revenue * fraction]
-    )
-  }
-
-  await db.query(
-    `INSERT INTO customer_ltv
-       (client_id, email, acquisition_campaign, acquisition_ad, acquisition_source, first_purchase_date, revenue_lifetime, purchase_count)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 1)
-     ON CONFLICT (client_id, email)
-     DO UPDATE SET
-       revenue_lifetime = customer_ltv.revenue_lifetime + EXCLUDED.revenue_lifetime,
-       purchase_count   = customer_ltv.purchase_count + 1,
-       last_updated     = NOW()`,
-    [clientId, email, firstSession.utm_campaign, firstSession.utm_content, firstSession.utm_source, purchaseTime, revenue]
-  )
+  const model = await creditTouches(clientId, purchaseId, email, revenue, purchaseTime, sessionRows)
 
   // Signal the ad platforms using whichever click is most recently "live" for this
   // visitor (the last touch), matching how the platforms' own pixels behave — their

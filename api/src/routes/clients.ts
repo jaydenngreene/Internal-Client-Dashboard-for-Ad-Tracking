@@ -139,7 +139,13 @@ export async function clientRoutes(app: FastifyInstance) {
       `SELECT MAX(synced_at) AS last_sync, COUNT(*)::int AS days FROM shopify_daily_sessions WHERE client_id = $1`,
       [req.params.id]
     )
-    return reply.send({ receipts: rows, shopify_analytics: sync[0] })
+    const { rows: journey } = await db.query(
+      `SELECT s.status, s.updated_at,
+              (SELECT COUNT(*)::int FROM purchases p WHERE p.client_id = $1 AND p.journey_credited) AS credited
+       FROM shopify_sync_status s WHERE s.client_id = $1 AND s.kind = 'journey'`,
+      [req.params.id]
+    )
+    return reply.send({ receipts: rows, shopify_analytics: sync[0], shopify_journey: journey[0] ?? null })
   })
 
   // 2026-12-08: save this person's drag-and-drop order of their client list.

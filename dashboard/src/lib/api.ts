@@ -1158,6 +1158,7 @@ export interface TeamData {
 export interface WebhookReceipts {
   receipts: { source: string; topic: string; last_status: number; last_received_at: string; received_count: number }[];
   shopify_analytics: { last_sync: string | null; days: number };
+  shopify_journey: { status: "ok" | "no_permission" | "not_connected" | "error"; updated_at: string; credited: number } | null;
 }
 export const getWebhookReceipts = (clientId: string) => fetchJson<WebhookReceipts>(`/clients/${clientId}/webhook-receipts`);
 

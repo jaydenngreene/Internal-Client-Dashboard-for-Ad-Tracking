@@ -1,5 +1,6 @@
 import cron from 'node-cron'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
+import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
 import { db } from '../db'
 import { runAdCostSync } from '../jobs/adCosts/run'
 import { refreshCustomerLtv } from '../jobs/ltv/run'
@@ -52,6 +53,13 @@ export function startScheduledJobs(): void {
   // Shopify's own sessions / conversion rate (ShopifyQL), every 6 hours.
   cron.schedule('40 */6 * * *', () => {
     runAndRecord('shopify_analytics', runShopifyAnalyticsSync)
+  })
+
+  // Credit orders Kado's pixel missed using Shopify's own visit history
+  // (needs read_orders on the store's Kado app). Hourly so new orders are
+  // picked up once Shopify has their journey ready.
+  cron.schedule('20 * * * *', () => {
+    runAndRecord('shopify_journey', runShopifyJourneySync)
   })
 
   // Ad platforms report spend with a short lag, so every-6-hours (not daily) keeps

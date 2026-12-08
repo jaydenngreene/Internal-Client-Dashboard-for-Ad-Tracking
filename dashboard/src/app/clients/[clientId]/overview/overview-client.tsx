@@ -462,8 +462,8 @@ function EcommerceSnapshotCard({
         <SnapshotStat
           label="Conversion Rate"
           tooltip={
-            data.shopify?.conversionRate != null
-              ? `Orders ÷ visits, from Kado. Shopify's own figure: ${formatPercent(data.shopify.conversionRate)}.`
+            data.conversionSource === "shopify"
+              ? `From Shopify: sessions that completed checkout ÷ sessions. Kado's own (orders ÷ visits): ${formatPercent(data.kadoConversionRate ?? null)}.`
               : "Orders ÷ visits. Connect the Shopify app in Settings to also see Shopify's own conversion rate."
           }
           value={formatPercent(data.conversionRate ?? null)}

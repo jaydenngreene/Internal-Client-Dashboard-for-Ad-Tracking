@@ -106,9 +106,11 @@ export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days:
   for (const r of records) {
     const date = String(r.day ?? '').slice(0, 10)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
-    // Shopify returns percentages as 0-1 fractions or 0-100; store as 0-100.
-    let rate = num(r.conversion_rate)
-    if (rate !== null && rate <= 1) rate = rate * 100
+    // Conversion rate as a 0-100 percent, computed from the counts so a
+    // sub-1% day can't be mistaken for a 0-1 fraction.
+    const s = num(r.sessions) ?? 0
+    const done = num(r.sessions_that_completed_checkout)
+    const rate = s > 0 && done !== null ? (done / s) * 100 : num(r.conversion_rate)
     await db.query(
       `INSERT INTO shopify_daily_sessions (client_id, date, sessions, visitors, cart_sessions, checkout_sessions, completed_sessions, conversion_rate, synced_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())

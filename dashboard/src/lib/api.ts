@@ -1464,8 +1464,10 @@ export interface MofReport {
   // "shopify" = real checkout starts from Shopify's webhook; "estimated" = at
   // least the day's orders; "mixed" = webhook started partway through the range.
   checkoutSource?: "shopify" | "estimated" | "mixed";
-  // Orders ÷ visits, as a percent.
+  // Headline conversion %: Shopify's own when synced, else Kado's orders ÷ visits.
   conversionRate?: number | null;
+  conversionSource?: "shopify" | "kado";
+  kadoConversionRate?: number | null;
   // Shopify's own storefront numbers when an Admin API token is connected.
   shopify?: {
     days: number;

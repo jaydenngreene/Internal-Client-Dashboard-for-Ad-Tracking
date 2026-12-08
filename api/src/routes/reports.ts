@@ -860,7 +860,7 @@ export async function reportRoutes(app: FastifyInstance) {
 
       // Conversion rate: Kado's (orders ÷ visits) and, when synced, Shopify's
       // own (sessions that completed checkout ÷ sessions).
-      const conversionRate = totalSessions > 0 ? (orders / totalSessions) * 100 : null
+      const kadoConversionRate = totalSessions > 0 ? (orders / totalSessions) * 100 : null
       const sh = shopifySessions.rows
       const shSum = (k: 'sessions' | 'cart_sessions' | 'checkout_sessions' | 'completed_sessions') =>
         sh.reduce((a, r) => a + (Number(r[k]) || 0), 0)
@@ -893,7 +893,11 @@ export async function reportRoutes(app: FastifyInstance) {
         // likely worth, not the sum of every item ever added.
         abandonedCartValue: abandonedCartCount * aov,
         cartAbandonmentRate,
-        conversionRate,
+        // Shopify's own figure is the headline whenever it's synced (more
+        // accurate session counting); Kado's orders ÷ visits otherwise.
+        conversionRate: shopify?.conversionRate ?? kadoConversionRate,
+        conversionSource: shopify?.conversionRate != null ? 'shopify' : 'kado',
+        kadoConversionRate,
         shopify,
         series,
       })

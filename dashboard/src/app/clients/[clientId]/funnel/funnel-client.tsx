@@ -223,8 +223,8 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                   value={formatPercent(mof.data!.conversionRate ?? null)}
                   fromDate={mof.data!.from}
                   sublabel={
-                    mof.data!.shopify?.conversionRate != null
-                      ? `Shopify: ${formatPercent(mof.data!.shopify.conversionRate)} of ${formatNumber(mof.data!.shopify.sessions)} sessions`
+                    mof.data!.conversionSource === "shopify" && mof.data!.shopify
+                      ? `From Shopify, ${formatNumber(mof.data!.shopify.sessions)} sessions · Kado ${formatPercent(mof.data!.kadoConversionRate ?? null)}`
                       : "orders ÷ visits"
                   }
                 />

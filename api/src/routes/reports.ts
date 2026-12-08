@@ -820,47 +820,72 @@ export async function reportRoutes(app: FastifyInstance) {
         cartByDate.set(r.date, entry)
       }
       const firstCheckoutDay = firstCheckout.rows[0]?.first ?? null
+      // 2026-12-08: Shopify's own sessions / cart / checkout counts win on any
+      // day they're synced (more accurate); Kado's counts fill the other days.
+      const shopifyByDate = new Map(shopifySessions.rows.map((r) => [r.date, r]))
 
       const series = dateList(from, to).map((date) => {
-        const daySessions = visitsByDate.get(date) ?? 0
+        const kadoVisits = visitsByDate.get(date) ?? 0
         const dayPageviews = pageviewsByDate.get(date) ?? 0
         const dayCart = cartByDate.get(date) ?? {}
         const dayOrders = ordersByDate.get(date) ?? 0
+        const sd = shopifyByDate.get(date)
         const fromShopify = firstCheckoutDay !== null && date >= firstCheckoutDay
-        const dayCheckouts = fromShopify
-          ? Math.max(shopifyCheckoutsByDate.get(date) ?? 0, dayOrders)
-          : Math.max(dayCart.begin_checkout ?? 0, dayOrders)
+        const dayCheckouts = sd && sd.checkout_sessions != null
+          ? Number(sd.checkout_sessions)
+          : fromShopify
+            ? Math.max(shopifyCheckoutsByDate.get(date) ?? 0, dayOrders)
+            : Math.max(dayCart.begin_checkout ?? 0, dayOrders)
+        const addToCart = sd && sd.cart_sessions != null ? Number(sd.cart_sessions) : dayCart.add_to_cart ?? 0
+        // Shopify: cart sessions that didn't complete checkout. Kado: people who
+        // added to cart minus that day's orders.
+        const abandoned = sd && sd.cart_sessions != null && sd.completed_sessions != null
+          ? Math.max(0, Number(sd.cart_sessions) - Number(sd.completed_sessions))
+          : Math.max(0, (dayCart.add_to_cart ?? 0) - dayOrders)
         return {
           date,
-          sessions: daySessions,
+          sessions: sd ? Number(sd.sessions) : kadoVisits,
+          kadoVisits,
+          source: sd ? ('shopify' as const) : ('kado' as const),
           pageviews: dayPageviews,
-          avgPageviewsPerSession: daySessions > 0 ? dayPageviews / daySessions : 0,
+          // Pages per visit stays on Kado's own visits (pageviews are Kado's).
+          avgPageviewsPerSession: kadoVisits > 0 ? dayPageviews / kadoVisits : 0,
           viewContentCount: dayCart.view_item ?? 0,
-          addToCartCount: dayCart.add_to_cart ?? 0,
+          addToCartCount: addToCart,
+          abandonedCount: abandoned,
           initiateCheckoutCount: dayCheckouts,
         }
       })
 
       const sum = (f: (p: (typeof series)[number]) => number) => series.reduce((a, p) => a + f(p), 0)
+      const shopifyDays = series.filter((p) => p.source === 'shopify').length
+      const sessionSource: 'shopify' | 'kado' | 'mixed' =
+        shopifyDays === 0 ? 'kado' : shopifyDays === series.length ? 'shopify' : 'mixed'
       const totalSessions = sum((p) => p.sessions)
+      const kadoVisits = sum((p) => p.kadoVisits)
       const totalPageviews = sum((p) => p.pageviews)
       const engagedSessions = [...engagedByDate.values()].reduce((a, b) => a + b, 0)
       const cartPeople = Object.fromEntries(cartPeopleTotal.rows.map((r) => [r.event_type, parseInt(r.people, 10)]))
       const viewContentCount = cartPeople.view_item ?? 0
-      const addToCartCount = cartPeople.add_to_cart ?? 0
-      const initiateCheckoutCount = sum((p) => p.initiateCheckoutCount)
-      const checkoutSource: 'shopify' | 'estimated' | 'mixed' =
-        firstCheckoutDay === null || firstCheckoutDay > to ? 'estimated' : firstCheckoutDay <= from ? 'shopify' : 'mixed'
 
       const orders = parseInt(ordersTotal.rows[0].orders, 10)
       const revenue = parseFloat(ordersTotal.rows[0].revenue)
       const aov = orders > 0 ? revenue / orders : 0
-      const abandonedCartCount = Math.max(0, addToCartCount - orders)
+      // Kado-only ranges keep the distinct-people count across the whole range;
+      // once any Shopify day is in, add the per-day figures.
+      const addToCartCount = sessionSource === 'kado' ? cartPeople.add_to_cart ?? 0 : sum((p) => p.addToCartCount)
+      const abandonedCartCount =
+        sessionSource === 'kado' ? Math.max(0, addToCartCount - orders) : sum((p) => p.abandonedCount)
       const cartAbandonmentRate = addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null
+      const initiateCheckoutCount = sum((p) => p.initiateCheckoutCount)
+      const checkoutSource: 'shopify' | 'estimated' | 'mixed' =
+        sessionSource === 'shopify'
+          ? 'shopify'
+          : firstCheckoutDay === null || firstCheckoutDay > to ? (sessionSource === 'mixed' ? 'mixed' : 'estimated') : firstCheckoutDay <= from ? 'shopify' : 'mixed'
 
-      // Conversion rate: Kado's (orders ÷ visits) and, when synced, Shopify's
+      // Conversion rate: Kado's (orders ÷ Kado visits) and, when synced, Shopify's
       // own (sessions that completed checkout ÷ sessions).
-      const kadoConversionRate = totalSessions > 0 ? (orders / totalSessions) * 100 : null
+      const kadoConversionRate = kadoVisits > 0 ? (orders / kadoVisits) * 100 : null
       const sh = shopifySessions.rows
       const shSum = (k: 'sessions' | 'cart_sessions' | 'checkout_sessions' | 'completed_sessions') =>
         sh.reduce((a, r) => a + (Number(r[k]) || 0), 0)
@@ -880,10 +905,14 @@ export async function reportRoutes(app: FastifyInstance) {
         from,
         to,
         totalSessions,
+        sessionSource,
+        kadoVisits,
         totalPageviews,
         engagedSessions,
-        avgPageviewsPerSession: totalSessions > 0 ? totalPageviews / totalSessions : null,
-        engagementRate: totalSessions > 0 ? (engagedSessions / totalSessions) * 100 : null,
+        // Pages per visit and engagement use Kado's own visits: the page
+        // views they divide are Kado's.
+        avgPageviewsPerSession: kadoVisits > 0 ? totalPageviews / kadoVisits : null,
+        engagementRate: kadoVisits > 0 ? (engagedSessions / kadoVisits) * 100 : null,
         viewContentCount,
         addToCartCount,
         initiateCheckoutCount,

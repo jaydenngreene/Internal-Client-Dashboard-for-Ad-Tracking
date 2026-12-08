@@ -186,9 +186,16 @@ export function FunnelClient({ clientId }: { clientId: string }) {
             return (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <KpiTile
-                  label="Visits"
+                  label={mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "Visits" : "Sessions"}
                   value={formatNumber(mof.data!.totalSessions)}
                   fromDate={mof.data!.from}
+                  sublabel={
+                    mof.data!.sessionSource === "shopify"
+                      ? `from Shopify · Kado saw ${formatNumber(mof.data!.kadoVisits ?? 0)} visits`
+                      : mof.data!.sessionSource === "mixed"
+                        ? "Shopify where synced, Kado elsewhere"
+                        : undefined
+                  }
                   color="var(--color-chart-4)"
                   sparkline={series.map((p) => p.sessions)}
                   dates={dates}
@@ -275,9 +282,10 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       formatValue={formatNumber}
                     />
                     <KpiTile
-                      label="People Adding to Cart"
+                      label={mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "People Adding to Cart" : "Sessions with Add to Cart"}
                       value={formatNumber(mof.data!.addToCartCount)}
                       fromDate={mof.data!.from}
+                      sublabel={mof.data!.sessionSource === "shopify" ? "from Shopify" : mof.data!.sessionSource === "mixed" ? "Shopify where synced" : undefined}
                       color="var(--color-chart-1)"
                       sparkline={series.map((p) => p.addToCartCount)}
                       dates={dates}
@@ -301,7 +309,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       label="Cart Abandonment"
                       value={formatPercent(mof.data!.cartAbandonmentRate)}
                       fromDate={mof.data!.from}
-                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} people, ~${formatCurrency(mof.data!.abandonedCartValue)} at avg order value`}
+                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} ${mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "people" : "carts"}, ~${formatCurrency(mof.data!.abandonedCartValue)} at avg order value${mof.data!.sessionSource === "shopify" ? " · from Shopify" : ""}`}
                     />
                   </div>
                 );

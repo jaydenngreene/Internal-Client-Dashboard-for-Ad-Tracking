@@ -1467,6 +1467,10 @@ export interface MofReport {
   // Headline conversion %: Shopify's own when synced, else Kado's orders ÷ visits.
   conversionRate?: number | null;
   conversionSource?: "shopify" | "kado";
+  // Where sessions / add-to-cart / abandonment come from: Shopify's own counts
+  // on synced days, Kado's elsewhere.
+  sessionSource?: "shopify" | "kado" | "mixed";
+  kadoVisits?: number;
   kadoConversionRate?: number | null;
   // Shopify's own storefront numbers when an Admin API token is connected.
   shopify?: {

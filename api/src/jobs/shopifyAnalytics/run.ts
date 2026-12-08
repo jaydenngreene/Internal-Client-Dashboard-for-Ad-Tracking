@@ -6,10 +6,11 @@ import { db } from '../../db'
 // with the read_reports scope. Day boundaries are the store's own time zone.
 
 const API_VERSION = '2025-10'
-const QUERY =
+// First sync backfills a year; after that the last 35 days are refreshed.
+const query = (since: string) =>
   'FROM sessions SHOW sessions, online_store_visitors, sessions_with_cart_additions, ' +
   'sessions_that_reached_checkout, sessions_that_completed_checkout, conversion_rate ' +
-  'TIMESERIES day SINCE -35d UNTIL today ORDER BY day ASC'
+  `TIMESERIES day SINCE ${since} UNTIL today ORDER BY day ASC`
 
 export function normalizeShopDomain(raw: string | null | undefined): string | null {
   if (!raw) return null
@@ -76,13 +77,18 @@ export async function syncShopifyAnalyticsFor(clientId: string): Promise<{ days:
       ? await clientCredentialsToken(domain, cfg.app_client_id, cfg.app_client_secret)
       : null)
   if (!token) return { days: 0 }
+  const { rows: have } = await db.query<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM shopify_daily_sessions WHERE client_id = $1`,
+    [clientId]
+  )
+  const since = have[0].n < 60 ? '-365d' : '-35d'
 
   const res = await fetch(`https://${domain}/admin/api/${API_VERSION}/graphql.json`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
     body: JSON.stringify({
       query: `query($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name dataType } rows } parseErrors } }`,
-      variables: { q: QUERY },
+      variables: { q: query(since) },
     }),
   })
   if (!res.ok) throw new Error(`Shopify ${domain} responded ${res.status}`)

@@ -321,7 +321,7 @@ function CartConversionCard({ clientId, range }: { clientId: string; range: { fr
           >
             <DonutChart
               centerValue={completionRate === null ? "-" : formatPercent(completionRate)}
-              centerLabel={`${formatNumber(completed)} of ${formatNumber(data.addToCartCount)} people`}
+              centerLabel={`${formatNumber(completed)} of ${formatNumber(data.addToCartCount)} ${data.sessionSource === "kado" || !data.sessionSource ? "people" : "carts"}`}
               segments={[
                 { key: "completed", label: "Purchased", value: completed, color: "var(--color-chart-1)" },
                 { key: "abandoned", label: "Abandoned", value: data.abandonedCartCount, color: "var(--color-chart-2)" },
@@ -458,7 +458,7 @@ function EcommerceSnapshotCard({
           value={avgLtv === null ? "-" : formatCurrency(avgLtv)}
           tone="positive"
         />
-        <SnapshotStat label="Added to Cart" tooltip="People who added at least one item to cart in this range (bots excluded)." value={formatNumber(data.addToCartCount)} />
+        <SnapshotStat label="Added to Cart" tooltip={data.sessionSource === "kado" || !data.sessionSource ? "People who added at least one item to cart in this range (bots excluded)." : "Shopify sessions where something was added to cart (Kado's own count on days Shopify isn't synced)."} value={formatNumber(data.addToCartCount)} />
         <SnapshotStat
           label="Conversion Rate"
           tooltip={
@@ -476,7 +476,7 @@ function EcommerceSnapshotCard({
         />
         <SnapshotStat
           label="Cart Abandonment"
-          tooltip="Share of people who added to cart but didn't place an order in this range."
+          tooltip={data.sessionSource === "kado" || !data.sessionSource ? "Share of people who added to cart but didn't place an order in this range." : "From Shopify: share of sessions with an add to cart that didn't complete checkout."}
           value={formatPercent(data.cartAbandonmentRate)}
           tone="negative"
         />

@@ -103,6 +103,19 @@ export async function getCartStats(clientId: string, from: string, to: string): 
       [clientId, from, to]
     ),
   ])
+  // Shopify's own cart sessions when synced for the whole window (matches the
+  // dashboard), else Kado's people-vs-orders.
+  const { rows: sh } = await db.query<{ days: number; cart: number | null; done: number | null }>(
+    `SELECT COUNT(*)::int AS days, SUM(cart_sessions)::int AS cart, SUM(completed_sessions)::int AS done
+     FROM shopify_daily_sessions WHERE client_id = $1 AND date BETWEEN $2 AND $3 AND cart_sessions IS NOT NULL`,
+    [clientId, from, to]
+  )
+  const span = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1
+  if (sh[0].days >= span && sh[0].cart != null) {
+    const cart = sh[0].cart
+    const abandoned = Math.max(0, cart - (sh[0].done ?? 0))
+    return { addToCarts: cart, abandoned, abandonRate: cart > 0 ? (abandoned / cart) * 100 : null }
+  }
   const addToCarts = Number(carts.rows[0].people)
   const ab = Math.max(0, addToCarts - Number(orders.rows[0].n))
   return { addToCarts, abandoned: ab, abandonRate: addToCarts > 0 ? (ab / addToCarts) * 100 : null }

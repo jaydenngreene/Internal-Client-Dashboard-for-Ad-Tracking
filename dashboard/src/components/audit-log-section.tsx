@@ -54,7 +54,7 @@ export function AuditLogSection({
                   {entry.details && <span className="truncate text-muted-foreground">&middot; {entry.details}</span>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                  <span>{entry.user_email ?? "unknown"}</span>
+                  <span title={entry.user_email ?? undefined}>{entry.user_name ?? entry.user_email ?? "unknown"}</span>
                   <span>{formatDateTime(entry.created_at)}</span>
                 </div>
               </div>

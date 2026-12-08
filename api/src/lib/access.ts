@@ -1,0 +1,143 @@
+import { db } from '../db'
+
+// Team roles (2026-12-08, migration 063). One place that answers "what can this
+// person do on this client?" for every route.
+
+export const ROLES = ['viewer', 'creative_strategist', 'media_buyer', 'admin'] as const
+export type Role = (typeof ROLES)[number]
+export type EffectiveRole = Role | 'owner'
+
+export const ROLE_LABEL: Record<EffectiveRole, string> = {
+  owner: 'Owner',
+  admin: 'Admin',
+  media_buyer: 'Media buyer',
+  creative_strategist: 'Creative strategist',
+  viewer: 'Viewer',
+}
+
+const RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, admin: 3, owner: 4 }
+
+export function isRole(v: unknown): v is Role {
+  return typeof v === 'string' && (ROLES as readonly string[]).includes(v)
+}
+
+export function atLeast(role: EffectiveRole | null, needed: EffectiveRole): boolean {
+  return role !== null && RANK[role] >= RANK[needed]
+}
+
+export function highestRole(...roles: (EffectiveRole | null | undefined)[]): EffectiveRole | null {
+  let out: EffectiveRole | null = null
+  for (const r of roles) if (r && (out === null || RANK[r] > RANK[out])) out = r
+  return out
+}
+
+// The person's role on one client: owner, an agency-wide team role
+// (team_members.all_clients), or a per-client role (client_collaborators),
+// whichever is highest. null = no access.
+export async function getClientRole(clientId: string, userId: string): Promise<EffectiveRole | null> {
+  const { rows } = await db.query<{ is_owner: boolean; collab_role: Role | null; team_role: Role | null }>(
+    `SELECT c.owner_user_id = $2 AS is_owner,
+            (SELECT cc.role FROM client_collaborators cc WHERE cc.client_id = c.id AND cc.user_id = $2) AS collab_role,
+            (SELECT tm.role FROM team_members tm
+              WHERE tm.owner_user_id = c.owner_user_id AND tm.user_id = $2 AND tm.all_clients) AS team_role
+     FROM clients c WHERE c.id = $1`,
+    [clientId, userId]
+  )
+  const r = rows[0]
+  if (!r) return null
+  return highestRole(r.is_owner ? 'owner' : null, r.collab_role, r.team_role)
+}
+
+// SQL condition (for `FROM clients c`) matching every client $n can see.
+export function accessibleClientsWhere(param: string): string {
+  return `(c.owner_user_id = ${param}
+    OR EXISTS (SELECT 1 FROM client_collaborators cc WHERE cc.client_id = c.id AND cc.user_id = ${param})
+    OR EXISTS (SELECT 1 FROM team_members tm WHERE tm.owner_user_id = c.owner_user_id AND tm.user_id = ${param} AND tm.all_clients))`
+}
+
+// The agency a user acts for on the Team page: the agency they're an ADMIN
+// member of, otherwise their own (they own it). Returns that agency's owner id
+// and the user's role there.
+export async function getAgencyContext(userId: string): Promise<{ ownerUserId: string; role: EffectiveRole }> {
+  const { rows } = await db.query<{ owner_user_id: string; role: Role }>(
+    `SELECT owner_user_id, role FROM team_members WHERE user_id = $1
+     ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'media_buyer' THEN 1 WHEN 'creative_strategist' THEN 2 ELSE 3 END, added_at
+     LIMIT 1`,
+    [userId]
+  )
+  if (rows[0]) return { ownerUserId: rows[0].owner_user_id, role: rows[0].role }
+  return { ownerUserId: userId, role: 'owner' }
+}
+
+// ---------- route policy ----------
+// What a role needs to CHANGE something on each route (reads only need any
+// access). Anything not listed defaults to admin, so a new route fails closed.
+type Need = 'view' | 'creative_strategist' | 'media_buyer' | 'admin' | 'owner'
+
+const MUTATION_POLICY: Record<string, Need> = {
+  // Creative work
+  '/clients/:id/creative-tags': 'creative_strategist',
+  '/clients/:id/creative-tags/generate': 'creative_strategist',
+  '/creative-fatigue/:id/dismiss': 'creative_strategist',
+
+  // Media buying: acts on ad accounts, targets, goals, costs, tests, leads
+  '/pause-candidates/:id/confirm': 'media_buyer',
+  '/pause-candidates/:id/dismiss': 'media_buyer',
+  '/budget-reallocations/:id/confirm': 'media_buyer',
+  '/budget-reallocations/:id/dismiss': 'media_buyer',
+  '/clients/:id/targets': 'media_buyer',
+  '/clients/:id/revenue-goal': 'media_buyer',
+  '/clients/:id/recommendation-target': 'media_buyer',
+  '/clients/:id/slack-update/test': 'media_buyer',
+  '/clients/:id/budget-target': 'media_buyer',
+  '/clients/:id/custom-costs': 'media_buyer',
+  '/custom-costs/:costId': 'media_buyer',
+  '/clients/:id/audience-syncs': 'media_buyer',
+  '/audience-syncs/:syncId/run': 'media_buyer',
+  '/clients/:id/incrementality-tests': 'media_buyer',
+  '/incrementality-tests/:testId': 'media_buyer',
+  '/clients/:id/geo-lift-tests': 'media_buyer',
+  '/geo-lift-tests/:testId': 'media_buyer',
+  '/remarketing/:id/approve': 'media_buyer',
+  '/remarketing/:id/reject': 'media_buyer',
+  '/remarketing/:id/dispatch': 'media_buyer',
+  '/calls/:id/qualified': 'media_buyer',
+  '/calls/:id/qualification': 'media_buyer',
+  '/tracking-health/:id/dismiss': 'media_buyer',
+  '/clients/:id/tags': 'media_buyer',
+  '/tags/:tagId': 'media_buyer',
+  '/clients/:id/leads/:email/tags': 'media_buyer',
+  '/clients/:id/leads/:email/tags/:tagId': 'media_buyer',
+
+  // Calculators sent as POST but only read data
+  '/clients/:id/reports/mmm-scenario': 'view',
+}
+
+export function neededFor(method: string, path: string): Need {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'view'
+  if (path === '/clients/:id' && method === 'DELETE') return 'owner'
+  return MUTATION_POLICY[path] ?? 'admin'
+}
+
+export function permits(role: EffectiveRole | null, need: Need): boolean {
+  if (role === null) return false
+  if (need === 'view') return true
+  return atLeast(role, need)
+}
+
+export function deniedMessage(role: EffectiveRole, need: Need): string {
+  const what =
+    need === 'owner'
+      ? 'Only the account owner can do this.'
+      : need === 'admin'
+        ? 'Only admins can change this.'
+        : need === 'media_buyer'
+          ? 'Only media buyers and admins can do this.'
+          : 'Your role can’t make changes here.'
+  return `${what} Your role on this client: ${ROLE_LABEL[role]}.`
+}
+
+// "First Last", falling back to the email.
+export function displayNameSql(alias: string): string {
+  return `COALESCE(NULLIF(TRIM(CONCAT_WS(' ', ${alias}.first_name, ${alias}.last_name)), ''), ${alias}.email)`
+}

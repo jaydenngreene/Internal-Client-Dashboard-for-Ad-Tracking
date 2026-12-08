@@ -1,5 +1,7 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
+import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
+import { createInvite } from '../lib/invites'
 import { v4 as uuidv4 } from 'uuid'
 import { isValidUrl, isValidEmail } from '../lib/validation'
 import { isClientOwner } from '../lib/ownership'
@@ -73,6 +75,12 @@ export async function clientRoutes(app: FastifyInstance) {
   }>('/clients', async (req, reply) => {
     const { name, timezone = 'America/New_York', niche = 'other' } = req.body
     if (!name) return reply.code(400).send({ error: 'name required' })
+    // 2026-12-08: a new client belongs to the agency (so the whole team sees
+    // it), and only its owner or an admin can add one.
+    const agency = await getAgencyContext(req.userId!)
+    if (!atLeast(agency.role, 'admin')) {
+      return reply.code(403).send({ error: `Only admins can add clients. Your role: ${ROLE_LABEL[agency.role]}.` })
+    }
     if (name.length > CLIENT_NAME_MAX_LENGTH) {
       return reply.code(400).send({ error: `name must be ${CLIENT_NAME_MAX_LENGTH} characters or fewer` })
     }
@@ -88,7 +96,7 @@ export async function clientRoutes(app: FastifyInstance) {
     const attributionModel = defaultAttributionModelForNiche(niche)
     const { rows } = await db.query(
       `INSERT INTO clients (name, pixel_key, timezone, niche, owner_user_id, attribution_model) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [name, pixelKey, timezone, niche, req.userId, attributionModel]
+      [name, pixelKey, timezone, niche, agency.ownerUserId, attributionModel]
     )
     return reply.code(201).send(rows[0])
   })
@@ -100,13 +108,20 @@ export async function clientRoutes(app: FastifyInstance) {
   // (collaborator management, delete) for that client.
   app.get('/clients', async (req, reply) => {
     const { rows } = await db.query(
-      `SELECT id, name, pixel_key, timezone, niche, created_at, (owner_user_id = $1) AS is_owner
-       FROM clients
-       WHERE owner_user_id = $1 OR id IN (SELECT client_id FROM client_collaborators WHERE user_id = $1)
-       ORDER BY created_at DESC`,
+      `SELECT c.id, c.name, c.pixel_key, c.timezone, c.niche, c.created_at, (c.owner_user_id = $1) AS is_owner,
+              (SELECT cc.role FROM client_collaborators cc WHERE cc.client_id = c.id AND cc.user_id = $1) AS collab_role,
+              (SELECT tm.role FROM team_members tm WHERE tm.owner_user_id = c.owner_user_id AND tm.user_id = $1 AND tm.all_clients) AS team_role
+       FROM clients c
+       WHERE ${accessibleClientsWhere('$1')}
+       ORDER BY c.created_at DESC`,
       [req.userId]
     )
-    return reply.send(rows)
+    return reply.send(
+      rows.map(({ collab_role, team_role, ...c }) => ({
+        ...c,
+        my_role: highestRole(c.is_owner ? 'owner' : null, collab_role, team_role),
+      }))
+    )
   })
 
   // Get a single client
@@ -116,7 +131,7 @@ export async function clientRoutes(app: FastifyInstance) {
       req.userId,
     ])
     if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
-    return reply.send(rows[0])
+    return reply.send({ ...rows[0], my_role: req.clientRole ?? null })
   })
 
   // Rename a client. Deliberately separate from the niche/attribution-model PATCHes
@@ -149,8 +164,11 @@ export async function clientRoutes(app: FastifyInstance) {
     if (!(await isClientOwner(id, req.userId!))) {
       return reply.code(403).send({ error: 'Only the owner can delete this client' })
     }
-    const { rows } = await db.query('DELETE FROM clients WHERE id = $1 RETURNING id', [id])
+    const { rows } = await db.query<{ name: string }>('DELETE FROM clients WHERE id = $1 RETURNING name', [id])
     if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+    // The client row is gone, so the activity entry can't point at it; name it.
+    req.auditClientId = null
+    req.auditDetails = `deleted client "${rows[0].name}"`
     return reply.code(204).send()
   })
 
@@ -961,52 +979,90 @@ export async function clientRoutes(app: FastifyInstance) {
   // Sharing is by email, same identifier every other feature in this app uses — and
   // since self-registration is gone, that email must already belong to a login
   // someone created via `npm run create:user`.
+  // 2026-12-08: everyone who can see this client and their role: the owner,
+  // agency-wide team members, and people added to just this client. Only
+  // admins (and the owner) can add, change or remove; route policy in
+  // lib/access.ts enforces that before these handlers run.
   app.get<{ Params: { id: string } }>('/clients/:id/collaborators', async (req, reply) => {
     const { rows } = await db.query(
-      `SELECT u.id AS user_id, u.email, u.agency_name, cc.added_at
-       FROM client_collaborators cc
-       JOIN users u ON u.id = cc.user_id
-       WHERE cc.client_id = $1
-       ORDER BY cc.added_at ASC`,
+      `SELECT u.id AS user_id, u.email, ${displayNameSql('u')} AS name, 'owner' AS role, 'owner' AS source, c.created_at AS added_at
+       FROM clients c JOIN users u ON u.id = c.owner_user_id WHERE c.id = $1
+       UNION ALL
+       SELECT u.id, u.email, ${displayNameSql('u')}, tm.role, 'team', tm.added_at
+       FROM clients c JOIN team_members tm ON tm.owner_user_id = c.owner_user_id AND tm.all_clients
+       JOIN users u ON u.id = tm.user_id WHERE c.id = $1
+         AND NOT EXISTS (SELECT 1 FROM client_collaborators cc WHERE cc.client_id = c.id AND cc.user_id = tm.user_id)
+       UNION ALL
+       SELECT u.id, u.email, ${displayNameSql('u')}, cc.role, 'client', cc.added_at
+       FROM client_collaborators cc JOIN users u ON u.id = cc.user_id WHERE cc.client_id = $1
+       ORDER BY added_at ASC`,
       [req.params.id]
     )
     return reply.send(rows)
   })
 
-  app.post<{ Params: { id: string }; Body: { email: string } }>('/clients/:id/collaborators', async (req, reply) => {
-    const { id } = req.params
-    if (!(await isClientOwner(id, req.userId!))) {
-      return reply.code(403).send({ error: 'Only the owner can add collaborators' })
-    }
-    const email = req.body.email?.toLowerCase().trim()
-    if (!email || !isValidEmail(email)) {
-      return reply.code(400).send({ error: 'A valid email is required' })
-    }
+  app.post<{ Params: { id: string }; Body: { email: string; role?: string; first_name?: string; last_name?: string } }>(
+    '/clients/:id/collaborators',
+    async (req, reply) => {
+      const { id } = req.params
+      const email = req.body.email?.toLowerCase().trim()
+      const role = req.body.role ?? 'viewer'
+      if (!email || !isValidEmail(email)) return reply.code(400).send({ error: 'A valid email is required' })
+      if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
 
-    const { rows: userRows } = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])
-    if (userRows.length === 0) {
-      return reply.code(404).send({
-        error: `No account exists for ${email}. Create one first with npm run create:user, then share this client with it`,
+      const { rows: userRows } = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])
+      const { rows: owner } = await db.query<{ owner_user_id: string }>('SELECT owner_user_id FROM clients WHERE id = $1', [id])
+      if (userRows[0]) {
+        if (userRows[0].id === owner[0].owner_user_id) return reply.code(400).send({ error: 'That person owns this client' })
+        await db.query(
+          `INSERT INTO client_collaborators (client_id, user_id, role) VALUES ($1, $2, $3)
+           ON CONFLICT (client_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+          [id, userRows[0].id, role]
+        )
+        return reply.code(201).send({ user_id: userRows[0].id, email, role, invited: false })
+      }
+
+      // No login yet: email them an invite to this client.
+      const firstName = req.body.first_name?.trim()
+      const lastName = req.body.last_name?.trim()
+      if (!firstName || !lastName) {
+        return reply.code(400).send({ error: `${email} doesn't have a login yet. Add their first and last name to send an invite.` })
+      }
+      const invite = await createInvite({
+        ownerUserId: owner[0].owner_user_id,
+        invitedBy: req.userId!,
+        email,
+        firstName,
+        lastName,
+        role,
+        allClients: false,
+        clientIds: [id],
       })
+      return reply.code(201).send({ email, role, invited: true, link: invite.link })
     }
-    const collaboratorId = userRows[0].id
-    if (collaboratorId === req.userId) {
-      return reply.code(400).send({ error: 'You already own this client' })
-    }
+  )
 
-    await db.query(
-      `INSERT INTO client_collaborators (client_id, user_id) VALUES ($1, $2)
-       ON CONFLICT (client_id, user_id) DO NOTHING`,
-      [id, collaboratorId]
-    )
-    return reply.code(201).send({ user_id: collaboratorId, email })
-  })
+  app.patch<{ Params: { id: string; userId: string }; Body: { role?: string } }>(
+    '/clients/:id/collaborators/:userId',
+    async (req, reply) => {
+      const { id, userId } = req.params
+      if (!isRole(req.body.role)) return reply.code(400).send({ error: 'Pick a role' })
+      // Changing someone with agency-wide access on one client adds a
+      // client-specific role that takes precedence only if higher; tell them.
+      const { rowCount } = await db.query(
+        `INSERT INTO client_collaborators (client_id, user_id, role)
+         SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM users WHERE id = $2)
+           AND $2 <> (SELECT owner_user_id FROM clients WHERE id = $1)
+         ON CONFLICT (client_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+        [id, userId, req.body.role]
+      )
+      if (!rowCount) return reply.code(400).send({ error: "The owner's access can't be changed" })
+      return reply.send({ ok: true })
+    }
+  )
 
   app.delete<{ Params: { id: string; userId: string } }>('/clients/:id/collaborators/:userId', async (req, reply) => {
     const { id, userId } = req.params
-    if (!(await isClientOwner(id, req.userId!))) {
-      return reply.code(403).send({ error: 'Only the owner can remove collaborators' })
-    }
     await db.query('DELETE FROM client_collaborators WHERE client_id = $1 AND user_id = $2', [id, userId])
     return reply.code(204).send()
   })

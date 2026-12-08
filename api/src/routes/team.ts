@@ -1,0 +1,171 @@
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { db } from '../db'
+import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL } from '../lib/access'
+import { createInvite } from '../lib/invites'
+import { isValidEmail } from '../lib/validation'
+
+// Team page (2026-12-08): the agency's people, their roles, and invites.
+// Everyone on the team can see the list; only the owner and admins can invite,
+// change roles or remove people. Nobody can change or remove the owner.
+
+async function adminContext(req: FastifyRequest, reply: FastifyReply) {
+  const ctx = await getAgencyContext(req.userId!)
+  if (!atLeast(ctx.role, 'admin')) {
+    reply.code(403).send({ error: `Only admins can manage the team. Your role: ${ROLE_LABEL[ctx.role]}.` })
+    return null
+  }
+  return ctx
+}
+
+export async function teamRoutes(app: FastifyInstance) {
+  app.get('/team', async (req, reply) => {
+    const ctx = await getAgencyContext(req.userId!)
+    const [owner, members, invites, clients] = await Promise.all([
+      db.query(
+        `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name, u.agency_name
+         FROM users u WHERE u.id = $1`,
+        [ctx.ownerUserId]
+      ),
+      db.query(
+        `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name,
+                tm.role, tm.all_clients, tm.added_at,
+                COALESCE((SELECT json_agg(json_build_object('client_id', c.id, 'name', c.name, 'role', cc.role) ORDER BY c.name)
+                          FROM client_collaborators cc JOIN clients c ON c.id = cc.client_id
+                          WHERE cc.user_id = u.id AND c.owner_user_id = $1), '[]') AS clients
+         FROM team_members tm JOIN users u ON u.id = tm.user_id
+         WHERE tm.owner_user_id = $1
+         ORDER BY CASE tm.role WHEN 'admin' THEN 0 WHEN 'media_buyer' THEN 1 WHEN 'creative_strategist' THEN 2 ELSE 3 END, u.first_name, u.email`,
+        [ctx.ownerUserId]
+      ),
+      atLeast(ctx.role, 'admin')
+        ? db.query(
+            `SELECT ti.id, ti.email, ti.first_name, ti.last_name, ti.role, ti.all_clients, ti.client_ids, ti.created_at, ti.expires_at
+             FROM team_invites ti
+             WHERE ti.owner_user_id = $1 AND ti.accepted_at IS NULL AND ti.revoked_at IS NULL AND ti.expires_at > NOW()
+             ORDER BY ti.created_at DESC`,
+            [ctx.ownerUserId]
+          )
+        : Promise.resolve({ rows: [] }),
+      db.query(`SELECT id, name FROM clients WHERE owner_user_id = $1 ORDER BY name`, [ctx.ownerUserId]),
+    ])
+    return reply.send({
+      my_role: ctx.role,
+      can_manage: atLeast(ctx.role, 'admin'),
+      owner: owner.rows[0] ?? null,
+      members: members.rows,
+      invites: invites.rows,
+      clients: clients.rows,
+    })
+  })
+
+  app.post<{
+    Body: { email?: string; first_name?: string; last_name?: string; role?: string; all_clients?: boolean; client_ids?: string[] }
+  }>('/team/invites', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    const email = req.body.email?.toLowerCase().trim() ?? ''
+    const firstName = req.body.first_name?.trim() ?? ''
+    const lastName = req.body.last_name?.trim() ?? ''
+    const role = req.body.role
+    if (!isValidEmail(email)) return reply.code(400).send({ error: 'Enter a valid email' })
+    if (!firstName || !lastName) return reply.code(400).send({ error: 'First and last name are required' })
+    if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
+    const allClients = role === 'admin' ? true : req.body.all_clients !== false
+    const clientIds = Array.isArray(req.body.client_ids) ? req.body.client_ids.filter((c) => typeof c === 'string') : []
+    if (!allClients && clientIds.length === 0) return reply.code(400).send({ error: 'Pick at least one client, or give access to all clients' })
+    if (!allClients) {
+      const { rows } = await db.query(`SELECT COUNT(*)::int n FROM clients WHERE id = ANY($1::uuid[]) AND owner_user_id = $2`, [
+        clientIds,
+        ctx.ownerUserId,
+      ])
+      if (rows[0].n !== clientIds.length) return reply.code(400).send({ error: 'One of those clients is not part of this agency' })
+    }
+    const { rows: existing } = await db.query(
+      `SELECT 1 FROM users u WHERE u.email = $1 AND (u.id = $2 OR EXISTS (SELECT 1 FROM team_members tm WHERE tm.owner_user_id = $2 AND tm.user_id = u.id))`,
+      [email, ctx.ownerUserId]
+    )
+    if (existing.length > 0) return reply.code(409).send({ error: `${email} is already on the team. Change their role below instead.` })
+
+    const invite = await createInvite({
+      ownerUserId: ctx.ownerUserId,
+      invitedBy: req.userId!,
+      email,
+      firstName,
+      lastName,
+      role,
+      allClients,
+      clientIds,
+    })
+    return reply.code(201).send({ id: invite.id, link: invite.link, expires_at: invite.expiresAt })
+  })
+
+  app.delete<{ Params: { inviteId: string } }>('/team/invites/:inviteId', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    await db.query(`UPDATE team_invites SET revoked_at = NOW() WHERE id = $1 AND owner_user_id = $2 AND accepted_at IS NULL`, [
+      req.params.inviteId,
+      ctx.ownerUserId,
+    ])
+    return reply.code(204).send()
+  })
+
+  app.patch<{ Params: { userId: string }; Body: { role?: string; all_clients?: boolean; client_ids?: string[] } }>(
+    '/team/members/:userId',
+    async (req, reply) => {
+      const ctx = await adminContext(req, reply)
+      if (!ctx) return
+      const { userId } = req.params
+      if (userId === ctx.ownerUserId) return reply.code(400).send({ error: "The owner's access can't be changed" })
+      const { rows: cur } = await db.query<{ role: string; all_clients: boolean }>(
+        `SELECT role, all_clients FROM team_members WHERE owner_user_id = $1 AND user_id = $2`,
+        [ctx.ownerUserId, userId]
+      )
+      if (!cur[0]) return reply.code(404).send({ error: 'Not on this team' })
+      const role = req.body.role ?? cur[0].role
+      if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
+      const allClients = role === 'admin' ? true : (req.body.all_clients ?? cur[0].all_clients)
+      await db.query(`UPDATE team_members SET role = $3, all_clients = $4 WHERE owner_user_id = $1 AND user_id = $2`, [
+        ctx.ownerUserId,
+        userId,
+        role,
+        allClients,
+      ])
+      // Per-client access follows the team role; a client list replaces theirs.
+      if (Array.isArray(req.body.client_ids) && !allClients) {
+        await db.query(
+          `DELETE FROM client_collaborators cc USING clients c
+           WHERE cc.client_id = c.id AND c.owner_user_id = $1 AND cc.user_id = $2 AND NOT (c.id = ANY($3::uuid[]))`,
+          [ctx.ownerUserId, userId, req.body.client_ids]
+        )
+        await db.query(
+          `INSERT INTO client_collaborators (client_id, user_id, role)
+           SELECT c.id, $2, $3 FROM clients c WHERE c.owner_user_id = $1 AND c.id = ANY($4::uuid[])
+           ON CONFLICT (client_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+          [ctx.ownerUserId, userId, role, req.body.client_ids]
+        )
+      } else {
+        await db.query(
+          `UPDATE client_collaborators cc SET role = $3 FROM clients c
+           WHERE cc.client_id = c.id AND c.owner_user_id = $1 AND cc.user_id = $2`,
+          [ctx.ownerUserId, userId, role]
+        )
+      }
+      return reply.send({ ok: true })
+    }
+  )
+
+  // Removes them from the team AND every client of this agency, immediately.
+  app.delete<{ Params: { userId: string } }>('/team/members/:userId', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    const { userId } = req.params
+    if (userId === ctx.ownerUserId) return reply.code(400).send({ error: "The owner can't be removed" })
+    if (userId === req.userId) return reply.code(400).send({ error: "You can't remove yourself. Ask another admin." })
+    await db.query(`DELETE FROM team_members WHERE owner_user_id = $1 AND user_id = $2`, [ctx.ownerUserId, userId])
+    await db.query(
+      `DELETE FROM client_collaborators cc USING clients c WHERE cc.client_id = c.id AND c.owner_user_id = $1 AND cc.user_id = $2`,
+      [ctx.ownerUserId, userId]
+    )
+    return reply.code(204).send()
+  })
+}

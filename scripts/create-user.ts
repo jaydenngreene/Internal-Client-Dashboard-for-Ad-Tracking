@@ -57,6 +57,13 @@ async function main() {
     process.exit(1)
   }
 
+  const firstName = await ask('First name: ')
+  const lastName = await ask('Last name: ')
+  if (!firstName || !lastName) {
+    console.log('First and last name are required.')
+    process.exit(1)
+  }
+
   const agencyName = await ask('Agency / workspace name: ')
   if (!agencyName) {
     console.log('An agency/workspace name is required.')
@@ -73,9 +80,9 @@ async function main() {
 
   const passwordHash = await bcrypt.hash(password, 10)
   await db.query(
-    `INSERT INTO users (email, password_hash, agency_name, email_verified)
-     VALUES ($1, $2, $3, true)`,
-    [email, passwordHash, agencyName]
+    `INSERT INTO users (email, password_hash, agency_name, email_verified, first_name, last_name)
+     VALUES ($1, $2, $3, true, $4, $5)`,
+    [email, passwordHash, agencyName, firstName, lastName]
   )
 
   box('Login created', [

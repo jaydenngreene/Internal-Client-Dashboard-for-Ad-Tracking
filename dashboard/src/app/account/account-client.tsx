@@ -193,13 +193,19 @@ function ProfileSection({
   agencyLogoUrl,
   email,
   emailVerified,
+  firstName: initialFirst,
+  lastName: initialLast,
 }: {
   agencyName: string;
   agencyLogoUrl: string | null;
   email: string;
   emailVerified: boolean;
+  firstName: string;
+  lastName: string;
 }) {
   const queryClient = useQueryClient();
+  const [firstName, setFirstName] = useState(initialFirst);
+  const [lastName, setLastName] = useState(initialLast);
   const [name, setName] = useState(agencyName);
   const [newEmail, setNewEmail] = useState(email);
 
@@ -209,6 +215,11 @@ function ProfileSection({
     mutationFn: () => updateMe({ agency_name: name.trim() }),
     onSuccess: invalidate,
   });
+  const personMutation = useMutation({
+    mutationFn: () => updateMe({ first_name: firstName.trim(), last_name: lastName.trim() }),
+    onSuccess: invalidate,
+  });
+  const personChanged = firstName.trim() !== initialFirst || lastName.trim() !== initialLast;
   const logoMutation = useMutation({
     mutationFn: (url: string | null) => updateMe({ agency_logo_url: url }),
     onSuccess: invalidate,
@@ -225,6 +236,26 @@ function ProfileSection({
         <CardTitle>Profile</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 px-0">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex flex-col gap-1">
+            <FieldLabel>First name</FieldLabel>
+            <Input className="w-40" value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <FieldLabel>Last name</FieldLabel>
+            <Input className="w-40" value={lastName} onChange={(e) => setLastName(e.target.value)} />
+          </div>
+          <Button
+            size="sm"
+            disabled={!firstName.trim() || !lastName.trim() || !personChanged || personMutation.isPending}
+            onClick={() => personMutation.mutate()}
+          >
+            Save
+          </Button>
+        </div>
+        <p className="-mt-2 text-xs text-muted-foreground">Shown in the activity log and on the Team page instead of your email.</p>
+        {personMutation.isError && <p className="text-xs text-status-critical">{(personMutation.error as Error).message}</p>}
+
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-1">
             <FieldLabel>Agency name</FieldLabel>
@@ -408,6 +439,8 @@ export function AccountClient() {
             agencyLogoUrl={me.agency_logo_url}
             email={me.email}
             emailVerified={me.email_verified}
+            firstName={me.first_name ?? ""}
+            lastName={me.last_name ?? ""}
           />
           <PasswordSection />
           <MfaSection enabled={!!me.totp_enabled} onChanged={() => queryClient.invalidateQueries({ queryKey: ["me"] })} />

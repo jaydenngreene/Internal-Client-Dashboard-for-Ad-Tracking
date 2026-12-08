@@ -47,6 +47,7 @@ import { shopifyImportRoutes } from './routes/shopifyImport'
 import { tagRoutes, trackTagRoutes } from './routes/tags'
 import { audienceSyncRoutes } from './routes/audienceSync'
 import { journeyRoutes } from './routes/journey'
+import { teamRoutes } from './routes/team'
 import { jobRoutes } from './routes/jobs'
 import { authRoutes } from './routes/auth'
 import { uploadRoutes, uploadServeRoutes } from './routes/uploads'
@@ -208,6 +209,7 @@ app.register(
         method: req.method,
         route: req.routeOptions.url ?? req.url,
         statusCode: reply.statusCode,
+        details: req.auditDetails ?? null,
         ip: req.ip,
       })
     })
@@ -228,6 +230,7 @@ app.register(
     instance.register(geoLiftRoutes)
     instance.register(customCostsRoutes)
     instance.register(shopifyImportRoutes)
+    instance.register(teamRoutes)
     instance.register(tagRoutes)
     instance.register(audienceSyncRoutes)
     instance.register(journeyRoutes)

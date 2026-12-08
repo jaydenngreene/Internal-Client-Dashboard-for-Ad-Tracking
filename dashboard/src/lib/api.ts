@@ -48,6 +48,8 @@ export interface AuthUser {
   agency_logo_url: string | null;
   email_verified: boolean;
   totp_enabled?: boolean;
+  first_name?: string | null;
+  last_name?: string | null;
 }
 
 // Step 55 — a login now returns either a real session directly, or (if the
@@ -146,7 +148,13 @@ export function getMe(): Promise<AuthUser> {
   });
 }
 
-export function updateMe(body: { agency_name?: string; email?: string; agency_logo_url?: string | null }): Promise<AuthUser> {
+export function updateMe(body: {
+  agency_name?: string;
+  email?: string;
+  agency_logo_url?: string | null;
+  first_name?: string;
+  last_name?: string;
+}): Promise<AuthUser> {
   return apiRequest(`${API_URL}/auth/me`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -247,6 +255,8 @@ export interface Client {
   // backend enforces the same restriction independently, this is just so the
   // dashboard doesn't show controls that would 403.
   is_owner: boolean;
+  // 2026-12-08: the logged-in person's role on this client.
+  my_role?: EffectiveRole | null;
 }
 
 // Which funnel-stage metrics matter depends on what the client is actually selling.
@@ -943,6 +953,7 @@ export interface AuditLogEntry {
   ip: string | null;
   created_at: string;
   user_email: string | null;
+  user_name?: string | null;
   client_name?: string | null;
 }
 
@@ -1041,13 +1052,51 @@ export function deleteClient(clientId: string): Promise<void> {
   });
 }
 
-// Client sharing (migration 028) — a collaborator gets the exact same data access as
-// the owner; only the owner can add/remove who else has it (enforced server-side,
-// this UI just hides the controls for a non-owner rather than showing a 403).
+// ---------- Team & roles (2026-12-08) ----------
+export type Role = "admin" | "media_buyer" | "creative_strategist" | "viewer";
+export type EffectiveRole = Role | "owner";
+
+export const ROLE_OPTIONS: { value: Role; label: string; description: string }[] = [
+  { value: "admin", label: "Admin", description: "Everything, including settings and inviting people." },
+  { value: "media_buyer", label: "Media buyer", description: "All data. Can confirm pauses and budget changes, edit targets, goals and costs." },
+  { value: "creative_strategist", label: "Creative strategist", description: "All data. Can manage creative tags and fatigue. Can't touch ad accounts or settings." },
+  { value: "viewer", label: "Viewer", description: "Sees everything, changes nothing." },
+];
+
+export const ROLE_LABEL: Record<EffectiveRole, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  media_buyer: "Media buyer",
+  creative_strategist: "Creative strategist",
+  viewer: "Viewer",
+};
+
+const ROLE_RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, admin: 3, owner: 4 };
+export function roleAtLeast(role: EffectiveRole | null | undefined, needed: EffectiveRole): boolean {
+  return !!role && ROLE_RANK[role] >= ROLE_RANK[needed];
+}
+
+async function sendJson<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const res = await apiRequest(`${API_URL}${path}`, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error ?? `Request failed (${res.status})`);
+  }
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+// People with access to one client: the owner, agency-wide team members
+// (source "team"), and people added to just this client (source "client").
 export interface Collaborator {
   user_id: string;
   email: string;
-  agency_name: string;
+  name: string;
+  role: EffectiveRole;
+  source: "owner" | "team" | "client";
   added_at: string;
 }
 
@@ -1055,28 +1104,93 @@ export function getCollaborators(clientId: string): Promise<Collaborator[]> {
   return fetchJson<Collaborator[]>(`/clients/${clientId}/collaborators`);
 }
 
-export function addCollaborator(clientId: string, email: string): Promise<{ user_id: string; email: string }> {
-  return apiRequest(`${API_URL}/clients/${clientId}/collaborators`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email }),
-  }).then(async (res) => {
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error ?? `Request failed (${res.status})`);
-    }
-    return res.json();
-  });
+export function addCollaborator(
+  clientId: string,
+  body: { email: string; role: Role; first_name?: string; last_name?: string }
+): Promise<{ email: string; role: Role; invited: boolean; link?: string }> {
+  return sendJson(`/clients/${clientId}/collaborators`, "POST", body);
+}
+
+export function updateCollaboratorRole(clientId: string, userId: string, role: Role): Promise<void> {
+  return sendJson(`/clients/${clientId}/collaborators/${userId}`, "PATCH", { role });
 }
 
 export function removeCollaborator(clientId: string, userId: string): Promise<void> {
-  return apiRequest(`${API_URL}/clients/${clientId}/collaborators/${userId}`, { method: "DELETE" }).then(async (res) => {
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error ?? `Request failed (${res.status})`);
-    }
-  });
+  return sendJson(`/clients/${clientId}/collaborators/${userId}`, "DELETE");
 }
+
+export interface TeamMember {
+  user_id: string;
+  email: string;
+  first_name: string | null;
+  last_name: string | null;
+  name: string;
+  role: Role;
+  all_clients: boolean;
+  added_at: string;
+  clients: { client_id: string; name: string; role: Role }[];
+}
+
+export interface TeamInvite {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  role: Role;
+  all_clients: boolean;
+  client_ids: string[];
+  created_at: string;
+  expires_at: string;
+}
+
+export interface TeamData {
+  my_role: EffectiveRole;
+  can_manage: boolean;
+  owner: { user_id: string; email: string; name: string; agency_name: string | null } | null;
+  members: TeamMember[];
+  invites: TeamInvite[];
+  clients: { id: string; name: string }[];
+}
+
+export const getTeam = () => fetchJson<TeamData>("/team");
+
+export const inviteTeamMember = (body: {
+  email: string;
+  first_name: string;
+  last_name: string;
+  role: Role;
+  all_clients: boolean;
+  client_ids: string[];
+}) => sendJson<{ id: string; link: string; expires_at: string }>("/team/invites", "POST", body);
+
+export const cancelTeamInvite = (id: string) => sendJson<void>(`/team/invites/${id}`, "DELETE");
+
+export const updateTeamMember = (userId: string, body: { role?: Role; all_clients?: boolean; client_ids?: string[] }) =>
+  sendJson<{ ok: true }>(`/team/members/${userId}`, "PATCH", body);
+
+export const removeTeamMember = (userId: string) => sendJson<void>(`/team/members/${userId}`, "DELETE");
+
+// Public (no login): the invite link.
+export interface InviteInfo {
+  email: string;
+  first_name: string;
+  last_name: string;
+  role: Role;
+  role_label: string;
+  agency_name: string | null;
+  all_clients: boolean;
+  has_account: boolean;
+}
+
+export async function getInvite(token: string): Promise<InviteInfo> {
+  const res = await fetch(`${API_URL}/auth/invite?token=${encodeURIComponent(token)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+  return data;
+}
+
+export const acceptInvite = (body: { token: string; password: string; first_name: string; last_name: string }) =>
+  publicPost("/auth/accept-invite", body) as Promise<LoginResult>;
 
 export function generateTagWebhookSecret(clientId: string): Promise<IntegrationSummary & { config: { webhook_secret: string } }> {
   return apiRequest(`${API_URL}/clients/${clientId}/integrations/tag-webhook/generate`, { method: "POST" }).then((res) => {

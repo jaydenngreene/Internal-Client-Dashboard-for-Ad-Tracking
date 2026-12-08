@@ -207,6 +207,22 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             />
             Agency Overview
           </Link>
+          <Link
+            href="/team"
+            onClick={onClose}
+            className={cn(
+              navLinkBase,
+              "mt-1 font-medium",
+              pathname === "/team"
+                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+            )}
+          >
+            <span
+              className={cn("h-1.5 w-1.5 shrink-0 rounded-full", pathname === "/team" ? "bg-primary" : "bg-muted-foreground/40")}
+            />
+            Team
+          </Link>
         </div>
 
         <div className="mb-6">
@@ -309,7 +325,9 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
       </div>
 
       <div className={cn("flex items-center justify-between border-t border-sidebar-border px-4 py-3", isAccountSettings && "bg-sidebar-accent")}>
-        <span className="truncate text-xs text-muted-foreground">{me?.email}</span>
+        <span className="truncate text-xs text-muted-foreground" title={me?.email}>
+          {[me?.first_name, me?.last_name].filter(Boolean).join(" ") || me?.email}
+        </span>
         <Link
           href="/account"
           onClick={onClose}

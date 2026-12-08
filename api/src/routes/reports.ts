@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { accessibleClientsWhere } from '../lib/access'
 import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from '../lib/margin'
 import { computeMaturityCurve, predictLifetimeValue } from '../lib/predictiveLtv'
@@ -1893,8 +1894,7 @@ export async function reportRoutes(app: FastifyInstance) {
          WHERE purchased_at::date BETWEEN $3 AND $4 AND NOT refunded
          GROUP BY client_id
        ) prev_rev ON prev_rev.client_id = c.id
-       WHERE c.owner_user_id = $5
-          OR c.id IN (SELECT client_id FROM client_collaborators WHERE user_id = $5)
+       WHERE ${accessibleClientsWhere('$5')}
        ORDER BY c.name`,
       [from, to, prevFrom, prevTo, req.userId]
     )

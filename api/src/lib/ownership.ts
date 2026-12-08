@@ -1,5 +1,6 @@
 import { FastifyRequest, FastifyReply } from 'fastify'
 import { db } from '../db'
+import { deniedMessage, EffectiveRole, getClientRole, neededFor, permits } from './access'
 
 // Step 54 — the resolved client id is stashed here so the generic audit-log
 // onResponse hook (index.ts) can log which client a mutation touched without
@@ -7,6 +8,8 @@ import { db } from '../db'
 declare module 'fastify' {
   interface FastifyRequest {
     auditClientId?: string | null
+    clientRole?: EffectiveRole | null // 2026-12-08: the caller's role on that client
+    auditDetails?: string // optional detail for the activity log entry
   }
 }
 
@@ -125,6 +128,11 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/geo-lift-tests': 'client',
   '/clients/:id/shopify-import': 'client',
   '/reports/agency-overview': 'skip',
+  // Team page (agency level): handlers check admin themselves.
+  '/team': 'skip',
+  '/team/invites': 'skip',
+  '/team/invites/:inviteId': 'skip',
+  '/team/members/:userId': 'skip',
   '/jobs/status': 'skip',
   '/uploads/logo': 'skip',
 
@@ -155,20 +163,6 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/tags/:tagId': (req) => clientIdFrom('tags', 'id', (req.params as { tagId: string }).tagId),
 }
 
-// True if this user owns the client OR is a collaborator on it (migration 028) —
-// collaborators get the exact same data access as the owner everywhere this gate
-// is checked; only the owner-only routes below (collaborator management, client
-// deletion) additionally check ownership specifically, on top of this.
-async function hasClientAccess(clientId: string, userId: string): Promise<boolean> {
-  const { rows } = await db.query(
-    `SELECT 1 FROM clients WHERE id = $1 AND (
-       owner_user_id = $2
-       OR EXISTS (SELECT 1 FROM client_collaborators WHERE client_id = $1 AND user_id = $2)
-     )`,
-    [clientId, userId]
-  )
-  return rows.length > 0
-}
 
 // Stricter than hasClientAccess above — only the actual owner, never a collaborator.
 // Route handlers call this themselves for the handful of actions collaborators
@@ -194,7 +188,15 @@ export async function requireOwnership(req: FastifyRequest, reply: FastifyReply)
   const clientId = resolver === 'client' ? (req.params as { id: string }).id : await resolver(req)
   req.auditClientId = clientId
 
-  if (!clientId || !(await hasClientAccess(clientId, req.userId!))) {
+  // 2026-12-08: access is a role (lib/access.ts). No role = 404 as before; a
+  // role too low for this change = 403 with a plain explanation.
+  const role = clientId ? await getClientRole(clientId, req.userId!) : null
+  if (!clientId || role === null) {
     return reply.code(404).send({ error: 'Not found' })
+  }
+  req.clientRole = role
+  const need = neededFor(req.method, path!)
+  if (!permits(role, need)) {
+    return reply.code(403).send({ error: deniedMessage(role, need) })
   }
 }

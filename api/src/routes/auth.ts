@@ -13,6 +13,8 @@ import {
 import { isValidEmail, isValidUrl } from '../lib/validation'
 import { sendPasswordResetEmail, sendVerificationEmail } from '../lib/email'
 import { logAction } from '../lib/auditLog'
+import { applyInvite, findOpenInvite } from '../lib/invites'
+import { ROLE_LABEL } from '../lib/access'
 import { generateBase32Secret, generateTotp, verifyTotp, buildOtpAuthUri } from '../lib/totp'
 import QRCode from 'qrcode'
 
@@ -53,7 +55,9 @@ export async function authRoutes(app: FastifyInstance) {
       agency_name: string
       email_verified: boolean
       totp_enabled: boolean
-    }>('SELECT id, email, password_hash, agency_name, email_verified, totp_enabled FROM users WHERE email = $1', [email])
+      first_name: string | null
+      last_name: string | null
+    }>('SELECT id, email, password_hash, agency_name, email_verified, totp_enabled, first_name, last_name FROM users WHERE email = $1', [email])
     const user = rows[0]
     // Deliberately identical error for "no such user" and "wrong password" — a
     // distinct message for one vs the other would let an attacker enumerate which
@@ -73,8 +77,85 @@ export async function authRoutes(app: FastifyInstance) {
     await logAction({ userId: user.id, clientId: null, method: 'POST', route: '/auth/login', statusCode: 200, details: 'login succeeded', ip: req.ip })
     return reply.send({
       token: signToken(user.id),
-      user: { id: user.id, email: user.email, agency_name: user.agency_name, email_verified: user.email_verified },
+      user: {
+        id: user.id,
+        email: user.email,
+        agency_name: user.agency_name,
+        email_verified: user.email_verified,
+        first_name: user.first_name,
+        last_name: user.last_name,
+      },
     })
+    }
+  )
+
+  // ---- Team invites (2026-12-08) ----
+  // Public: the invite link carries the token. GET shows who invited them and
+  // as what; POST sets their password (or, if the email already has a login,
+  // checks it) and grants the access.
+  app.get<{ Querystring: { token?: string } }>('/auth/invite', { config: AUTH_RATE_LIMIT }, async (req, reply) => {
+    const inv = req.query.token ? await findOpenInvite(req.query.token) : null
+    if (!inv) return reply.code(404).send({ error: 'This invite link is invalid, was cancelled, or has expired. Ask for a new one.' })
+    const { rows } = await db.query('SELECT 1 FROM users WHERE email = $1', [inv.email])
+    return reply.send({
+      email: inv.email,
+      first_name: inv.first_name,
+      last_name: inv.last_name,
+      role: inv.role,
+      role_label: ROLE_LABEL[inv.role],
+      agency_name: inv.agency_name,
+      all_clients: inv.all_clients,
+      has_account: rows.length > 0,
+    })
+  })
+
+  app.post<{ Body: { token?: string; password?: string; first_name?: string; last_name?: string } }>(
+    '/auth/accept-invite',
+    { config: AUTH_RATE_LIMIT },
+    async (req, reply) => {
+      const inv = req.body.token ? await findOpenInvite(req.body.token) : null
+      if (!inv) return reply.code(404).send({ error: 'This invite link is invalid, was cancelled, or has expired. Ask for a new one.' })
+      const password = req.body.password ?? ''
+      const firstName = (req.body.first_name ?? inv.first_name).trim()
+      const lastName = (req.body.last_name ?? inv.last_name).trim()
+      if (!firstName || !lastName) return reply.code(400).send({ error: 'First and last name are required' })
+
+      const { rows: existing } = await db.query<{ id: string; password_hash: string; totp_enabled: boolean }>(
+        'SELECT id, password_hash, totp_enabled FROM users WHERE email = $1',
+        [inv.email]
+      )
+      let userId: string
+      if (existing[0]) {
+        // Already has a login: prove it's them with that password.
+        if (!(await verifyPassword(password, existing[0].password_hash))) {
+          return reply.code(401).send({ error: 'That password is incorrect for this account' })
+        }
+        userId = existing[0].id
+        await db.query(
+          `UPDATE users SET first_name = COALESCE(first_name, $2), last_name = COALESCE(last_name, $3) WHERE id = $1`,
+          [userId, firstName, lastName]
+        )
+      } else {
+        if (password.length < 8) return reply.code(400).send({ error: 'Password must be at least 8 characters' })
+        // Clicking the emailed link proves the address.
+        const { rows } = await db.query<{ id: string }>(
+          `INSERT INTO users (email, password_hash, agency_name, email_verified, first_name, last_name)
+           VALUES ($1, $2, $3, true, $4, $5) RETURNING id`,
+          [inv.email, await hashPassword(password), inv.agency_name, firstName, lastName]
+        )
+        userId = rows[0].id
+      }
+      await applyInvite(inv, userId)
+      await logAction({ userId, clientId: null, method: 'POST', route: '/auth/accept-invite', statusCode: 200, details: `joined as ${ROLE_LABEL[inv.role]}`, ip: req.ip })
+
+      if (existing[0]?.totp_enabled) {
+        return reply.send({ mfaRequired: true, mfaToken: signMfaPendingToken(userId) })
+      }
+      const { rows: u } = await db.query(
+        'SELECT id, email, agency_name, email_verified, first_name, last_name FROM users WHERE id = $1',
+        [userId]
+      )
+      return reply.send({ token: signToken(userId), user: u[0] })
     }
   )
 
@@ -184,8 +265,10 @@ export async function authRoutes(app: FastifyInstance) {
       agency_logo_url: string | null
       email_verified: boolean
       totp_enabled: boolean
+      first_name: string | null
+      last_name: string | null
     }>(
-      'SELECT id, email, agency_name, agency_logo_url, email_verified, totp_enabled FROM users WHERE id = $1',
+      'SELECT id, email, agency_name, agency_logo_url, email_verified, totp_enabled, first_name, last_name FROM users WHERE id = $1',
       [req.userId]
     )
     if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
@@ -205,7 +288,7 @@ export async function authRoutes(app: FastifyInstance) {
   // Update account-level profile fields. Deliberately separate from /auth/password
   // below — changing your agency name shouldn't require re-typing your password,
   // and vice versa.
-  app.patch<{ Body: { agency_name?: string; email?: string; agency_logo_url?: string | null } }>(
+  app.patch<{ Body: { agency_name?: string; email?: string; agency_logo_url?: string | null; first_name?: string; last_name?: string } }>(
     '/auth/me',
     { preHandler: authenticate },
     async (req, reply) => {
@@ -217,8 +300,13 @@ export async function authRoutes(app: FastifyInstance) {
       // only case that means "leave it alone."
       const hasLogoUpdate = req.body.agency_logo_url !== undefined
       const agencyLogoUrl = hasLogoUpdate ? req.body.agency_logo_url?.trim() || null : undefined
-      if (!agencyName && !email && !hasLogoUpdate) {
-        return reply.code(400).send({ error: 'agency_name, email, and/or agency_logo_url required' })
+      const firstName = req.body.first_name?.trim()
+      const lastName = req.body.last_name?.trim()
+      if ((firstName && firstName.length > 100) || (lastName && lastName.length > 100)) {
+        return reply.code(400).send({ error: 'Names must be 100 characters or fewer' })
+      }
+      if (!agencyName && !email && !hasLogoUpdate && !firstName && !lastName) {
+        return reply.code(400).send({ error: 'Nothing to update' })
       }
       if (agencyName && agencyName.length > AGENCY_NAME_MAX_LENGTH) {
         return reply.code(400).send({ error: `agency_name must be ${AGENCY_NAME_MAX_LENGTH} characters or fewer` })
@@ -246,15 +334,19 @@ export async function authRoutes(app: FastifyInstance) {
         agency_name: string
         agency_logo_url: string | null
         email_verified: boolean
+        first_name: string | null
+        last_name: string | null
       }>(
         `UPDATE users
          SET agency_name = COALESCE($1, agency_name),
              email = COALESCE($2, email),
              email_verified = CASE WHEN $2::text IS NOT NULL THEN false ELSE email_verified END,
-             agency_logo_url = CASE WHEN $4 THEN $5 ELSE agency_logo_url END
+             agency_logo_url = CASE WHEN $4 THEN $5 ELSE agency_logo_url END,
+             first_name = COALESCE($6, first_name),
+             last_name = COALESCE($7, last_name)
          WHERE id = $3
-         RETURNING id, email, agency_name, agency_logo_url, email_verified`,
-        [agencyName ?? null, email ?? null, req.userId, hasLogoUpdate, agencyLogoUrl ?? null]
+         RETURNING id, email, agency_name, agency_logo_url, email_verified, first_name, last_name`,
+        [agencyName ?? null, email ?? null, req.userId, hasLogoUpdate, agencyLogoUrl ?? null, firstName || null, lastName || null]
       )
       const updated = rows[0]
       if (email) {

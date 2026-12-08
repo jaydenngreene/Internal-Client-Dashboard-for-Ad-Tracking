@@ -1,15 +1,22 @@
 import { db } from '../../db'
 import { sendAlert } from '../../lib/alerts'
 import { getPaceReport } from '../../lib/pace'
-import { getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
-import { addDays, getDaysLiveMaps, getWindowPerformance, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
+import { deliverClientMessage, getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
+import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 
 // 8am (each client's own timezone) Slack runner, checked hourly (2026-12-08):
 //   - Mondays: weekly update (team message + client-ready message).
-//   - Every day: TEAM-ONLY alerts: goal hit, record day / record week, new
-//     winning ad, spend runaway (vs the monthly ad budget), and reminders for
-//     recommendations waiting 3+ days. Each fires once (pace_alerts dedupe).
+//   - Every day: alerts. Goal hit, record day / record week and new winning
+//     ad go to the team AND get a plain-language client version (see
+//     deliverClientMessage). Spend runaway (vs the monthly ad budget) and
+//     reminders for recommendations waiting 3+ days are team only. Each
+//     fires once (pace_alerts dedupe).
+//
+// New winning ad = an ad live 21 days or less (since its first spend) that,
+// over the last 14 days, has spent at least max(3x the account's cost per
+// order, $50), has 5+ sales, and runs at 1.25x+ the account's blended ROAS
+// for the same 14 days. Announced once per ad.
 //   - Every day: pace alerts (jobs/paceAlerts: below last month / goal,
 //     profit pacing negative).
 
@@ -44,6 +51,7 @@ export interface TeamAlert {
   periodStart: string
   title: string
   message: string
+  clientMessage?: string // set = also client-facing
 }
 
 interface ClientRow {
@@ -73,6 +81,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
         periodStart: monthStart,
         title: '🎯 Monthly revenue goal hit',
         message: `${client.name} hit its ${money(m.goal.period)} revenue goal for the month: ${money(cur.totals.revenue)} with ${cur.days - cur.completeDays} days still to go.`,
+        clientMessage: `🎯 *We hit this month's sales goal!* ${money(cur.totals.revenue)} in sales so far against a ${money(m.goal.period)} goal, with ${cur.days - cur.completeDays} days still to go.`,
       })
     }
     if (budget > 0 && cur.projected && cur.completeDays >= 3 && cur.projected.spend > budget * 1.1) {
@@ -107,6 +116,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
         periodStart: yesterday,
         title: '🏆 Record revenue day',
         message: `${client.name} did ${money(last)} yesterday, its best day in the last 90 days (previous best ${money(priorMax)}).`,
+        clientMessage: `🏆 *Record day!* Yesterday brought in ${money(last)} in sales, the best day in the last 90 days.`,
       })
     }
     const weekly = rev.map((_, i) => (i >= 6 ? rev.slice(i - 6, i + 1).reduce((s, v) => s + v, 0) : null)).filter((v): v is number => v !== null)
@@ -118,6 +128,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
         periodStart: weekStart(today),
         title: '🏆 Record revenue week',
         message: `${client.name} did ${money(lastWeek)} in the last 7 days, its best week in the last 90 days (previous best ${money(priorWeekMax)}).`,
+        clientMessage: `🏆 *Record week!* The last 7 days brought in ${money(lastWeek)} in sales, the best week in the last 90 days.`,
       })
     }
   }
@@ -142,6 +153,9 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
         message:
           `${client.name}: "${e.adName ?? e.adId}" (${e.adsetName ?? e.campaignName ?? 'ad'}) is ${daysLive} days old and at ${roas.toFixed(2)}x blended ROAS ` +
           `vs ${accountRoas.toFixed(2)}x for the account (last 14 days: ${money(e.spend)} spend, ${salesOf(e).toFixed(0)} sales). Worth more budget or variations.`,
+        clientMessage:
+          `🚀 *A new ad is taking off.* "${e.adName ?? e.adId}" has brought in about ${money(revenueOf(e))} in sales from ${money(e.spend)} in ad spend ` +
+          `($${roas.toFixed(2)} back for every $1) in its first ${daysLive} days, well ahead of the account average ($${accountRoas.toFixed(2)}). We're looking at giving it more budget.`,
       })
     }
   }
@@ -200,6 +214,13 @@ export async function runSlackUpdates(): Promise<number> {
         else {
           await sendAlert(client.id, a.title, a.message)
           sent++
+          if (a.clientMessage) {
+            try {
+              await deliverClientMessage(client.id, a.clientMessage)
+            } catch (err) {
+              console.error(`[slackUpdates] client message failed for ${client.id}:`, (err as Error).message)
+            }
+          }
         }
       }
       if (reminders.length > 0) {

@@ -299,6 +299,22 @@ function clientBlock(p: PacePeriod, prev: PacePeriod, prevLabel: string): string
 
 // ---------- delivery ----------
 
+// Client-facing message outside the weekly update (goal hit, records, new
+// winning ad): straight to the client channel if auto-send is on, otherwise
+// posted on its own in the team channel to share. Same rule as the weekly
+// client update.
+export async function deliverClientMessage(clientId: string, text: string): Promise<'channel' | 'team' | 'skipped'> {
+  const cfg = await getSlackConfig(clientId)
+  if (cfg.clientUrl && cfg.clientAutoSend) {
+    await postSlack(cfg.clientUrl, text)
+    return 'channel'
+  }
+  if (!cfg.teamUrl) return 'skipped'
+  await postSlack(cfg.teamUrl, '👇 _Client-ready version below: use "Share message" to send it to the client channel._')
+  await postSlack(cfg.teamUrl, text)
+  return 'team'
+}
+
 export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: 'channel' | 'team' | 'skipped' }> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')

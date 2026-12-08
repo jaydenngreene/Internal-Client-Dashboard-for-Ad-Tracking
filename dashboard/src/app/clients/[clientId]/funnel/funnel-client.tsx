@@ -309,7 +309,7 @@ export function FunnelClient({ clientId }: { clientId: string }) {
                       label="Cart Abandonment"
                       value={formatPercent(mof.data!.cartAbandonmentRate)}
                       fromDate={mof.data!.from}
-                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} ${mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "people" : "carts"}, ~${formatCurrency(mof.data!.abandonedCartValue)} at avg order value${mof.data!.sessionSource === "shopify" ? " · from Shopify" : ""}`}
+                      sublabel={`${formatNumber(mof.data!.abandonedCartCount)} ${mof.data!.sessionSource === "kado" || !mof.data!.sessionSource ? "people" : "carts"}, ~${formatCurrency(mof.data!.abandonedCartValue)} at avg order value${mof.data!.boughtLaterPct ? ` · excludes ${formatPercent(mof.data!.boughtLaterPct)} who bought within 7 days (Shopify alone: ${formatPercent(mof.data!.rawCartAbandonmentRate ?? null)})` : ""}`}
                     />
                   </div>
                 );

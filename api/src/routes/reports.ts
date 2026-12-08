@@ -1,3 +1,4 @@
+import { getLateBuyShare } from '../lib/storefrontStats'
 import { FastifyInstance } from 'fastify'
 import { accessibleClientsWhere } from '../lib/access'
 import { db } from '../db'
@@ -874,8 +875,11 @@ export async function reportRoutes(app: FastifyInstance) {
       // Kado-only ranges keep the distinct-people count across the whole range;
       // once any Shopify day is in, add the per-day figures.
       const addToCartCount = sessionSource === 'kado' ? cartPeople.add_to_cart ?? 0 : sum((p) => p.addToCartCount)
-      const abandonedCartCount =
-        sessionSource === 'kado' ? Math.max(0, addToCartCount - orders) : sum((p) => p.abandonedCount)
+      // Shopify counts an add on Monday + purchase on Wednesday as abandoned;
+      // take out the share Kado saw come back and buy within 7 days.
+      const lateBuy = sessionSource === 'kado' ? null : await getLateBuyShare(clientId, from, to)
+      const rawAbandoned = sessionSource === 'kado' ? Math.max(0, addToCartCount - orders) : sum((p) => p.abandonedCount)
+      const abandonedCartCount = Math.round(rawAbandoned * (1 - (lateBuy?.share ?? 0)))
       const cartAbandonmentRate = addToCartCount > 0 ? (abandonedCartCount / addToCartCount) * 100 : null
       const initiateCheckoutCount = sum((p) => p.initiateCheckoutCount)
       const checkoutSource: 'shopify' | 'estimated' | 'mixed' =
@@ -922,6 +926,8 @@ export async function reportRoutes(app: FastifyInstance) {
         // likely worth, not the sum of every item ever added.
         abandonedCartValue: abandonedCartCount * aov,
         cartAbandonmentRate,
+        rawCartAbandonmentRate: lateBuy && addToCartCount > 0 ? (rawAbandoned / addToCartCount) * 100 : null,
+        boughtLaterPct: lateBuy?.share != null ? lateBuy.share * 100 : null,
         // Shopify's own figure is the headline whenever it's synced (more
         // accurate session counting); Kado's orders ÷ visits otherwise.
         conversionRate: shopify?.conversionRate ?? kadoConversionRate,

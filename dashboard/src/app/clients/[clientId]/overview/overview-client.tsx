@@ -476,7 +476,7 @@ function EcommerceSnapshotCard({
         />
         <SnapshotStat
           label="Cart Abandonment"
-          tooltip={data.sessionSource === "kado" || !data.sessionSource ? "Share of people who added to cart but didn't place an order in this range." : "From Shopify: share of sessions with an add to cart that didn't complete checkout."}
+          tooltip={data.sessionSource === "kado" || !data.sessionSource ? "Share of people who added to cart but didn't place an order in this range." : `From Shopify: sessions with an add to cart that didn't complete checkout${data.boughtLaterPct ? `, minus the ${formatPercent(data.boughtLaterPct)} Kado saw come back and buy within 7 days. Shopify alone: ${formatPercent(data.rawCartAbandonmentRate ?? null)}.` : "."}`}
           value={formatPercent(data.cartAbandonmentRate)}
           tone="negative"
         />

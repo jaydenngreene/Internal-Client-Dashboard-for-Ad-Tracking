@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
@@ -88,37 +89,9 @@ const aov = (p: PacePeriod) => (p.totals.orders > 0 ? p.totals.revenue / p.total
 
 // ---------- data ----------
 
-export async function getCartStats(clientId: string, from: string, to: string): Promise<{ addToCarts: number; abandoned: number; abandonRate: number | null }> {
-  // Same definitions as /reports/mof (2026-12-08): people who added to cart
-  // (bots excluded) vs orders in the same window.
-  const [carts, orders] = await Promise.all([
-    db.query<{ people: string }>(
-      `SELECT COUNT(DISTINCT s.visitor_id) AS people FROM cart_events ce JOIN sessions s ON s.id = ce.session_id
-       WHERE ce.client_id = $1 AND ce.event_type = 'add_to_cart' AND ce.created_at::date BETWEEN $2 AND $3
-         AND NOT COALESCE(s.is_suspected_bot, false)`,
-      [clientId, from, to]
-    ),
-    db.query<{ n: string }>(
-      `SELECT COUNT(*) AS n FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
-      [clientId, from, to]
-    ),
-  ])
-  // Shopify's own cart sessions when synced for the whole window (matches the
-  // dashboard), else Kado's people-vs-orders.
-  const { rows: sh } = await db.query<{ days: number; cart: number | null; done: number | null }>(
-    `SELECT COUNT(*)::int AS days, SUM(cart_sessions)::int AS cart, SUM(completed_sessions)::int AS done
-     FROM shopify_daily_sessions WHERE client_id = $1 AND date BETWEEN $2 AND $3 AND cart_sessions IS NOT NULL`,
-    [clientId, from, to]
-  )
-  const span = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1
-  if (sh[0].days >= span && sh[0].cart != null) {
-    const cart = sh[0].cart
-    const abandoned = Math.max(0, cart - (sh[0].done ?? 0))
-    return { addToCarts: cart, abandoned, abandonRate: cart > 0 ? (abandoned / cart) * 100 : null }
-  }
-  const addToCarts = Number(carts.rows[0].people)
-  const ab = Math.max(0, addToCarts - Number(orders.rows[0].n))
-  return { addToCarts, abandoned: ab, abandonRate: addToCarts > 0 ? (ab / addToCarts) * 100 : null }
+export async function getCartStats(clientId: string, from: string, to: string): Promise<StorefrontStats & { abandonRate: number | null }> {
+  // Same numbers as the dashboard: Shopify's when synced, else Kado's.
+  return getStorefrontStats(clientId, from, to)
 }
 
 interface AdLine {
@@ -219,8 +192,15 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}  ·  Blended ROAS: *${roasX(w.blendedRoas)}* (was ${roasX(pw.blendedRoas)})`)
   t.push(`• Orders: ${count(w.totals.orders)}${delta(week.change.orders)}  ·  AOV: ${aov(w) !== null ? money(aov(w)!) : 'n/a'}`)
   t.push(`• New customers: ${count(w.totals.newCustomers)}${delta(week.change.newCustomers)}  ·  Returning: ${count(w.totals.returningCustomers)}${delta(week.change.returningCustomers)}`)
+  const pct1 = (v: number | null) => (v === null ? 'n/a' : `${v.toFixed(v < 10 ? 2 : 0)}%`)
   t.push(
-    `• People adding to cart: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}  ·  Cart abandonment: ${cart.abandonRate !== null ? `${cart.abandonRate.toFixed(0)}%` : 'n/a'}${prevCart.abandonRate !== null ? ` (was ${prevCart.abandonRate.toFixed(0)}%)` : ''}`
+    `• ${cart.source === 'shopify' ? 'Sessions (Shopify)' : 'Sessions'}: ${count(cart.sessions)}${delta(pctChange(cart.sessions, prevCart.sessions))}  ·  Conversion rate: *${pct1(cart.conversionRate)}*${prevCart.conversionRate !== null ? ` (was ${pct1(prevCart.conversionRate)})` : ''}`
+  )
+  t.push(
+    `• ${cart.source === 'shopify' ? 'Sessions with add to cart' : 'People adding to cart'}: ${count(cart.addToCarts)}${delta(pctChange(cart.addToCarts, prevCart.addToCarts))}${cart.checkouts !== null ? `  ·  Reached checkout: ${count(cart.checkouts)}` : ''}`
+  )
+  t.push(
+    `• Cart abandonment: *${cart.abandonRate !== null ? `${cart.abandonRate.toFixed(0)}%` : 'n/a'}*${prevCart.abandonRate !== null ? ` (was ${prevCart.abandonRate.toFixed(0)}%)` : ''}${cart.boughtLaterPct !== null && cart.boughtLaterPct > 0 ? `  ·  ${cart.boughtLaterPct.toFixed(0)}% of abandoned carts came back and bought within 7 days (not counted as abandoned)` : ''}`
   )
   const tr = week.trend
   const trendWord = (v: number | null) => {

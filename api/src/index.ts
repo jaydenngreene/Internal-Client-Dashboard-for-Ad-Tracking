@@ -24,6 +24,7 @@ import { customersAiWebhookRoutes } from './routes/webhooks/customersAi'
 import { tagWebhookRoutes } from './routes/webhooks/tags'
 import { clientRoutes } from './routes/clients'
 import { reportRoutes } from './routes/reports'
+import { agentRoutes } from './routes/agents'
 import { campaignDetailRoutes } from './routes/campaignDetail'
 import { dniRoutes } from './routes/dni'
 import { callRoutes } from './routes/calls'
@@ -257,6 +258,17 @@ app.register(
     instance.register(reportRoutes)
   },
   { prefix: '/api/v1' }
+)
+
+// Agent API for the GCG overnight cloud agents: its own key (AGENT_API_KEY),
+// read-only data plus posting to a client's team channel or #dev-internal.
+// See routes/agents.ts.
+app.register(
+  async (instance) => {
+    instance.addHook('onRequest', requireDashboardOrigin)
+    instance.register(agentRoutes)
+  },
+  { prefix: '/api/v1/agents' }
 )
 
 const start = async () => {

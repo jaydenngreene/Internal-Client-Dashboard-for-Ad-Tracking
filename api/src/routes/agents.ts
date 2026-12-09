@@ -1,0 +1,218 @@
+import { timingSafeEqual } from 'node:crypto'
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { db } from '../db'
+import { getPaceReport } from '../lib/pace'
+import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
+import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
+import { postColored, SLACK_COLORS } from '../lib/slackPost'
+
+// Agent API (2026-12-09), mounted at /api/v1/agents. Used by the GCG overnight
+// cloud agents (repo jaydenngreene/gcg-agents): daily brief, data health
+// check, bug-fix pass. Separate key (AGENT_API_KEY) from API_SECRET so agent
+// access can be revoked on its own.
+//
+// Read-only except for posting to Slack, and posting is limited on purpose:
+// a client's TEAM channel (never the client-facing one) or #dev-internal.
+// Webhook URLs never leave the server.
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const MAX_TITLE = 300
+const MAX_BODY = 12000
+
+export type ColorKey = keyof typeof SLACK_COLORS
+
+function keyMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+export async function requireAgentKey(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const expected = process.env.AGENT_API_KEY
+  const header = req.headers.authorization
+  const given = header?.startsWith('Bearer ') ? header.slice(7) : ''
+  // Unset key = agent API off. Short keys are refused so a typo'd env var
+  // can't leave it guessable.
+  if (!expected || expected.length < 32 || !given || !keyMatches(given, expected)) {
+    return reply.code(401).send({ error: 'Unauthorized' })
+  }
+}
+
+interface PostBody {
+  color?: string
+  title?: string
+  body?: string
+}
+
+export function validatePost(b: PostBody | undefined): { ok: true; color: string; title: string; body: string } | { ok: false; error: string } {
+  if (!b || typeof b.body !== 'string' || !b.body.trim()) return { ok: false, error: 'body required' }
+  if (typeof b.color !== 'string' || !(b.color in SLACK_COLORS)) {
+    return { ok: false, error: `color must be one of: ${Object.keys(SLACK_COLORS).join(', ')}` }
+  }
+  const title = typeof b.title === 'string' ? b.title.trim() : ''
+  if (title.length > MAX_TITLE) return { ok: false, error: `title over ${MAX_TITLE} chars` }
+  if (b.body.length > MAX_BODY) return { ok: false, error: `body over ${MAX_BODY} chars` }
+  return { ok: true, color: SLACK_COLORS[b.color as ColorKey], title, body: b.body }
+}
+
+function adRow(e: Parameters<typeof revenueOf>[0]) {
+  const ctr = e.impressions > 0 ? (e.clicks / e.impressions) * 100 : null
+  return {
+    name: e.adName ?? e.adId ?? '(unnamed ad)',
+    adId: e.adId,
+    platform: e.platform,
+    campaign: e.campaignName,
+    adset: e.adsetName,
+    spend: round(e.spend),
+    revenue: round(revenueOf(e)),
+    purchases: round(salesOf(e), 1),
+    roas: nullableRound(roasOf(e)),
+    costPerPurchase: nullableRound(cpaOf(e)),
+    impressions: e.impressions,
+    clicks: e.clicks,
+    ctrPct: nullableRound(ctr),
+    frequency: nullableRound(e.avgFrequency),
+  }
+}
+
+const round = (v: number, dp = 2) => Math.round(v * 10 ** dp) / 10 ** dp
+const nullableRound = (v: number | null) => (v === null || !Number.isFinite(v) ? null : round(v))
+
+async function topAds(clientId: string, from: string, to: string, limit: number) {
+  const perf = await getWindowPerformance(clientId, from, to)
+  return {
+    storeRevenue: round(perf.storeRevenue),
+    storeOrders: perf.storeOrders,
+    ads: [...perf.ads.values()]
+      .filter((e) => e.spend > 0 || revenueOf(e) > 0)
+      .sort((a, b) => b.spend - a.spend)
+      .slice(0, limit)
+      .map(adRow),
+  }
+}
+
+export async function agentRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', requireAgentKey)
+
+  app.get('/clients', async (_req, reply) => {
+    const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean }>(
+      `SELECT c.id, c.name, c.timezone,
+              NULLIF(TRIM(ci.config->>'slack_webhook_url'), '') IS NOT NULL AS has_team_channel
+       FROM clients c
+       LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+       ORDER BY c.name`
+    )
+    return reply.send(rows)
+  })
+
+  // Everything a morning brief needs for one client, as raw numbers.
+  app.get<{ Params: { id: string }; Querystring: { date?: string } }>('/clients/:id/daily', async (req, reply) => {
+    const { rows } = await db.query<{ name: string; timezone: string | null }>(
+      `SELECT name, timezone FROM clients WHERE id = $1`,
+      [req.params.id]
+    )
+    const client = rows[0]
+    if (!client) return reply.code(404).send({ error: 'Client not found' })
+    if (req.query.date !== undefined && !DATE_RE.test(req.query.date)) {
+      return reply.code(400).send({ error: 'date must be YYYY-MM-DD' })
+    }
+    const id = req.params.id
+    const day = req.query.date ?? addDays(todayIn(client.timezone), -1)
+    const weekFrom = addDays(day, -6)
+    const monthStart = `${day.slice(0, 7)}-01`
+
+    const [dayPace, weekPace, monthPace, dayAds, weekAds, dayCart, weekCart, recs, tracking] = await Promise.all([
+      getPaceReport(id, day, day, 'days'),
+      getPaceReport(id, weekFrom, day, 'days'),
+      getPaceReport(id, monthStart, day, 'months'),
+      topAds(id, day, day, 10),
+      topAds(id, weekFrom, day, 15),
+      getCartStats(id, day, day),
+      getCartStats(id, weekFrom, day),
+      db.query<{ kind: string; n: string }>(
+        `SELECT 'pause' AS kind, COUNT(*) n FROM pause_candidates WHERE client_id = $1 AND status = 'pending'
+         UNION ALL SELECT 'budget', COUNT(*) FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'
+         UNION ALL SELECT 'fatigue', COUNT(*) FROM creative_fatigue_signals WHERE client_id = $1 AND status = 'active'`,
+        [id]
+      ),
+      db.query<{ signal_type: string; platform: string | null; severity: string; message: string; created_at: string }>(
+        `SELECT signal_type, platform, severity, message, created_at FROM tracking_health_signals
+         WHERE client_id = $1 AND status = 'active' AND created_at > NOW() - INTERVAL '7 days'
+         ORDER BY severity, created_at`,
+        [id]
+      ),
+    ])
+
+    const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
+      current: p.current,
+      previous: p.previous,
+      changePct: p.change,
+    })
+
+    return reply.send({
+      client: { id, name: client.name, timezone: client.timezone },
+      date: day,
+      notes: [
+        'Revenue and ROAS are blended (store revenue / ad spend). Ad-level revenue and purchases are scaled to match store totals.',
+        'yesterday.previous is the day before; last7Days.previous is the 7 days before that.',
+        'An ad with little spend has not been tested; do not call it a loser.',
+      ],
+      yesterday: { ...pace(dayPace), store: dayCart, ads: dayAds },
+      last7Days: { ...pace(weekPace), store: weekCart, ads: weekAds },
+      monthToDate: { current: monthPace.current, goal: monthPace.goal },
+      openRecommendations: Object.fromEntries(recs.rows.map((r) => [r.kind, Number(r.n)])),
+      trackingProblems: tracking.rows,
+    })
+  })
+
+  // Is the data pipeline working? System jobs plus per-client freshness.
+  app.get('/health', async (_req, reply) => {
+    const [jobs, clients] = await Promise.all([
+      db.query(
+        `SELECT j.job_name, j.status, j.error, j.started_at, j.finished_at,
+                (SELECT COUNT(*) FROM job_runs f WHERE f.job_name = j.job_name AND f.status = 'failure'
+                   AND f.finished_at > NOW() - INTERVAL '24 hours')::int AS failures_24h
+         FROM (SELECT DISTINCT ON (job_name) * FROM job_runs ORDER BY job_name, finished_at DESC) j
+         ORDER BY j.job_name`
+      ),
+      db.query(
+        `SELECT c.id, c.name, c.timezone,
+                (SELECT MAX(started_at) FROM sessions s WHERE s.client_id = c.id) AS last_session_at,
+                (SELECT MAX(purchased_at) FROM purchases p WHERE p.client_id = c.id) AS last_purchase_at,
+                (SELECT COALESCE(json_agg(json_build_object('platform', platform, 'last_date', last_date, 'spend_last_3_days', spend3)), '[]'::json)
+                   FROM (SELECT platform, MAX(date) AS last_date,
+                                SUM(spend) FILTER (WHERE date > CURRENT_DATE - 3) AS spend3
+                         FROM ad_costs a WHERE a.client_id = c.id GROUP BY platform) x) AS ad_cost_sync,
+                (SELECT COALESCE(json_agg(json_build_object('signal_type', signal_type, 'platform', platform, 'severity', severity,
+                                                            'message', message, 'created_at', created_at) ORDER BY created_at DESC), '[]'::json)
+                   FROM tracking_health_signals t
+                   WHERE t.client_id = c.id AND t.status = 'active' AND t.created_at > NOW() - INTERVAL '7 days') AS tracking_problems,
+                NULLIF(TRIM(ci.config->>'slack_webhook_url'), '') IS NOT NULL AS has_team_channel
+         FROM clients c
+         LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+         ORDER BY c.name`
+      ),
+    ])
+    return reply.send({ now: new Date().toISOString(), jobs: jobs.rows, clients: clients.rows })
+  })
+
+  // Post to the client's TEAM channel only. There is deliberately no way to
+  // reach the client-facing channel from here.
+  app.post<{ Params: { id: string }; Body: PostBody }>('/clients/:id/post', async (req, reply) => {
+    const v = validatePost(req.body)
+    if (!v.ok) return reply.code(400).send({ error: v.error })
+    const { teamUrl } = await getSlackConfig(req.params.id)
+    if (!teamUrl) return reply.code(409).send({ error: 'No team channel webhook set for this client' })
+    await postColored(teamUrl, { color: v.color, title: v.title || undefined, body: v.body })
+    return reply.send({ posted: 'team' })
+  })
+
+  app.post<{ Body: PostBody }>('/dev/post', async (req, reply) => {
+    const v = validatePost(req.body)
+    if (!v.ok) return reply.code(400).send({ error: v.error })
+    const url = process.env.SLACK_DEV_WEBHOOK_URL
+    if (!url) return reply.code(409).send({ error: 'SLACK_DEV_WEBHOOK_URL not set' })
+    await postColored(url, { color: v.color, title: v.title || undefined, body: v.body })
+    return reply.send({ posted: 'dev' })
+  })
+}

@@ -50,6 +50,7 @@ export interface AuthUser {
   totp_enabled?: boolean;
   first_name?: string | null;
   last_name?: string | null;
+  username?: string | null;
 }
 
 // Step 55 — a login now returns either a real session directly, or (if the
@@ -154,6 +155,7 @@ export function updateMe(body: {
   agency_logo_url?: string | null;
   first_name?: string;
   last_name?: string;
+  username?: string | null;
 }): Promise<AuthUser> {
   return apiRequest(`${API_URL}/auth/me`, {
     method: "PATCH",

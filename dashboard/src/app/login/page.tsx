@@ -134,12 +134,28 @@ export default function LoginPage() {
               }}
             >
               <div className="flex flex-col gap-1">
-                <FieldLabel>Email</FieldLabel>
-                <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                <FieldLabel>Email or username</FieldLabel>
+                <Input
+                  type="text"
+                  name="username"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
               </div>
               <div className="flex flex-col gap-1">
                 <FieldLabel>Password</FieldLabel>
-                <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                <Input
+                  type="password"
+                  name="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
               </div>
               {mutation.isError && <p className="text-xs text-status-critical">{(mutation.error as Error).message}</p>}
               <Button type="submit" disabled={mutation.isPending}>

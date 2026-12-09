@@ -195,6 +195,7 @@ function ProfileSection({
   emailVerified,
   firstName: initialFirst,
   lastName: initialLast,
+  username: initialUsername,
 }: {
   agencyName: string;
   agencyLogoUrl: string | null;
@@ -202,8 +203,10 @@ function ProfileSection({
   emailVerified: boolean;
   firstName: string;
   lastName: string;
+  username: string;
 }) {
   const queryClient = useQueryClient();
+  const [username, setUsername] = useState(initialUsername);
   const [firstName, setFirstName] = useState(initialFirst);
   const [lastName, setLastName] = useState(initialLast);
   const [name, setName] = useState(agencyName);
@@ -229,6 +232,10 @@ function ProfileSection({
     onSuccess: invalidate,
   });
   const resendMutation = useMutation({ mutationFn: resendVerificationEmail });
+  const usernameMutation = useMutation({
+    mutationFn: () => updateMe({ username: username.trim() }),
+    onSuccess: invalidate,
+  });
 
   return (
     <Card className="px-4">
@@ -290,6 +297,32 @@ function ProfileSection({
           </Badge>
         </div>
         {emailMutation.isError && <p className="text-xs text-status-critical">{(emailMutation.error as Error).message}</p>}
+
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex flex-col gap-1">
+            <FieldLabel>Username</FieldLabel>
+            <Input
+              className="w-64"
+              value={username}
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="e.g. jayden"
+              onChange={(e) => setUsername(e.target.value.toLowerCase())}
+            />
+          </div>
+          <Button
+            size="sm"
+            disabled={username.trim() === initialUsername || usernameMutation.isPending}
+            onClick={() => usernameMutation.mutate()}
+          >
+            Save
+          </Button>
+          {usernameMutation.isSuccess && <span className="text-xs text-status-good">Saved.</span>}
+        </div>
+        <p className="-mt-2 text-xs text-muted-foreground">
+          Log in with this or your email. 3-30 characters: letters, numbers, dots, dashes or underscores. Leave blank to remove it.
+        </p>
+        {usernameMutation.isError && <p className="text-xs text-status-critical">{(usernameMutation.error as Error).message}</p>}
         {!emailVerified && (
           <div className="flex items-center gap-2">
             <Button size="xs" variant="outline" disabled={resendMutation.isPending} onClick={() => resendMutation.mutate()}>
@@ -441,6 +474,7 @@ export function AccountClient() {
             emailVerified={me.email_verified}
             firstName={me.first_name ?? ""}
             lastName={me.last_name ?? ""}
+            username={me.username ?? ""}
           />
           <PasswordSection />
           <MfaSection enabled={!!me.totp_enabled} onChanged={() => queryClient.invalidateQueries({ queryKey: ["me"] })} />

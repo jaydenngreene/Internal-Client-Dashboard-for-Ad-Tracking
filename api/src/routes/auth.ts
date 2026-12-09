@@ -38,6 +38,7 @@ const AUTH_RATE_LIMIT = { rateLimit: { max: 10, timeWindow: '15 minutes' } }
 // admin-secret-gated one — the smaller the attack surface, the better for something
 // meant to be reachable from the internet with only a login form in front of it.
 export async function authRoutes(app: FastifyInstance) {
+  // `email` is the login box: an email address OR a username (no "@").
   app.post<{ Body: { email: string; password: string } }>(
     '/auth/login',
     { config: AUTH_RATE_LIMIT },
@@ -45,7 +46,7 @@ export async function authRoutes(app: FastifyInstance) {
     const email = req.body.email?.toLowerCase().trim()
     const { password } = req.body
     if (!email || !password) {
-      return reply.code(400).send({ error: 'email and password required' })
+      return reply.code(400).send({ error: 'Email or username and password required' })
     }
 
     const { rows } = await db.query<{
@@ -57,14 +58,14 @@ export async function authRoutes(app: FastifyInstance) {
       totp_enabled: boolean
       first_name: string | null
       last_name: string | null
-    }>('SELECT id, email, password_hash, agency_name, email_verified, totp_enabled, first_name, last_name FROM users WHERE email = $1', [email])
+    }>('SELECT id, email, password_hash, agency_name, email_verified, totp_enabled, first_name, last_name FROM users WHERE ' + (email.includes('@') ? 'email' : 'username') + ' = $1', [email])
     const user = rows[0]
     // Deliberately identical error for "no such user" and "wrong password" — a
     // distinct message for one vs the other would let an attacker enumerate which
     // emails have accounts.
     if (!user || !(await verifyPassword(password, user.password_hash))) {
       await logAction({ userId: user?.id ?? null, clientId: null, method: 'POST', route: '/auth/login', statusCode: 401, details: `failed login attempt for ${email}`, ip: req.ip })
-      return reply.code(401).send({ error: 'Invalid email or password' })
+      return reply.code(401).send({ error: 'Invalid email/username or password' })
     }
 
     // Step 55 — password checked out, but if 2FA is on, the real session token
@@ -267,8 +268,9 @@ export async function authRoutes(app: FastifyInstance) {
       totp_enabled: boolean
       first_name: string | null
       last_name: string | null
+      username: string | null
     }>(
-      'SELECT id, email, agency_name, agency_logo_url, email_verified, totp_enabled, first_name, last_name FROM users WHERE id = $1',
+      'SELECT id, email, agency_name, agency_logo_url, email_verified, totp_enabled, first_name, last_name, username FROM users WHERE id = $1',
       [req.userId]
     )
     if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
@@ -288,7 +290,7 @@ export async function authRoutes(app: FastifyInstance) {
   // Update account-level profile fields. Deliberately separate from /auth/password
   // below — changing your agency name shouldn't require re-typing your password,
   // and vice versa.
-  app.patch<{ Body: { agency_name?: string; email?: string; agency_logo_url?: string | null; first_name?: string; last_name?: string } }>(
+  app.patch<{ Body: { agency_name?: string; email?: string; agency_logo_url?: string | null; first_name?: string; last_name?: string; username?: string | null } }>(
     '/auth/me',
     { preHandler: authenticate },
     async (req, reply) => {
@@ -305,7 +307,17 @@ export async function authRoutes(app: FastifyInstance) {
       if ((firstName && firstName.length > 100) || (lastName && lastName.length > 100)) {
         return reply.code(400).send({ error: 'Names must be 100 characters or fewer' })
       }
-      if (!agencyName && !email && !hasLogoUpdate && !firstName && !lastName) {
+      // Present (even blank) = update; blank clears it.
+      const hasUsernameUpdate = req.body.username !== undefined
+      const username = hasUsernameUpdate ? req.body.username?.trim().toLowerCase() || null : null
+      if (username && !/^[a-z0-9._-]{3,30}$/.test(username)) {
+        return reply.code(400).send({ error: 'Usernames are 3-30 characters: letters, numbers, dots, dashes or underscores' })
+      }
+      if (username) {
+        const { rows: taken } = await db.query('SELECT 1 FROM users WHERE username = $1 AND id != $2', [username, req.userId])
+        if (taken.length > 0) return reply.code(409).send({ error: 'That username is taken' })
+      }
+      if (!agencyName && !email && !hasLogoUpdate && !firstName && !lastName && !hasUsernameUpdate) {
         return reply.code(400).send({ error: 'Nothing to update' })
       }
       if (agencyName && agencyName.length > AGENCY_NAME_MAX_LENGTH) {
@@ -336,6 +348,7 @@ export async function authRoutes(app: FastifyInstance) {
         email_verified: boolean
         first_name: string | null
         last_name: string | null
+        username: string | null
       }>(
         `UPDATE users
          SET agency_name = COALESCE($1, agency_name),
@@ -343,10 +356,11 @@ export async function authRoutes(app: FastifyInstance) {
              email_verified = CASE WHEN $2::text IS NOT NULL THEN false ELSE email_verified END,
              agency_logo_url = CASE WHEN $4 THEN $5 ELSE agency_logo_url END,
              first_name = COALESCE($6, first_name),
-             last_name = COALESCE($7, last_name)
+             last_name = COALESCE($7, last_name),
+             username = CASE WHEN $8 THEN $9 ELSE username END
          WHERE id = $3
-         RETURNING id, email, agency_name, agency_logo_url, email_verified, first_name, last_name`,
-        [agencyName ?? null, email ?? null, req.userId, hasLogoUpdate, agencyLogoUrl ?? null, firstName || null, lastName || null]
+         RETURNING id, email, agency_name, agency_logo_url, email_verified, first_name, last_name, username`,
+        [agencyName ?? null, email ?? null, req.userId, hasLogoUpdate, agencyLogoUrl ?? null, firstName || null, lastName || null, hasUsernameUpdate, username]
       )
       const updated = rows[0]
       if (email) {

@@ -191,3 +191,8 @@
     --status-critical: #d03b3b;
   }
 }
+/* Installed app (viewport-fit=cover): keep content clear of the notch,
+   rounded corners and the home indicator. All zero in a normal browser tab. */
+body {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}

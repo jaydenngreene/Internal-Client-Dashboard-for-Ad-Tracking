@@ -1,9 +1,10 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { QueryProvider } from "@/lib/query-provider";
 import { AppShell } from "@/components/app-shell";
 import { ThemeProvider } from "@/components/theme-provider";
+import { InstallAppPrompt } from "@/components/install-app-prompt";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -18,6 +19,22 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Kado",
   description: "Full-funnel ad attribution and ROAS reporting",
+  applicationName: "Kado",
+  // Home-screen app on iOS: opens full screen, no Safari bars.
+  appleWebApp: { capable: true, title: "Kado", statusBarStyle: "default" },
+  icons: { apple: [{ url: "/icons/apple-touch-icon-180.png", sizes: "180x180", type: "image/png" }] },
+  // Next emits the newer `mobile-web-app-capable`; older iOS versions only
+  // read the apple-prefixed tag.
+  other: { "apple-mobile-web-app-capable": "yes" },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  // Lets the app use the full screen on notched phones; globals.css pads
+  // the page by the safe-area insets so nothing sits under the notch/home bar.
+  viewportFit: "cover",
+  themeColor: "#0a0e17",
 };
 
 export default function RootLayout({
@@ -36,6 +53,7 @@ export default function RootLayout({
           <QueryProvider>
             <AppShell>{children}</AppShell>
           </QueryProvider>
+          <InstallAppPrompt />
         </ThemeProvider>
       </body>
     </html>

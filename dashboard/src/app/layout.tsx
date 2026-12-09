@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   description: "Full-funnel ad attribution and ROAS reporting",
   applicationName: "Kado",
   // Home-screen app on iOS: opens full screen, no Safari bars.
-  appleWebApp: { capable: true, title: "Kado", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "Kado", statusBarStyle: "black-translucent" },
   icons: { apple: [{ url: "/icons/apple-touch-icon-180.png", sizes: "180x180", type: "image/png" }] },
   // Next emits the newer `mobile-web-app-capable`; older iOS versions only
   // read the apple-prefixed tag.

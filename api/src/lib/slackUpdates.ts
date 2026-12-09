@@ -395,10 +395,13 @@ export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean 
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildWeeklyUpdate(clientId)
   const testTag = opts.test ? '🧪 *TEST* (only posted here)\n' : ''
-  await postSlack(cfg.teamUrl, testTag + u.team, u.teamImages)
+  // Scheduled updates @channel everyone in the channel (team side: everyone
+  // with access; client side: the client). Tests never ping anyone.
+  const ping = opts.test ? '' : '<!channel> '
+  await postSlack(cfg.teamUrl, testTag + ping + u.team, u.teamImages)
   // A test never posts to the client's channel.
   if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    await postSlack(cfg.clientUrl, u.client, u.clientImages)
+    await postSlack(cfg.clientUrl, ping + u.client, u.clientImages)
     await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
     return { team: true, client: 'channel' }
   }

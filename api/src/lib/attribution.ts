@@ -130,10 +130,12 @@ export async function recomputeAttributionForClient(clientId: string): Promise<{
     phone: string | null
     purchased_at: string
     total: string
+    revenue: string
+    refunded: boolean
     current_model: string
     synthetic_visitor: string | null
   }>(
-    `SELECT p.id, p.email, p.phone, p.purchased_at, SUM(a.attributed_revenue) AS total, MIN(a.model) AS current_model,
+    `SELECT p.id, p.email, p.phone, p.purchased_at, SUM(a.attributed_revenue) AS total, p.revenue, p.refunded, MIN(a.model) AS current_model,
             MIN(v.id::text) FILTER (WHERE v.anonymous_id LIKE 'shopify-journey:%' OR v.anonymous_id LIKE 'shopify-landing-site:%' OR v.anonymous_id LIKE 'shopify-channel:%') AS synthetic_visitor
      FROM purchases p
      JOIN attributions a ON a.purchase_id = p.id
@@ -184,7 +186,9 @@ export async function recomputeAttributionForClient(clientId: string): Promise<{
       touches = rows
     }
 
-    const total = parseFloat(p.total)
+    // The order's current revenue (already net of partial refunds); a fully
+    // refunded order keeps whatever is left on its credit.
+    const total = p.refunded ? parseFloat(p.total) : parseFloat(p.revenue)
     const split = splitCredit(model, touches, purchaseTime)
     const conn = await db.connect()
     try {
@@ -233,13 +237,19 @@ export async function creditTouches(
 
   const creditedTouches = splitCredit(model, sessionRows, purchaseTime)
 
+  // ON CONFLICT: two attribution runs for the same order at the same moment
+  // (live webhook + retroactive identify) used to double its credit.
+  let inserted = 0
   for (const { session, fraction } of creditedTouches) {
-    await db.query(
+    const res = await db.query(
       `INSERT INTO attributions (client_id, purchase_id, session_id, model, credit_fraction, attributed_revenue)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (purchase_id, session_id) DO NOTHING`,
       [clientId, purchaseId, session.id, model, fraction, revenue * fraction]
     )
+    inserted += res.rowCount ?? 0
   }
+  if (inserted === 0) return model
 
   if (opts.ltvAlreadyCounted) {
     // The purchase was already in customer_ltv (credited to a non-ad visit);

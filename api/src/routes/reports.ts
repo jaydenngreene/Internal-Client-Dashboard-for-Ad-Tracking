@@ -123,6 +123,8 @@ interface SpendRow {
   cost: string
   impressions: string
   clicks: string
+  platform_purchases?: string | null
+  platform_value?: string | null
 }
 
 // Custom Costs (Step 26) have no campaign/ad structure, just a free-text label — they
@@ -132,13 +134,14 @@ interface SpendRow {
 function getSpendByCampaign(clientId: string, from: string, to: string) {
   return db.query<SpendRow>(
     `SELECT campaign_id, campaign_name, platform,
-            SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks
+            SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks,
+            SUM(platform_purchases) AS platform_purchases, SUM(platform_purchase_value) AS platform_value
      FROM ad_costs
      WHERE client_id = $1 AND date BETWEEN $2 AND $3
      GROUP BY campaign_id, campaign_name, platform
      UNION ALL
      SELECT NULL AS campaign_id, platform_label AS campaign_name, platform_label AS platform,
-            SUM(spend) AS cost, 0 AS impressions, 0 AS clicks
+            SUM(spend) AS cost, 0 AS impressions, 0 AS clicks, NULL AS platform_purchases, NULL AS platform_value
      FROM custom_costs
      WHERE client_id = $1 AND date BETWEEN $2 AND $3
      GROUP BY platform_label`,
@@ -190,13 +193,14 @@ function getRevenueByCampaign(clientId: string, from: string, to: string) {
 // Strip a trailing "_ads" and lowercase both sides so 'facebook_ads' and
 // 'facebook' merge into one row instead of showing up as two.
 function getSpendBySource(clientId: string, from: string, to: string) {
-  return db.query<{ platform: string; cost: string; impressions: string; clicks: string }>(
-    `SELECT platform, SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks
+  return db.query<{ platform: string; cost: string; impressions: string; clicks: string; platform_purchases: string | null; platform_value: string | null }>(
+    `SELECT platform, SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks,
+            SUM(platform_purchases) AS platform_purchases, SUM(platform_purchase_value) AS platform_value
      FROM ad_costs
      WHERE client_id = $1 AND date BETWEEN $2 AND $3
      GROUP BY platform
      UNION ALL
-     SELECT platform_label AS platform, SUM(spend) AS cost, 0 AS impressions, 0 AS clicks
+     SELECT platform_label AS platform, SUM(spend) AS cost, 0 AS impressions, 0 AS clicks, NULL AS platform_purchases, NULL AS platform_value
      FROM custom_costs
      WHERE client_id = $1 AND date BETWEEN $2 AND $3
      GROUP BY platform_label`,
@@ -289,9 +293,12 @@ function getSpendByCreative(clientId: string, from: string, to: string) {
     cost: string
     impressions: string
     clicks: string
+    platform_purchases: string | null
+    platform_value: string | null
   }>(
     `SELECT ad_id, ad_name, campaign_name, platform,
-            SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks
+            SUM(spend) AS cost, SUM(impressions) AS impressions, SUM(clicks) AS clicks,
+            SUM(platform_purchases) AS platform_purchases, SUM(platform_purchase_value) AS platform_value
      FROM ad_costs
      WHERE client_id = $1 AND date BETWEEN $2 AND $3
      GROUP BY ad_id, ad_name, campaign_name, platform`,
@@ -1765,6 +1772,10 @@ export async function reportRoutes(app: FastifyInstance) {
         leads: number
         sales: number
         revenue: number
+        // The ad platform's own reported purchases / value (null = platform
+        // doesn't report it, e.g. custom costs or non-Meta platforms today).
+        platformPurchases: number | null
+        platformRevenue: number | null
       }
 
       const rows = new Map<string, Row>()
@@ -1795,6 +1806,8 @@ export async function reportRoutes(app: FastifyInstance) {
             leads: 0,
             sales: 0,
             revenue: 0,
+            platformPurchases: null,
+            platformRevenue: null,
           }
           rows.set(key, row)
         }
@@ -1822,6 +1835,10 @@ export async function reportRoutes(app: FastifyInstance) {
         row.cost = parseFloat(r.cost)
         row.impressions = parseInt((r as { impressions: string }).impressions ?? '0', 10)
         row.clicks = parseInt((r as { clicks: string }).clicks ?? '0', 10)
+        const pr = r as { platform_purchases?: string | null; platform_value?: string | null }
+        // Assigned like cost above (same row-per-key rule), so the two always line up.
+        row.platformPurchases = pr.platform_purchases != null ? parseInt(pr.platform_purchases, 10) : null
+        row.platformRevenue = pr.platform_value != null ? parseFloat(pr.platform_value) : null
         if (idValue) {
           const idKey = buildKey(idValue, platform)
           if (idKey !== key) idIndex.set(idKey, row)
@@ -1956,6 +1973,7 @@ export async function reportRoutes(app: FastifyInstance) {
           aov: r.sales > 0 ? r.revenue / r.sales : null,
           profit: r.revenue - r.cost,
           roas: r.cost > 0 ? r.revenue / r.cost : null,
+          platformRoas: r.cost > 0 && r.platformRevenue != null ? r.platformRevenue / r.cost : null,
           ctr: r.impressions > 0 ? (r.clicks / r.impressions) * 100 : null,
           cpc: r.clicks > 0 ? r.cost / r.clicks : null,
           matched: r.cost > 0,

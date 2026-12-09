@@ -29,6 +29,10 @@ interface FacebookInsightRow {
   video_p50_watched_actions?: FacebookActionValue[]
   video_p75_watched_actions?: FacebookActionValue[]
   video_p100_watched_actions?: FacebookActionValue[]
+  // Meta's own reported purchases (count) and purchase value, per its
+  // attribution setting (default 7-day click / 1-day view).
+  actions?: FacebookActionValue[]
+  action_values?: FacebookActionValue[]
 }
 
 function sumActionValues(actions?: FacebookActionValue[]): number | null {
@@ -256,7 +260,8 @@ export async function fetchFacebookAdCosts(
     `&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}` +
     `&fields=${encodeURIComponent(
       'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,frequency,' +
-        'video_play_actions,video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions'
+        'video_play_actions,video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions,' +
+        'actions,action_values'
     )}` +
     `&limit=500` +
     `&access_token=${encodeURIComponent(accessToken)}`
@@ -287,6 +292,8 @@ export async function fetchFacebookAdCosts(
         video_p50_watched: sumActionValues(r.video_p50_watched_actions),
         video_p75_watched: sumActionValues(r.video_p75_watched_actions),
         video_p100_watched: sumActionValues(r.video_p100_watched_actions),
+        platform_purchases: purchaseCount(r.actions),
+        platform_purchase_value: purchaseValue(r.action_values),
       })
     }
 
@@ -353,6 +360,15 @@ function purchaseCount(actions?: FacebookActionValue[]): number {
   if (omni) return parseInt(omni.value, 10) || 0
   const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_purchase')
   return pixel ? parseInt(pixel.value, 10) || 0 : 0
+}
+
+// Same omni-first rule as purchaseCount, for the purchase value.
+function purchaseValue(values?: FacebookActionValue[]): number {
+  if (!values || values.length === 0) return 0
+  const omni = values.find((a) => a.action_type === 'omni_purchase')
+  if (omni) return parseFloat(omni.value) || 0
+  const pixel = values.find((a) => a.action_type === 'offsite_conversion.fb_pixel_purchase')
+  return pixel ? parseFloat(pixel.value) || 0 : 0
 }
 
 // The `breakdowns` query param sent to Meta — NOT the same as the value read

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { PlatformIcon, isAdPlatform } from "@/components/platform-icon";
 import { FunnelRow } from "@/lib/api";
 import { formatCurrency, formatNumber, formatRoas, formatPercent, formatPlatformLabel } from "@/lib/format";
@@ -31,7 +32,11 @@ type SortKey =
   | "aov"
   | "revenue"
   | "profit"
-  | "roas";
+  | "roas"
+  | "platformRevenue";
+
+export const META_SAYS_DESCRIPTION =
+  "What Meta's Ads Manager reports for this row: the purchases and purchase value Meta credits to it. Meta counts people who clicked the ad (up to 7 days before buying) or only saw it (1 day), on any device, including checkouts inside Facebook/Instagram and some Shop app orders. Kado only counts orders it can trace to a real visit. Meta higher than Kado: sales Kado can't see (view-throughs, other devices, in-app checkout), so the ad may be worth more than Kado shows. Kado higher: Kado traced sales Meta doesn't credit, like people who came back days later. Meta's numbers overlap between ads and usually run high, so use them as a second opinion, never add them to Kado's revenue.";
 
 // Which funnel-stage metric block applies depends on what the client is actually
 // selling: a lead-gen/call/SaaS business is optimizing for cost per lead, an
@@ -113,6 +118,10 @@ export function CampaignBreakdownTable({
     { key: "revenue", label: "Revenue", align: "right" },
     { key: "profit", label: "Profit", align: "right" },
     ...(goal === "sales" ? [{ key: "roas" as SortKey, label: "ROAS", align: "right" as const }] : []),
+    // Only when some row has Meta's own numbers (a client with Meta connected).
+    ...(rows.some((r) => r.platformRevenue != null)
+      ? [{ key: "platformRevenue" as SortKey, label: "Meta Says", align: "right" as const }]
+      : []),
   ];
   const columns = allColumns.filter((c) => !hiddenColumns.has(c.key));
 
@@ -126,8 +135,8 @@ export function CampaignBreakdownTable({
   }
 
   const sorted = [...rows].sort((a, b) => {
-    const av = a[sortKey];
-    const bv = b[sortKey];
+    const av = a[sortKey] ?? null;
+    const bv = b[sortKey] ?? null;
     if (typeof av === "string" || typeof bv === "string") {
       const cmp = String(av).localeCompare(String(bv));
       return sortDesc ? -cmp : cmp;
@@ -203,7 +212,16 @@ export function CampaignBreakdownTable({
                   col.key === "name" && "sticky left-0 z-20 bg-muted"
                 )}
               >
-                {col.label}
+                {col.key === "platformRevenue" ? (
+                  <span className="inline-flex items-center gap-1">
+                    {col.label}
+                    <span onClick={(e) => e.stopPropagation()} className="inline-flex normal-case tracking-normal">
+                      <InfoTooltip text={META_SAYS_DESCRIPTION} />
+                    </span>
+                  </span>
+                ) : (
+                  col.label
+                )}
                 {sortKey === col.key && (sortDesc ? " ↓" : " ↑")}
               </TableHead>
             ))}
@@ -293,6 +311,20 @@ export function CampaignBreakdownTable({
               </TableCell>
               {goal === "sales" && (
                 <TableCell className="text-right tabular-nums">{formatRoas(row.roas)}</TableCell>
+              )}
+              {!hiddenColumns.has("platformRevenue") && columns.some((c) => c.key === "platformRevenue") && (
+                <TableCell className="text-right tabular-nums">
+                  {row.platformRevenue == null ? (
+                    "-"
+                  ) : (
+                    <div className="flex flex-col items-end leading-tight">
+                      <span>{formatCurrency(row.platformRevenue)}</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {formatNumber(row.platformPurchases ?? 0)} purchases · {formatRoas(row.platformRoas ?? null)}
+                      </span>
+                    </div>
+                  )}
+                </TableCell>
               )}
               {extraColumns?.map((col) => (
                 <TableCell key={col.key} className="text-right tabular-nums">

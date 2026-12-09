@@ -31,6 +31,10 @@ export interface AdCostRow {
   // creative-fatigue guardrails, 2026-07-27) — same Facebook-only-for-now
   // disclosure as the fields above.
   frequency?: number | null
+  // The platform's own reported purchases / purchase value (Meta's
+  // attribution). Facebook-only for now.
+  platform_purchases?: number | null
+  platform_purchase_value?: number | null
 }
 
 // Ad Breakdown tab (2026-08-04) — one row per ad per day per single breakdown

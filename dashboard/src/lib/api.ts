@@ -1576,6 +1576,11 @@ export interface FunnelRow {
   profit: number;
   trueProfit: number;
   roas: number | null;
+  // The ad platform's own reported purchases / value / ROAS (Meta only for
+  // now; null where the platform doesn't report it).
+  platformPurchases?: number | null;
+  platformRevenue?: number | null;
+  platformRoas?: number | null;
   ctr: number | null;
   cpc: number | null;
   matched: boolean;

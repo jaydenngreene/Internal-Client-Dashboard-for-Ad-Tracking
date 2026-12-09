@@ -85,6 +85,125 @@ export function uShapedWeights(count: number): number[] {
 // a second time, later, from attemptRetroactiveAttribution below — see that
 // function's own comment for why a purchase can legitimately need a second
 // attempt. Returns whether attribution succeeded (a session was found).
+// Which touches get credit, and how much, under each model. Sessions in time order.
+export function splitCredit(
+  model: AttributionModel,
+  sessionRows: TouchSession[],
+  purchaseTime: Date
+): Array<{ session: TouchSession; fraction: number }> {
+  if (model === 'last_click') return [{ session: sessionRows[sessionRows.length - 1], fraction: 1 }]
+  if (model === 'linear') return sessionRows.map((session) => ({ session, fraction: 1 / sessionRows.length }))
+  if (model === 'time_decay') {
+    const w = timeDecayWeights(sessionRows, purchaseTime)
+    return sessionRows.map((session, i) => ({ session, fraction: w[i] }))
+  }
+  if (model === 'u_shaped') {
+    const w = uShapedWeights(sessionRows.length)
+    return sessionRows.map((session, i) => ({ session, fraction: w[i] }))
+  }
+  return [{ session: sessionRows[0], fraction: 1 }]
+}
+
+// 2026-12-08: re-split every past purchase's credit under the client's current
+// model (changing the model otherwise only affects new orders). The touches
+// are rebuilt the same way they were found originally:
+// - orders credited from Shopify's records (landing page / customer journey)
+//   keep those visits;
+// - otherwise the buyer's tracked visits in the 90 days before the order.
+// The amount split is the purchase's current attributed total, so refunds
+// already taken off stay off. customer_ltv is untouched (it always uses the
+// first touch, whatever the model).
+export async function recomputeAttributionForClient(clientId: string): Promise<{ purchases: number; changed: number }> {
+  const { rows: modelRows } = await db.query<{ attribution_model: AttributionModel }>(
+    'SELECT attribution_model FROM clients WHERE id = $1',
+    [clientId]
+  )
+  const model: AttributionModel = modelRows[0]?.attribution_model ?? 'first_click'
+  const { rows: purchases } = await db.query<{
+    id: string
+    email: string
+    phone: string | null
+    purchased_at: string
+    total: string
+    current_model: string
+    synthetic_visitor: string | null
+  }>(
+    `SELECT p.id, p.email, p.phone, p.purchased_at, SUM(a.attributed_revenue) AS total, MIN(a.model) AS current_model,
+            MIN(v.id::text) FILTER (WHERE v.anonymous_id LIKE 'shopify-journey:%' OR v.anonymous_id LIKE 'shopify-landing-site:%') AS synthetic_visitor
+     FROM purchases p
+     JOIN attributions a ON a.purchase_id = p.id
+     JOIN sessions s ON s.id = a.session_id
+     JOIN visitors v ON v.id = s.visitor_id
+     WHERE p.client_id = $1
+     GROUP BY p.id`,
+    [clientId]
+  )
+
+  let changed = 0
+  for (const p of purchases) {
+    const purchaseTime = new Date(p.purchased_at)
+    let touches: TouchSession[] = []
+    if (p.synthetic_visitor) {
+      const { rows } = await db.query<TouchSession>(
+        `SELECT id, utm_campaign, utm_content, utm_source, fbclid, gclid, msclkid, started_at
+         FROM sessions WHERE visitor_id = $1 ORDER BY started_at ASC`,
+        [p.synthetic_visitor]
+      )
+      touches = rows
+    } else {
+      const { rows: idRows } = await db.query<{ visitor_id: string }>(
+        `SELECT visitor_id FROM identities
+         WHERE client_id = $1 AND (email = $2 OR ($3::text IS NOT NULL AND phone = $3))
+         ORDER BY (email = $2) DESC, identified_at DESC LIMIT 1`,
+        [clientId, p.email, p.phone]
+      )
+      if (idRows.length > 0) {
+        const { rows } = await db.query<TouchSession>(
+          `SELECT id, utm_campaign, utm_content, utm_source, fbclid, gclid, msclkid, started_at
+           FROM sessions WHERE visitor_id = $1
+             AND started_at >= $2::timestamptz - INTERVAL '90 days' AND started_at <= $2::timestamptz
+           ORDER BY started_at ASC`,
+          [idRows[0].visitor_id, purchaseTime]
+        )
+        touches = rows
+      }
+    }
+    if (touches.length === 0) {
+      // Can't rebuild the visits (identity changed since); keep what's there.
+      if (p.current_model === model) continue
+      const { rows } = await db.query<TouchSession>(
+        `SELECT s.id, s.utm_campaign, s.utm_content, s.utm_source, s.fbclid, s.gclid, s.msclkid, s.started_at
+         FROM attributions a JOIN sessions s ON s.id = a.session_id WHERE a.purchase_id = $1 ORDER BY s.started_at ASC`,
+        [p.id]
+      )
+      touches = rows
+    }
+
+    const total = parseFloat(p.total)
+    const split = splitCredit(model, touches, purchaseTime)
+    const conn = await db.connect()
+    try {
+      await conn.query('BEGIN')
+      await conn.query(`DELETE FROM attributions WHERE purchase_id = $1`, [p.id])
+      for (const { session, fraction } of split) {
+        await conn.query(
+          `INSERT INTO attributions (client_id, purchase_id, session_id, model, credit_fraction, attributed_revenue)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [clientId, p.id, session.id, model, fraction, total * fraction]
+        )
+      }
+      await conn.query('COMMIT')
+      changed++
+    } catch (err) {
+      await conn.query('ROLLBACK')
+      throw err
+    } finally {
+      conn.release()
+    }
+  }
+  return { purchases: purchases.length, changed }
+}
+
 // Split a purchase's revenue across its touches per the client's attribution
 // model and roll it into customer_ltv. Shared by live attribution and the
 // Shopify customer-journey backfill (lib/../jobs/shopifyJourney).
@@ -107,19 +226,7 @@ export async function creditTouches(
   // attribution model — the model only changes how revenue credit is split for ROAS.
   const firstSession = sessionRows[0]
 
-  const timeDecayWeightsForSessions = model === 'time_decay' ? timeDecayWeights(sessionRows, purchaseTime) : null
-  const uShapedWeightsForSessions = model === 'u_shaped' ? uShapedWeights(sessionRows.length) : null
-
-  const creditedTouches: Array<{ session: TouchSession; fraction: number }> =
-    model === 'last_click'
-      ? [{ session: sessionRows[sessionRows.length - 1], fraction: 1 }]
-      : model === 'linear'
-        ? sessionRows.map((session) => ({ session, fraction: 1 / sessionRows.length }))
-        : timeDecayWeightsForSessions
-          ? sessionRows.map((session, i) => ({ session, fraction: timeDecayWeightsForSessions[i] }))
-          : uShapedWeightsForSessions
-            ? sessionRows.map((session, i) => ({ session, fraction: uShapedWeightsForSessions[i] }))
-            : [{ session: firstSession, fraction: 1 }]
+  const creditedTouches = splitCredit(model, sessionRows, purchaseTime)
 
   for (const { session, fraction } of creditedTouches) {
     await db.query(

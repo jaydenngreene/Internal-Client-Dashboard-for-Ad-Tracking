@@ -3,6 +3,7 @@ import { db } from '../db'
 import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
 import { normalizeShopDomain, syncShopifyAnalyticsFor } from '../jobs/shopifyAnalytics/run'
+import { recomputeAttributionForClient } from '../lib/attribution'
 import { v4 as uuidv4 } from 'uuid'
 import { isValidUrl, isValidEmail } from '../lib/validation'
 import { isClientOwner } from '../lib/ownership'
@@ -229,6 +230,11 @@ export async function clientRoutes(app: FastifyInstance) {
       [attribution_model, id]
     )
     if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+    // Re-split past orders under the new model so reports aren't a mix of
+    // models. Runs in the background; it can take a minute on big stores.
+    recomputeAttributionForClient(id).catch((err) =>
+      console.error(`[attribution] recompute failed for ${id}:`, (err as Error).message)
+    )
     return reply.send(rows[0])
   })
 

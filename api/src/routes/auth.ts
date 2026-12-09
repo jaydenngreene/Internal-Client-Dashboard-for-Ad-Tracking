@@ -340,7 +340,7 @@ export async function authRoutes(app: FastifyInstance) {
       }
       // Changing the email address invalidates whatever verification applied to
       // the old one — a new address needs its own verify step.
-      const { rows } = await db.query<{
+      const result = await db.query<{
         id: string
         email: string
         agency_name: string
@@ -361,7 +361,14 @@ export async function authRoutes(app: FastifyInstance) {
          WHERE id = $3
          RETURNING id, email, agency_name, agency_logo_url, email_verified, first_name, last_name, username`,
         [agencyName ?? null, email ?? null, req.userId, hasLogoUpdate, agencyLogoUrl ?? null, firstName || null, lastName || null, hasUsernameUpdate, username]
-      )
+      ).catch((err: { code?: string; constraint?: string }) => {
+        // Two people claiming the same name at once: the database's unique
+        // index (case-insensitive) catches the second one.
+        if (err.code === '23505' && err.constraint?.startsWith('users_username')) return null
+        throw err
+      })
+      if (!result) return reply.code(409).send({ error: 'That username is taken' })
+      const { rows } = result
       const updated = rows[0]
       if (email) {
         const token = generateRandomToken()

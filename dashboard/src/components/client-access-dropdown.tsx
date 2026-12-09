@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { Popover } from "@base-ui/react/popover";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -20,21 +21,6 @@ export function ClientAccessDropdown({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   const selectedNames = clients.filter((c) => clientIds.includes(c.id)).map((c) => c.name);
   const summary = allClients
@@ -51,13 +37,13 @@ export function ClientAccessDropdown({
   };
 
   return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
+    // Popover renders the list on top of the page (portal), so a Card's
+    // overflow-hidden can't clip it, and caps it to the screen space left so
+    // long lists scroll (by touch too) instead of running off a phone screen.
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
         disabled={disabled}
         aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
         className={cn(
           "flex h-8 min-w-48 max-w-72 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
           !allClients && selectedNames.length === 0 && "text-muted-foreground"
@@ -65,12 +51,13 @@ export function ClientAccessDropdown({
       >
         <span className="truncate">{summary}</span>
         <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-      </button>
-      {open && (
-        <div
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="start" sideOffset={4} collisionPadding={8} className="z-50">
+        <Popover.Popup
           role="listbox"
           aria-multiselectable="true"
-          className="absolute left-0 z-50 mt-1 max-h-72 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-sm shadow-md"
+          className="max-h-[min(18rem,var(--available-height))] w-72 max-w-[calc(100vw-1rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none"
         >
           <Option
             checked={allClients}
@@ -83,9 +70,10 @@ export function ClientAccessDropdown({
             <Option key={c.id} checked={!allClients && clientIds.includes(c.id)} label={c.name} onClick={() => toggle(c.id)} />
           ))}
           {clients.length === 0 && <p className="px-2 py-1.5 text-muted-foreground">No clients yet.</p>}
-        </div>
-      )}
-    </div>
+        </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 

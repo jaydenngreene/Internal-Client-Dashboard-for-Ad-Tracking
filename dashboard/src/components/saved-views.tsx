@@ -114,7 +114,7 @@ export function SavedViews({
         <Bookmark className="size-4" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 top-10 z-40 w-64 rounded-md border border-border bg-popover p-2 shadow-lg">
+        <div role="menu" className="absolute right-0 top-10 z-40 w-64 max-w-[calc(100vw-1.5rem)] max-h-[min(70vh,28rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-2 shadow-lg">
           <p className="px-1 pb-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
             Saved views
           </p>

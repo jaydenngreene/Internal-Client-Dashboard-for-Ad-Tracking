@@ -9,6 +9,7 @@ import { getClients, getMe, saveClientOrder, type Client } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CommandPalette } from "@/components/command-palette";
+import { InstallAppButton } from "@/components/install-app-prompt";
 import { NAV_SECTIONS, type NavItem } from "@/lib/nav-items";
 
 const navLinkBase =
@@ -381,7 +382,10 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
         )}
       </div>
 
-      <div className={cn("flex items-center justify-between border-t border-sidebar-border px-4 py-3", isAccountSettings && "bg-sidebar-accent")}>
+      <div className="border-t border-sidebar-border px-3 pt-2">
+        <InstallAppButton className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground" />
+      </div>
+      <div className={cn("flex items-center justify-between px-4 py-3", isAccountSettings && "bg-sidebar-accent")}>
         <span className="truncate text-xs text-muted-foreground" title={me?.email}>
           {[me?.first_name, me?.last_name].filter(Boolean).join(" ") || me?.email}
         </span>

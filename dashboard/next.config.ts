@@ -1,7 +1,12 @@
 import type { NextConfig } from "next";
 import path from "path";
 
+// One id per deploy (the git commit on Vercel), baked into both the client
+// bundle and /api/version, so a running app can tell a newer deploy is live.
+const buildId = process.env.VERCEL_GIT_COMMIT_SHA || `local-${Date.now()}`;
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_BUILD_ID: buildId },
   turbopack: {
     root: path.join(__dirname, ".."),
   },

@@ -5,6 +5,7 @@ import { QueryProvider } from "@/lib/query-provider";
 import { AppShell } from "@/components/app-shell";
 import { ThemeProvider } from "@/components/theme-provider";
 import { InstallAppPrompt } from "@/components/install-app-prompt";
+import { AppUpdater } from "@/components/app-updater";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -54,6 +55,7 @@ export default function RootLayout({
             <AppShell>{children}</AppShell>
           </QueryProvider>
           <InstallAppPrompt />
+          <AppUpdater />
         </ThemeProvider>
       </body>
     </html>

@@ -244,7 +244,7 @@ export function CampaignBreakdownTable({
               onClick={href ? () => router.push(href) : undefined}
               className={cn("group", href && "cursor-pointer hover:bg-accent/40")}
             >
-              <TableCell className="sticky left-0 z-10 max-w-64 truncate bg-card font-medium group-hover:bg-muted/50">
+              <TableCell className="sticky left-0 z-10 max-w-40 truncate sm:max-w-64 bg-card font-medium group-hover:bg-muted/50">
                 <div className="flex items-center gap-2">
                   {showPlatformBadge && row.platform === null && (
                     <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">

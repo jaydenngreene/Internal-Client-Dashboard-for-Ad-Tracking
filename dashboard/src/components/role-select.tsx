@@ -24,7 +24,7 @@ export function RoleSelect({
       disabled={disabled}
       onChange={(e) => onChange(e.target.value as Role)}
       className={cn(
-        "h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+        "h-8 rounded-md border border-input bg-background px-2 text-base text-foreground md:text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         className
       )}
     >

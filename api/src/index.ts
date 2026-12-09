@@ -268,7 +268,10 @@ const start = async () => {
     // process is alive — there's no OS-level cron here. In production that means
     // this API needs to run on something that stays up continuously (a VPS,
     // Render/Railway/Fly, etc.), not just a laptop dev server that sleeps.
-    startScheduledJobs()
+    // DISABLE_SCHEDULER=1 for a local copy pointed at the production database
+    // (visual testing): no crons, no startup sync, so nothing runs twice.
+    if (process.env.DISABLE_SCHEDULER === '1') console.log('Scheduled jobs disabled (DISABLE_SCHEDULER=1)')
+    else startScheduledJobs()
   } catch (err) {
     app.log.error(err)
     process.exit(1)

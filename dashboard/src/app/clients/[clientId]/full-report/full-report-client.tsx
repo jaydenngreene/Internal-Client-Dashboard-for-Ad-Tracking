@@ -152,7 +152,7 @@ export function FullReportClient({ clientId }: { clientId: string }) {
   const orders = useQuery({ queryKey: ["orders", clientId, from, to], queryFn: () => getOrders(clientId, range) });
 
   return (
-    <div className="flex flex-col gap-8 p-6">
+    <div className="flex flex-col gap-8 p-4 md:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <ClientKicker clientId={clientId} />

@@ -210,7 +210,7 @@ export function TagsClient({ clientId }: { clientId: string }) {
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div className="flex flex-col gap-6 p-4 md:p-6">
       <div>
         <ClientKicker clientId={clientId} />
         <h1 className="text-lg font-semibold">Tags & Stages</h1>

@@ -30,7 +30,7 @@ export function ExportClient({ clientId }: { clientId: string }) {
   const download = useMutation({ mutationFn: () => downloadClientExport(clientId, range, paceModeFor(preset)) });
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div className="flex flex-col gap-6 p-4 md:p-6">
       <div>
         <ClientKicker clientId={clientId} />
         <h1 className="text-lg font-semibold">Data Export</h1>

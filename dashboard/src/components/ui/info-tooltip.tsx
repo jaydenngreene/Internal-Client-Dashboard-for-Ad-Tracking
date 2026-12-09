@@ -1,3 +1,6 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Info } from "lucide-react";
 import { Tooltip } from "@base-ui/react/tooltip";
@@ -31,11 +34,41 @@ export function InfoTooltip({
   linkLabel?: string;
   className?: string;
 }) {
+  // Hover tooltips never open on a phone (no hover), so a tap toggles it
+  // instead; a tap anywhere else closes it. With `href`, the first tap shows
+  // the text and a second tap follows the link.
+  const [open, setOpen] = useState(false);
+  const lastPointer = useRef<string>("mouse");
+  const triggerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (triggerRef.current && triggerRef.current.contains(e.target as Node)) return;
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+
   return (
-    <Tooltip.Root>
+    <Tooltip.Root open={open} onOpenChange={(next) => setOpen(next)}>
       <Tooltip.Trigger
+        ref={(el: HTMLElement | null) => {
+          triggerRef.current = el;
+        }}
         aria-label={text}
         delay={150}
+        onPointerDown={(e) => {
+          lastPointer.current = e.pointerType;
+        }}
+        onClick={(e) => {
+          if (lastPointer.current !== "touch") return;
+          // Taps inside a clickable row/header shouldn't also sort or navigate.
+          e.stopPropagation();
+          if (href && open) return;
+          e.preventDefault();
+          setOpen((o) => !o);
+        }}
         render={
           href ? (
             <Link

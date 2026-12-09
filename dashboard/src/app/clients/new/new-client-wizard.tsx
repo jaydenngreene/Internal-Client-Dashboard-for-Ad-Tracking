@@ -108,7 +108,7 @@ export function NewClientWizard() {
   const canCreateClient = name.trim().length > 0;
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-6 p-6">
+    <div className="mx-auto flex max-w-2xl flex-col gap-6 p-4 md:p-6">
       <div>
         <h1 className="text-lg font-semibold">Add Client</h1>
         <p className="mt-0.5 text-xs text-muted-foreground">

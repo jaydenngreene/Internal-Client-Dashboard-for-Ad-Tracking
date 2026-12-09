@@ -55,7 +55,11 @@ export function generateTotp(base32Secret: string, at: number = Date.now()): str
 
 // Accepts a code from the current step or +/-WINDOW steps either side, so a
 // slightly-off device clock doesn't lock someone out.
-export function verifyTotp(base32Secret: string, token: string, at: number = Date.now()): boolean {
+export function verifyTotp(base32Secret: string, rawToken: string, at: number = Date.now()): boolean {
+  // Authenticator apps show/copy codes as "123 456"; pasting or autofill
+  // (e.g. inside Slack's browser) can also add spaces, dashes or invisible
+  // characters. Only the digits matter.
+  const token = rawToken.replace(/[\s\-\u200B-\u200D\uFEFF]/g, '')
   if (!/^\d{6}$/.test(token)) return false
   const secretBytes = base32Decode(base32Secret)
   const counter = Math.floor(at / 1000 / PERIOD_SECONDS)

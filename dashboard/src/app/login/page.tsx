@@ -74,7 +74,16 @@ function MfaForm({ mfaToken, onBack }: { mfaToken: string; onBack: () => void })
       <p className="text-sm text-muted-foreground">Enter the 6-digit code from your authenticator app, or a backup code.</p>
       <div className="flex flex-col gap-1">
         <FieldLabel>Code</FieldLabel>
-        <Input value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
+        <Input
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          autoCapitalize="none"
+          spellCheck={false}
+          autoFocus
+          required
+        />
       </div>
       {mutation.isError && <p className="text-xs text-status-critical">{(mutation.error as Error).message}</p>}
       <Button type="submit" disabled={mutation.isPending || !code.trim()}>

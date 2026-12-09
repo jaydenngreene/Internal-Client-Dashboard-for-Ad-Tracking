@@ -26,6 +26,16 @@ describe('verifyTotp', () => {
     expect(verifyTotp(secret, code)).toBe(true)
   })
 
+  it('accepts the code with spaces, dashes or invisible characters around/inside it', () => {
+    const secret = generateBase32Secret()
+    const code = generateTotp(secret)
+    expect(verifyTotp(secret, `${code.slice(0, 3)} ${code.slice(3)}`)).toBe(true)
+    expect(verifyTotp(secret, ` ${code}\n`)).toBe(true)
+    expect(verifyTotp(secret, `${code.slice(0, 3)}-${code.slice(3)}`)).toBe(true)
+    expect(verifyTotp(secret, `\u200B${code}\uFEFF`)).toBe(true)
+    expect(verifyTotp(secret, `${code}7`)).toBe(false)
+  })
+
   it('rejects a wrong code', () => {
     const secret = generateBase32Secret()
     expect(verifyTotp(secret, '000000')).toBe(false)

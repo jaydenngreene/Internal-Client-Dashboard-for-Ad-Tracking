@@ -3,7 +3,8 @@ import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
-import { chartImage, COLORS, dayLabel, shortLabel, SlackImage, slackBlocks } from './slackCharts'
+import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
+import { postColored, postSlack, SLACK_COLORS } from './slackPost'
 
 // Slack updates (2026-12-08). Every Monday at 8am (client's timezone):
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
@@ -35,22 +36,7 @@ export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
   }
 }
 
-export async function postSlack(url: string, text: string, images: SlackImage[] = []): Promise<void> {
-  const send = (body: Record<string, unknown>) =>
-    fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false, ...body }),
-    })
-  if (images.length > 0) {
-    const res = await send({ blocks: slackBlocks(text, images) })
-    if (res.ok) return
-    // A chart Slack couldn't fetch must never cost us the report: resend as text.
-    console.error(`[slack] post with charts failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; resending text only`)
-  }
-  const res = await send({})
-  if (!res.ok) throw new Error(`Slack webhook failed (${res.status})`)
-}
+export { postSlack } from './slackPost'
 
 // ---------- formatting ----------
 
@@ -122,9 +108,17 @@ async function adLines(clientId: string, from: string, to: string, margin: Margi
 
 // ---------- builders ----------
 
+export interface SlackSection {
+  title: string
+  body: string
+}
+
 export interface WeeklyUpdate {
-  team: string
-  client: string
+  team: SlackSection
+  client: SlackSection
+  /** Previous month's recap, own (teal) message; first week of a month only. */
+  teamRecap: SlackSection | null
+  clientRecap: SlackSection | null
   teamImages: SlackImage[]
   clientImages: SlackImage[]
   includesMonthlyRecap: boolean
@@ -183,9 +177,8 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   const dashboard = process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}/clients/${clientId}` : null
 
   // ----- TEAM -----
+  const teamTitle = `*${client.name}: weekly update, ${range}*  _(team only)_`
   const t: string[] = []
-  t.push(`*${client.name}: weekly update, ${range}*  _(team only)_`)
-  t.push('')
   t.push('*Last 7 days vs the 7 days before*')
   t.push(`• Revenue: *${money(w.totals.revenue)}*${delta(week.change.revenue)}`)
   t.push(`• Profit (after ad spend + margins): *${money(w.totals.profit)}*${delta(week.change.profit)}`)
@@ -269,32 +262,36 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     for (const s of tracking.rows.slice(0, 3)) t.push(`• ${s.severity === 'critical' ? '🔴' : '🟡'} ${s.message}`)
   }
 
+  if (dashboard) t.push('', `<${dashboard}/overview|Open in Kado>`)
+
+  // ----- MONTHLY RECAP (own message) -----
+  let teamRecap: SlackSection | null = null
+  let clientRecap: SlackSection | null = null
   if (recap) {
     const r = recap.current
     const rp = recap.previous
-    t.push('')
-    t.push(`*${monthName(lastMonthStart)} recap* (vs ${monthName(rp.from)}, per day)`)
-    t.push(`• Revenue *${money(r.totals.revenue)}*${delta(recap.change.revenue)}  ·  Profit *${money(r.totals.profit)}*${delta(recap.change.profit)}`)
-    t.push(`• Spend ${money(r.totals.spend)}  ·  Blended ROAS ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
-    t.push(`• Orders ${count(r.totals.orders)}  ·  New ${count(r.totals.newCustomers)}  ·  Returning ${count(r.totals.returningCustomers)}`)
-    if (r.revenueGoal) t.push(`• Goal ${money(r.revenueGoal)}: ${r.totals.revenue >= r.revenueGoal ? '✅ hit' : '❌ missed'} (${((r.totals.revenue / r.revenueGoal) * 100).toFixed(0)}%)`)
+    const rt: string[] = []
+    rt.push(`_vs ${monthName(rp.from)}, per day_`)
+    rt.push(`• Revenue *${money(r.totals.revenue)}*${delta(recap.change.revenue)}  ·  Profit *${money(r.totals.profit)}*${delta(recap.change.profit)}`)
+    rt.push(`• Spend ${money(r.totals.spend)}  ·  Blended ROAS ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
+    rt.push(`• Orders ${count(r.totals.orders)}  ·  New ${count(r.totals.newCustomers)}  ·  Returning ${count(r.totals.returningCustomers)}`)
+    if (r.revenueGoal) rt.push(`• Goal ${money(r.revenueGoal)}: ${r.totals.revenue >= r.revenueGoal ? '✅ hit' : '❌ missed'} (${((r.totals.revenue / r.revenueGoal) * 100).toFixed(0)}%)`)
+    if (dashboard) rt.push('', `<${dashboard}/overview|Open in Kado>`)
+    teamRecap = { title: `*${client.name}: ${monthName(lastMonthStart)} recap*  _(team only)_`, body: rt.join('\n') }
+    clientRecap = {
+      title: `*${client.name}: ${monthName(lastMonthStart)} recap*`,
+      body: clientBlock(recap.current, recap.previous, monthName(recap.previous.from).split(' ')[0]),
+    }
   }
-  if (dashboard) t.push('', `<${dashboard}/overview|Open in Kado>`)
 
   // ----- CLIENT -----
+  const clientTitle = `*${client.name}: weekly update, ${range}*`
   const c: string[] = []
-  c.push(`*${client.name}: weekly update, ${range}*`)
-  c.push('')
   c.push(clientBlock(w, pw, 'the week before'))
   if (cart.people.people > 0) {
     c.push(
       `• People who visited the site: *${count(cart.people.people)}*${words(pctChange(cart.people.people, prevCart.people.people), 'the week before')}  ·  New visitors: *${count(cart.people.newPeople)}*  ·  Returning visitors: *${count(cart.people.returningPeople)}*`
     )
-  }
-  if (recap) {
-    c.push('')
-    c.push(`*${monthName(lastMonthStart)} recap*`)
-    c.push(clientBlock(recap.current, recap.previous, monthName(recap.previous.from).split(' ')[0]))
   }
   c.push('')
   c.push('_Sales = total store sales (refunds excluded). Return on ad spend = total sales ÷ ad spend._')
@@ -356,7 +353,16 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     ),
   ].filter((i): i is SlackImage => i !== null)
 
-  return { team: t.join('\n'), client: c.join('\n'), teamImages, clientImages, includesMonthlyRecap, week: { from, to } }
+  return {
+    team: { title: teamTitle, body: t.join('\n') },
+    client: { title: clientTitle, body: c.join('\n') },
+    teamRecap,
+    clientRecap,
+    teamImages,
+    clientImages,
+    includesMonthlyRecap,
+    week: { from, to },
+  }
 }
 
 // Client comparisons use plain totals (what a client would check by hand),
@@ -378,6 +384,9 @@ function clientBlock(p: PacePeriod, prev: PacePeriod, prevLabel: string): string
 // winning ad): straight to the client channel if auto-send is on, otherwise
 // posted on its own in the team channel to share. Same rule as the weekly
 // client update.
+// Client-facing messages are never colored: color bars mark team-only
+// "tickets". Same for the client-ready copy posted in the team channel to
+// forward.
 export async function deliverClientMessage(clientId: string, text: string): Promise<'channel' | 'team' | 'skipped'> {
   const cfg = await getSlackConfig(clientId)
   if (cfg.clientUrl && cfg.clientAutoSend) {
@@ -390,23 +399,32 @@ export async function deliverClientMessage(clientId: string, text: string): Prom
   return 'team'
 }
 
+const joinSection = (s: SlackSection) => `${s.title}\n\n${s.body}`
+
 export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: 'channel' | 'team' | 'skipped' }> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildWeeklyUpdate(clientId)
-  const testTag = opts.test ? '🧪 *TEST* (only posted here)\n' : ''
+  const testTag = opts.test ? '🧪 *TEST* (only posted here)  ' : ''
   // Scheduled updates @channel everyone in the channel (team side: everyone
-  // with access; client side: the client). Tests never ping anyone.
+  // with access; client side: the client). Tests never ping anyone. The
+  // monthly recap follows as its own teal message, without a second ping.
   const ping = opts.test ? '' : '<!channel> '
-  await postSlack(cfg.teamUrl, testTag + ping + u.team, u.teamImages)
+  const weekly = SLACK_COLORS.weekly
+  const monthly = SLACK_COLORS.monthly
+  await postColored(cfg.teamUrl, { color: weekly, title: testTag + ping + u.team.title, body: u.team.body, images: u.teamImages })
+  if (u.teamRecap) await postColored(cfg.teamUrl, { color: monthly, title: testTag + u.teamRecap.title, body: u.teamRecap.body })
   // A test never posts to the client's channel.
+  // Client versions are plain (no color bar), wherever they're posted.
   if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    await postSlack(cfg.clientUrl, ping + u.client, u.clientImages)
+    await postSlack(cfg.clientUrl, ping + joinSection(u.client), u.clientImages)
+    if (u.clientRecap) await postSlack(cfg.clientUrl, joinSection(u.clientRecap))
     await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
     return { team: true, client: 'channel' }
   }
-  // Separate message so "Share message" forwards only the client text.
+  // Separate messages so "Share message" forwards only the client text.
   await postSlack(cfg.teamUrl, `${testTag}👇 _Client-ready version below: use "Share message" to send it to the client channel._`)
-  await postSlack(cfg.teamUrl, u.client, u.clientImages)
+  await postSlack(cfg.teamUrl, joinSection(u.client), u.clientImages)
+  if (u.clientRecap) await postSlack(cfg.teamUrl, joinSection(u.clientRecap))
   return { team: true, client: 'team' }
 }

@@ -1,5 +1,6 @@
 import { db } from '../db'
 import { sendEmail } from './email'
+import { postColored, SLACK_COLORS } from './slackPost'
 
 export interface AlertConfig {
   slack_webhook_url?: string
@@ -20,13 +21,8 @@ async function getAlertConfig(clientId: string): Promise<AlertConfig | null> {
   return rows[0]?.config ?? null
 }
 
-async function sendSlackAlert(webhookUrl: string, title: string, message: string): Promise<void> {
-  const res = await fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: `*${title}*\n${message}` }),
-  })
-  if (!res.ok) throw new Error(`Slack webhook failed (${res.status})`)
+async function sendSlackAlert(webhookUrl: string, title: string, message: string, color: string): Promise<void> {
+  await postColored(webhookUrl, { color, title: `*${title}*`, body: message })
 }
 
 // Reuses whatever Twilio account_sid/auth_token the client already has configured
@@ -69,14 +65,15 @@ async function sendSmsAlert(clientId: string, toPhone: string, message: string):
 // SMS, any subset). Same never-throw, log-and-continue-per-channel convention as
 // sendConversionSignals/dispatchEvent — an alert-delivery failure must never break
 // whatever anomaly-detection or auto-pause flow triggered it.
-export async function sendAlert(clientId: string, title: string, message: string): Promise<void> {
+// Slack color defaults to red (needs attention); wins pass SLACK_COLORS.win.
+export async function sendAlert(clientId: string, title: string, message: string, color: string = SLACK_COLORS.urgent): Promise<void> {
   const config = await getAlertConfig(clientId)
   if (!config) return
 
   const tasks: Promise<void>[] = []
   if (config.slack_webhook_url) {
     tasks.push(
-      sendSlackAlert(config.slack_webhook_url, title, message).catch((err) =>
+      sendSlackAlert(config.slack_webhook_url, title, message, color).catch((err) =>
         console.error(`[alerts] Slack send failed for client ${clientId}:`, (err as Error).message)
       )
     )

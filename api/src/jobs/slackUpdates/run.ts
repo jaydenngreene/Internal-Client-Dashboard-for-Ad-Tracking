@@ -1,5 +1,6 @@
 import { db } from '../../db'
 import { sendAlert } from '../../lib/alerts'
+import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
 import { deliverClientMessage, getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
 import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
@@ -22,6 +23,9 @@ import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 //     profit pacing negative).
 
 const WIN_MIN_ROAS = 2.5 // winning-ad blended ROAS floor
+// Good-news team alerts get the green bar in Slack; everything else is red.
+// (Their client versions are posted plain.)
+const WIN_KINDS = /^(goal_hit|record_day|record_week|winning_ad:)/
 
 const money = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`
 
@@ -215,7 +219,7 @@ export async function runSlackUpdates(): Promise<number> {
         if (!(await claim(client.id, a.kind, a.periodStart, a.message))) continue
         if (a.kind.startsWith('rec_reminder:')) reminders.push(a.message)
         else {
-          await sendAlert(client.id, a.title, a.message)
+          await sendAlert(client.id, a.title, a.message, WIN_KINDS.test(a.kind) ? SLACK_COLORS.win : SLACK_COLORS.urgent)
           sent++
           if (a.clientMessage) {
             try {

@@ -1,0 +1,70 @@
+import { SlackImage, slackBlocks } from './slackCharts'
+
+// Slack posting + the GCG color key (2026-12-09). Every message type gets a
+// colored bar so the team can tell at a glance who it's for. Keep this in
+// sync with the GCG site (api/_lib/slack.ts) and the pinned key in Slack.
+export const SLACK_COLORS = {
+  daily: '#7DD3FC', // light blue: daily morning brief
+  weekly: '#1D4ED8', // navy: weekly report
+  monthly: '#0D9488', // teal: monthly (30-day) report
+  urgent: '#DC2626', // red: data problem / needs attention
+  win: '#16A34A', // green: wins (goal hit, records, new winning ad)
+  creative: '#7C3AED', // purple: creative strategists
+  lead: '#F97316', // orange: new lead / application (GCG site)
+  call: '#EC4899', // pink: calls (GCG site)
+  followUp: '#EAB308', // yellow: missed / needs a follow-up
+  fyi: '#9CA3AF', // gray: FYI, no action; code fixes in #dev-internal
+} as const
+// Client-facing messages are never colored (see slackUpdates.ts).
+
+async function send(url: string, body: Record<string, unknown>): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ unfurl_links: false, unfurl_media: false, ...body }),
+  })
+}
+
+/** Plain message (no color bar). Charts go in as image blocks. */
+export async function postSlack(url: string, text: string, images: SlackImage[] = []): Promise<void> {
+  if (images.length > 0) {
+    const res = await send(url, { text, blocks: slackBlocks(text, images) })
+    if (res.ok) return
+    // A chart Slack couldn't fetch must never cost us the report: resend as text.
+    console.error(`[slack] post with charts failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; resending text only`)
+  }
+  const res = await send(url, { text })
+  if (!res.ok) throw new Error(`Slack webhook failed (${res.status})`)
+}
+
+export interface ColoredMessage {
+  color: string
+  /** Shown above the bar and used for the notification (put @mentions here). */
+  title?: string
+  /** Shown inside the colored bar. */
+  body: string
+  images?: SlackImage[]
+}
+
+/**
+ * Message with a colored bar: the title sits above it (mentions there
+ * notify), the body and charts sit inside it. Falls back to no charts, then
+ * to plain text, so a Slack hiccup never loses the message.
+ */
+export async function postColored(url: string, m: ColoredMessage): Promise<void> {
+  const images = m.images ?? []
+  const plain = [m.title, m.body].filter(Boolean).join('\n')
+  const attempt = (imgs: SlackImage[]) =>
+    send(url, {
+      ...(m.title ? { text: m.title } : {}),
+      attachments: [{ color: m.color, fallback: plain.slice(0, 300), blocks: slackBlocks(m.body, imgs) }],
+    })
+  const tries = images.length > 0 ? [images, []] : [[]]
+  for (const imgs of tries) {
+    const res = await attempt(imgs)
+    if (res.ok) return
+    console.error(`[slack] colored post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; retrying simpler`)
+  }
+  const res = await send(url, { text: plain })
+  if (!res.ok) throw new Error(`Slack webhook failed (${res.status})`)
+}

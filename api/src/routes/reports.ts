@@ -744,7 +744,7 @@ export async function reportRoutes(app: FastifyInstance) {
                       CASE WHEN LAG(started_at) OVER w IS NULL OR started_at - LAG(started_at) OVER w >= INTERVAL '30 minutes'
                            THEN 1 ELSE 0 END AS new_visit
                FROM sessions
-               WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false)
+               WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false) AND NOT from_order
                  AND started_at >= ($2::date - 1) AND started_at < ($3::date + 1)
                WINDOW w AS (PARTITION BY visitor_id ORDER BY started_at)
              ), v AS (
@@ -1354,7 +1354,7 @@ export async function reportRoutes(app: FastifyInstance) {
 
       const [totalRow, botRow, reasonRows] = await Promise.all([
         db.query<{ total: string }>(
-          `SELECT COUNT(*) AS total FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3`,
+          `SELECT COUNT(*) AS total FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 AND NOT from_order`,
           [clientId, from, to]
         ),
         db.query<{ total: string }>(

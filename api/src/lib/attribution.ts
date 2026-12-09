@@ -42,6 +42,11 @@ export interface NormalizedConversion {
 
 type AttributionModel = 'first_click' | 'last_click' | 'linear' | 'time_decay' | 'u_shaped'
 
+// Label for orders placed through the Facebook & Instagram sales channel
+// (Meta's in-app checkout) that no tracked visit explains: credited to Meta as
+// a channel, without a specific campaign or ad. See jobs/shopifyJourney.
+export const META_CHANNEL_CAMPAIGN = '(Facebook & Instagram checkout)'
+
 export interface TouchSession {
   id: string
   utm_campaign: string | null
@@ -129,7 +134,7 @@ export async function recomputeAttributionForClient(clientId: string): Promise<{
     synthetic_visitor: string | null
   }>(
     `SELECT p.id, p.email, p.phone, p.purchased_at, SUM(a.attributed_revenue) AS total, MIN(a.model) AS current_model,
-            MIN(v.id::text) FILTER (WHERE v.anonymous_id LIKE 'shopify-journey:%' OR v.anonymous_id LIKE 'shopify-landing-site:%') AS synthetic_visitor
+            MIN(v.id::text) FILTER (WHERE v.anonymous_id LIKE 'shopify-journey:%' OR v.anonymous_id LIKE 'shopify-landing-site:%' OR v.anonymous_id LIKE 'shopify-channel:%') AS synthetic_visitor
      FROM purchases p
      JOIN attributions a ON a.purchase_id = p.id
      JOIN sessions s ON s.id = a.session_id
@@ -240,8 +245,11 @@ export async function creditTouches(
     // The purchase was already in customer_ltv (credited to a non-ad visit);
     // only fill in the acquisition channel.
     await db.query(
-      `UPDATE customer_ltv SET acquisition_campaign = COALESCE(acquisition_campaign, $3),
-         acquisition_ad = COALESCE(acquisition_ad, $4), acquisition_source = COALESCE(acquisition_source, $5), last_updated = NOW()
+      `UPDATE customer_ltv SET
+         acquisition_campaign = CASE WHEN acquisition_campaign IS NULL OR acquisition_campaign = '${META_CHANNEL_CAMPAIGN}' THEN $3 ELSE acquisition_campaign END,
+         acquisition_ad = CASE WHEN acquisition_campaign IS NULL OR acquisition_campaign = '${META_CHANNEL_CAMPAIGN}' THEN $4 ELSE acquisition_ad END,
+         acquisition_source = CASE WHEN acquisition_campaign IS NULL OR acquisition_campaign = '${META_CHANNEL_CAMPAIGN}' THEN $5 ELSE acquisition_source END,
+         last_updated = NOW()
        WHERE client_id = $1 AND email = $2`,
       [clientId, email, firstSession.utm_campaign, firstSession.utm_content, firstSession.utm_source]
     )
@@ -326,8 +334,8 @@ async function attributePurchase(
       })
       const { rows } = await db.query<TouchSession>(
         `INSERT INTO sessions
-           (client_id, visitor_id, fbclid, gclid, ttclid, msclkid, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_page, started_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           (client_id, visitor_id, fbclid, gclid, ttclid, msclkid, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_page, started_at, from_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true)
          RETURNING id, utm_campaign, utm_content, utm_source, fbclid, gclid, msclkid, started_at`,
         [
           clientId,

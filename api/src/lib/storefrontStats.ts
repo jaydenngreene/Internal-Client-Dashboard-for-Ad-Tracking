@@ -17,7 +17,7 @@ export async function getPeopleStats(clientId: string, from: string, to: string)
     db.query<{ people: number; new_people: number }>(
       `WITH v AS (
          SELECT DISTINCT visitor_id FROM sessions
-         WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false) AND started_at::date BETWEEN $2 AND $3
+         WHERE client_id = $1 AND NOT COALESCE(is_suspected_bot, false) AND NOT from_order AND started_at::date BETWEEN $2 AND $3
        )
        SELECT COUNT(*)::int AS people,
               COUNT(*) FILTER (WHERE NOT EXISTS (
@@ -139,7 +139,7 @@ export async function getStorefrontStats(clientId: string, from: string, to: str
       [clientId, from, to]
     ),
     db.query<{ n: string }>(
-      `SELECT COUNT(*) AS n FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3
+      `SELECT COUNT(*) AS n FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 AND NOT from_order
          AND NOT COALESCE(is_suspected_bot, false)`,
       [clientId, from, to]
     ),

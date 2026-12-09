@@ -23,7 +23,16 @@ export const metadata: Metadata = {
   applicationName: "Kado",
   // Home-screen app on iOS: opens full screen, no Safari bars.
   appleWebApp: { capable: true, title: "Kado", statusBarStyle: "black-translucent" },
-  icons: { apple: [{ url: "/icons/apple-touch-icon-180.png", sizes: "180x180", type: "image/png" }] },
+  // Listing icons here replaces Next's automatic app/icon.png link, so the
+  // browser-tab icon has to be listed too (it went missing without it).
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "48x48" },
+      { url: "/icons/favicon-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon-180.png", sizes: "180x180", type: "image/png" }],
+  },
   // Next emits the newer `mobile-web-app-capable`; older iOS versions only
   // read the apple-prefixed tag.
   other: { "apple-mobile-web-app-capable": "yes" },

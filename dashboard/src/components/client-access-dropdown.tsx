@@ -1,12 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Which clients a teammate can see, in one dropdown styled like RoleSelect:
 // "All clients" (includes future ones) or any set of specific clients.
+// On phones/tablets it's a native multi-select (like RoleSelect), so iOS and
+// Android show their own built-in picker; on a computer it's the popover
+// list below, since a native multi-select there is a clunky box.
+
+const ALL = "__all__";
+const subscribeCoarse = (cb: () => void) => {
+  const m = window.matchMedia("(pointer: coarse)");
+  m.addEventListener("change", cb);
+  return () => m.removeEventListener("change", cb);
+};
+const useTouchDevice = () =>
+  useSyncExternalStore(subscribeCoarse, () => window.matchMedia("(pointer: coarse)").matches, () => false);
+
+const TRIGGER =
+  "flex h-8 min-w-48 max-w-72 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 export function ClientAccessDropdown({
   clients,
   allClients,
@@ -21,6 +36,7 @@ export function ClientAccessDropdown({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const touch = useTouchDevice();
 
   const selectedNames = clients.filter((c) => clientIds.includes(c.id)).map((c) => c.name);
   const summary = allClients
@@ -36,6 +52,45 @@ export function ClientAccessDropdown({
     onChange({ allClients: false, clientIds: next });
   };
 
+  if (touch) {
+    const onNativeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+      const values = Array.from(e.target.selectedOptions).map((o) => o.value);
+      const hasAll = values.includes(ALL);
+      const ids = values.filter((v) => v !== ALL);
+      if (hasAll && !allClients) onChange({ allClients: true, clientIds });
+      // "All clients" was on and specific clients got picked: switch to those.
+      else if (hasAll && ids.length > 0) onChange({ allClients: false, clientIds: ids });
+      else if (!hasAll) onChange({ allClients: false, clientIds: ids });
+    };
+    return (
+      <div className={cn("relative", disabled && "opacity-50")}>
+        <div aria-hidden className={cn(TRIGGER, "pointer-events-none", !allClients && selectedNames.length === 0 && "text-muted-foreground")}>
+          <span className="truncate">{summary}</span>
+          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+        </div>
+        {/* Invisible native select over the styled box: tapping it opens the
+            phone's own picker. 16px text so iOS doesn't zoom on focus. */}
+        <select
+          multiple
+          aria-label="Clients"
+          disabled={disabled}
+          value={allClients ? [ALL] : clientIds}
+          onChange={onNativeChange}
+          className="absolute inset-0 size-full cursor-pointer appearance-none text-base opacity-0"
+        >
+          <option value={ALL}>All clients (includes future ones)</option>
+          <optgroup label="Specific clients">
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+      </div>
+    );
+  }
+
   return (
     // Popover renders the list on top of the page (portal), so a Card's
     // overflow-hidden can't clip it, and caps it to the screen space left so
@@ -45,7 +100,7 @@ export function ClientAccessDropdown({
         disabled={disabled}
         aria-haspopup="listbox"
         className={cn(
-          "flex h-8 min-w-48 max-w-72 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          TRIGGER,
           !allClients && selectedNames.length === 0 && "text-muted-foreground"
         )}
       >

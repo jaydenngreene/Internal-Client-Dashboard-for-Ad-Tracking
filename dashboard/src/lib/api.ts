@@ -1619,7 +1619,7 @@ export interface AgencySinceGcg {
   orders: number;
   clientsCounted: number;
   clientsMissingStartDate: { id: string; name: string }[];
-  // source: "shopify" = Shopify's own net sales report (full history);
+  // source: "shopify" = Shopify's own gross sales report (full history);
   // "kado" = orders Kado recorded (store not connected to the Kado app).
   clients: { id: string; name: string; startDate: string; revenue: number; orders: number; source: "shopify" | "kado" }[];
   sources?: { shopify: number; kado: number };

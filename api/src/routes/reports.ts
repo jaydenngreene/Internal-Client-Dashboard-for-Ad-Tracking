@@ -16,7 +16,7 @@ import { computeJourneyPaths } from '../lib/journeyPaths'
 import { getOverviewSummary } from '../lib/overviewSummary'
 import { computeMarkovAttribution } from '../lib/markovAttribution'
 import { resolveAdObjectFallback } from '../lib/adObjectFallback'
-import { getShopifyNetSalesSince } from '../jobs/shopifyAnalytics/run'
+import { getShopifyGrossSalesSince } from '../jobs/shopifyAnalytics/run'
 
 export function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
@@ -2086,7 +2086,7 @@ export async function reportRoutes(app: FastifyInstance) {
        ORDER BY c.name`,
       [req.userId]
     )
-    // Shopify's own net sales first (covers orders from before the store was
+    // Shopify's own gross sales first (covers orders from before the store was
     // connected to Kado); Kado's recorded orders only for stores without the
     // Kado Shopify app, or when Shopify can't be reached.
     const sinceClients = await Promise.all(
@@ -2094,10 +2094,10 @@ export async function reportRoutes(app: FastifyInstance) {
         const base = { id: r.id, name: r.name, startDate: r.gcg_start_date }
         if (!r.gcg_start_date) return { ...base, revenue: null, orders: null, source: null as 'shopify' | 'kado' | null }
         try {
-          const shop = await getShopifyNetSalesSince(r.id, r.gcg_start_date)
-          if (shop) return { ...base, revenue: shop.netSales, orders: shop.orders ?? parseInt(r.orders, 10), source: 'shopify' as const }
+          const shop = await getShopifyGrossSalesSince(r.id, r.gcg_start_date)
+          if (shop) return { ...base, revenue: shop.grossSales, orders: shop.orders ?? parseInt(r.orders, 10), source: 'shopify' as const }
         } catch (err) {
-          req.log.warn({ err, clientId: r.id }, 'Shopify net sales unavailable; using Kado orders')
+          req.log.warn({ err, clientId: r.id }, 'Shopify gross sales unavailable; using Kado orders')
         }
         return { ...base, revenue: parseFloat(r.revenue), orders: parseInt(r.orders, 10), source: 'kado' as const }
       })

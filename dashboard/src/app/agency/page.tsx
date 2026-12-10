@@ -38,7 +38,7 @@ function SinceGcgCard({ since }: { since: AgencySinceGcg }) {
           <p className="mt-1 text-3xl font-semibold tabular-nums text-chart-1">{formatCurrency(since.revenue)}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {since.orders.toLocaleString("en-US")} orders across {since.clientsCounted} client(s), each counted from their
-            GCG start date. Net sales from Shopify (after discounts and returns, before shipping and tax). All time, not the
+            GCG start date. Gross sales from Shopify (before discounts and returns, without shipping or tax). All time, not the
             date range above.
           </p>
         </div>

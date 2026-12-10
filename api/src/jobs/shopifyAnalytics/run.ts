@@ -193,32 +193,37 @@ export async function runShopifyAnalyticsSync(): Promise<void> {
   if (failures.length) throw new Error(failures.join(' | '))
 }
 
-// Shopify's own net sales and order count from a date to today (2026-12-10),
-// for the agency's "revenue since GCG". Comes straight from Shopify's sales
-// report, so it includes orders from before the store was connected to Kado
-// and matches Shopify Analytics' "Net sales" (after discounts and returns,
-// before shipping and tax). Null when the store has no Kado app token.
+// Shopify's own gross sales and order count from a date to today, for the
+// agency's "revenue since GCG" (switched from net to gross 2026-12-10 at
+// Jayden's request). Comes straight from Shopify's sales report, so it
+// includes orders from before the store was connected to Kado, and matches
+// Shopify Analytics' "Gross sales": product sales before discounts and
+// returns, without shipping or tax. Null when the store has no Kado app token.
 // Cached an hour.
-const netSalesCache = new Map<string, { value: { netSales: number; orders: number | null } | null; at: number }>()
-export async function getShopifyNetSalesSince(
+const grossSalesCache = new Map<string, { value: { grossSales: number; orders: number | null } | null; at: number }>()
+export async function getShopifyGrossSalesSince(
   clientId: string,
   since: string
-): Promise<{ netSales: number; orders: number | null } | null> {
+): Promise<{ grossSales: number; orders: number | null } | null> {
+  // A start date still ahead (a brand that hasn't launched) has nothing to
+  // count yet, and ShopifyQL rejects SINCE after UNTIL today.
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+  if (since > today) return { grossSales: 0, orders: 0 }
   const key = `${clientId}:${since}`
-  const hit = netSalesCache.get(key)
+  const hit = grossSalesCache.get(key)
   if (hit && Date.now() - hit.at < 60 * 60 * 1000) return hit.value
   const auth = await shopifyAuth(clientId)
   if (!auth) return null
   let rows: Record<string, unknown>[] | null
   try {
-    rows = await runShopifyQL(auth.domain, auth.token, `FROM sales SHOW net_sales, orders SINCE ${since} UNTIL today`)
+    rows = await runShopifyQL(auth.domain, auth.token, `FROM sales SHOW gross_sales, orders SINCE ${since} UNTIL today`)
   } catch (err) {
-    // Older report versions don't have `orders` on sales; net sales alone is enough.
+    // Older report versions don't have `orders` on sales; gross sales alone is enough.
     if (!/orders/i.test((err as Error).message)) throw err
-    rows = await runShopifyQL(auth.domain, auth.token, `FROM sales SHOW net_sales SINCE ${since} UNTIL today`)
+    rows = await runShopifyQL(auth.domain, auth.token, `FROM sales SHOW gross_sales SINCE ${since} UNTIL today`)
   }
-  const netSales = num(rows?.[0]?.net_sales)
-  const value = netSales === null ? null : { netSales, orders: num(rows?.[0]?.orders) }
-  netSalesCache.set(key, { value, at: Date.now() })
+  const grossSales = num(rows?.[0]?.gross_sales)
+  const value = grossSales === null ? null : { grossSales, orders: num(rows?.[0]?.orders) }
+  grossSalesCache.set(key, { value, at: Date.now() })
   return value
 }

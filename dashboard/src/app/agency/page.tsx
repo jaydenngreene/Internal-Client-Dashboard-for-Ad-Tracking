@@ -38,7 +38,8 @@ function SinceGcgCard({ since }: { since: AgencySinceGcg }) {
           <p className="mt-1 text-3xl font-semibold tabular-nums text-chart-1">{formatCurrency(since.revenue)}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {since.orders.toLocaleString("en-US")} orders across {since.clientsCounted} client(s), each counted from their
-            GCG start date. Shopify order totals after refunds. All time, not the date range above.
+            GCG start date. Net sales from Shopify (after discounts and returns, before shipping and tax). All time, not the
+            date range above.
           </p>
         </div>
         {byRevenue.length > 0 && (
@@ -46,7 +47,10 @@ function SinceGcgCard({ since }: { since: AgencySinceGcg }) {
             {byRevenue.map((c) => (
               <span key={c.id} className="tabular-nums">
                 <span className="font-medium">{c.name}</span> {formatCurrency(c.revenue)}{" "}
-                <span className="text-muted-foreground">since {shortDate(c.startDate)}</span>
+                <span className="text-muted-foreground">
+                  since {shortDate(c.startDate)}
+                  {c.source === "kado" && " · Kado orders only, connect the Kado Shopify app for full history"}
+                </span>
               </span>
             ))}
           </div>

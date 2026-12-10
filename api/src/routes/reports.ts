@@ -16,6 +16,7 @@ import { computeJourneyPaths } from '../lib/journeyPaths'
 import { getOverviewSummary } from '../lib/overviewSummary'
 import { computeMarkovAttribution } from '../lib/markovAttribution'
 import { resolveAdObjectFallback } from '../lib/adObjectFallback'
+import { getShopifyNetSalesSince } from '../jobs/shopifyAnalytics/run'
 
 export function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
@@ -2073,8 +2074,7 @@ export async function reportRoutes(app: FastifyInstance) {
 
     // Revenue since GCG (2026-12-10): all-time, not the date picker. Each
     // client counts only from their GCG start date, so sales from before they
-    // signed never inflate the number. Same revenue basis as everywhere else in
-    // Kado: Shopify order totals, partial refunds taken off, full refunds out.
+    // signed never inflate the number.
     const { rows: sinceRows } = await db.query<{ id: string; name: string; gcg_start_date: string | null; revenue: string; orders: string }>(
       `SELECT c.id, c.name, to_char(c.gcg_start_date, 'YYYY-MM-DD') AS gcg_start_date,
               COALESCE(SUM(p.revenue), 0) AS revenue, COUNT(p.id) AS orders
@@ -2086,19 +2086,29 @@ export async function reportRoutes(app: FastifyInstance) {
        ORDER BY c.name`,
       [req.userId]
     )
-    const sinceClients = sinceRows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      startDate: r.gcg_start_date,
-      revenue: r.gcg_start_date ? parseFloat(r.revenue) : null,
-      orders: r.gcg_start_date ? parseInt(r.orders, 10) : null,
-    }))
+    // Shopify's own net sales first (covers orders from before the store was
+    // connected to Kado); Kado's recorded orders only for stores without the
+    // Kado Shopify app, or when Shopify can't be reached.
+    const sinceClients = await Promise.all(
+      sinceRows.map(async (r) => {
+        const base = { id: r.id, name: r.name, startDate: r.gcg_start_date }
+        if (!r.gcg_start_date) return { ...base, revenue: null, orders: null, source: null as 'shopify' | 'kado' | null }
+        try {
+          const shop = await getShopifyNetSalesSince(r.id, r.gcg_start_date)
+          if (shop) return { ...base, revenue: shop.netSales, orders: shop.orders ?? parseInt(r.orders, 10), source: 'shopify' as const }
+        } catch (err) {
+          req.log.warn({ err, clientId: r.id }, 'Shopify net sales unavailable; using Kado orders')
+        }
+        return { ...base, revenue: parseFloat(r.revenue), orders: parseInt(r.orders, 10), source: 'kado' as const }
+      })
+    )
     const sinceGcg = {
       revenue: sinceClients.reduce((n, c) => n + (c.revenue ?? 0), 0),
       orders: sinceClients.reduce((n, c) => n + (c.orders ?? 0), 0),
       clientsCounted: sinceClients.filter((c) => c.startDate).length,
       clientsMissingStartDate: sinceClients.filter((c) => !c.startDate).map((c) => ({ id: c.id, name: c.name })),
       clients: sinceClients.filter((c) => c.startDate),
+      sources: { shopify: sinceClients.filter((c) => c.source === 'shopify').length, kado: sinceClients.filter((c) => c.source === 'kado').length },
     }
 
     return reply.send({ from, to, clients, totals, sinceGcg })

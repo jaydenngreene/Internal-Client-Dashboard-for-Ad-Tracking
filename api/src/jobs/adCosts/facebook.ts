@@ -521,3 +521,40 @@ export async function fetchFacebookAccountSpend(
   if (!res.ok || body.error) throw new Error(`Facebook spend request failed: ${body.error?.message ?? res.statusText}`)
   return (body.data ?? []).reduce((n, r) => n + (Number(r.spend) || 0), 0)
 }
+
+// Where each active campaign's budget lives (2026-12-10): 'campaign' when the
+// campaign has its own daily or lifetime budget (Advantage+ campaign budget,
+// "CBO"), 'adset' when each ad set has its own ("ABO"). Meta has no ad-level
+// budget, so this decides what a budget shift can actually mean.
+export type CampaignBudget = { campaignId: string; campaign: string; budgetLevel: 'campaign' | 'adset'; dailyBudget: number | null }
+export async function fetchFacebookCampaignBudgets(accessToken: string, adAccountId: string): Promise<CampaignBudget[]> {
+  const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
+  const out: CampaignBudget[] = []
+  let url: string | null =
+    `https://graph.facebook.com/${GRAPH_VERSION}/${account}/campaigns` +
+    `?fields=${encodeURIComponent('id,name,daily_budget,lifetime_budget')}` +
+    `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}` +
+    `&limit=200&access_token=${encodeURIComponent(accessToken)}`
+  for (let page = 0; url && page < 5; page++) {
+    const res: Response = await fetch(url)
+    const body = (await res.json()) as {
+      data?: { id: string; name?: string; daily_budget?: string; lifetime_budget?: string }[]
+      paging?: { next?: string }
+      error?: { message?: string }
+    }
+    if (!res.ok || body.error) throw new Error(`Facebook campaigns request failed: ${body.error?.message ?? res.statusText}`)
+    for (const c of body.data ?? []) {
+      const daily = Number(c.daily_budget) || 0
+      const lifetime = Number(c.lifetime_budget) || 0
+      out.push({
+        campaignId: c.id,
+        campaign: c.name ?? c.id,
+        budgetLevel: daily > 0 || lifetime > 0 ? 'campaign' : 'adset',
+        // Meta returns budgets in cents.
+        dailyBudget: daily > 0 ? daily / 100 : null,
+      })
+    }
+    url = body.paging?.next ?? null
+  }
+  return out
+}

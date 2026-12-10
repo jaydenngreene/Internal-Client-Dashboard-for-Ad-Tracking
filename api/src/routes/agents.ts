@@ -4,7 +4,7 @@ import { db } from '../db'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
-import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
+import { fetchFacebookActiveAds, fetchFacebookCampaignBudgets, CampaignBudget } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
@@ -66,7 +66,9 @@ function adRow(e: Parameters<typeof revenueOf>[0]) {
     adId: e.adId,
     platform: e.platform,
     campaign: e.campaignName,
+    campaignId: e.campaignId,
     adset: e.adsetName,
+    adsetId: e.adsetId,
     spend: round(e.spend),
     revenue: round(revenueOf(e)),
     purchases: round(salesOf(e), 1),
@@ -147,6 +149,22 @@ export async function starvedAds(clientId: string, weekPerf: WindowPerf, day: st
   return out
 }
 
+// Budget level of each active Meta campaign (2026-12-10), so a "shift budget
+// from ad A to ad B" never gets suggested for two ads in one ad set (Meta has
+// no ad-level budget). Null when Meta can't be reached.
+export async function campaignBudgets(clientId: string): Promise<CampaignBudget[]> {
+  const { rows } = await db.query<{ config: Record<string, string> }>(
+    `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
+    [clientId]
+  )
+  const out: CampaignBudget[] = []
+  for (const r of rows) {
+    if (!r.config?.access_token || !r.config?.ad_account_id) continue
+    out.push(...(await fetchFacebookCampaignBudgets(r.config.access_token, r.config.ad_account_id)))
+  }
+  return out
+}
+
 export async function agentRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAgentKey)
 
@@ -178,14 +196,16 @@ export async function agentRoutes(app: FastifyInstance) {
     const monthStart = `${day.slice(0, 7)}-01`
 
     const fortnightFrom = addDays(day, -13)
+    const monthFrom = addDays(day, -29)
 
-    const [dayPace, weekPace, monthPace, dayAds, weekPerf, fortnightAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
+    const [dayPace, weekPace, monthPace, dayAds, weekPerf, fortnightAds, thirtyAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
       getPaceReport(id, day, day, 'days'),
       getPaceReport(id, weekFrom, day, 'days'),
       getPaceReport(id, monthStart, day, 'months'),
       topAds(id, day, day, 10),
       getWindowPerformance(id, weekFrom, day),
       topAds(id, fortnightFrom, day, 20),
+      topAds(id, monthFrom, day, 40),
       getClientTarget(id),
       getCartStats(id, day, day),
       getCartStats(id, weekFrom, day),
@@ -213,6 +233,14 @@ export async function agentRoutes(app: FastifyInstance) {
       starvedError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
     }
 
+    let budgets: CampaignBudget[] | null = null
+    let budgetsError: string | null = null
+    try {
+      budgets = await campaignBudgets(id)
+    } catch (err) {
+      budgetsError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
+    }
+
     const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
       current: p.current,
       previous: p.previous,
@@ -231,6 +259,13 @@ export async function agentRoutes(app: FastifyInstance) {
       last7Days: { ...pace(weekPace), store: weekCart, ads: weekAds },
       // Per-ad numbers only, for spotting what's winning over two weeks.
       last14Days: { from: fortnightFrom, to: day, ads: fortnightAds },
+      // Per-ad numbers over 30 days, to tell a real loser from a short dip.
+      last30Days: { from: monthFrom, to: day, ads: thirtyAds },
+      // Where each active Meta campaign's budget lives: 'campaign' (CBO) or
+      // 'adset' (ABO). There is no ad-level budget. Null (with
+      // campaignBudgetsError) when Meta couldn't be reached.
+      campaignBudgets: budgets,
+      ...(budgetsError ? { campaignBudgetsError: budgetsError } : {}),
       // Live ads the ad set isn't spending on. Null (with starvedAdsError) when
       // Meta couldn't be reached.
       starvedAds: starved,

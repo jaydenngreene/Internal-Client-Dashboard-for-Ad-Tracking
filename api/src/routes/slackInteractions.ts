@@ -1,0 +1,122 @@
+import crypto from 'node:crypto'
+import { FastifyInstance } from 'fastify'
+import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
+
+// Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
+// buttons on morning-brief to-dos. Slack posts every click here (set as the
+// Kado Slack app's Interactivity Request URL). Each request is verified with
+// the app's signing secret (KADO_SLACK_SIGNING_SECRET); nothing else is
+// trusted. After saving, the message is updated for everyone via Slack's
+// response_url, so the to-do shows who resolved it.
+
+const MAX_AGE_SECONDS = 5 * 60
+
+export function verifySlackSignature(secret: string, timestamp: string, rawBody: string, signature: string, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
+  const ts = Number(timestamp)
+  if (!Number.isFinite(ts) || Math.abs(nowSeconds - ts) > MAX_AGE_SECONDS) return false
+  const expected = `v0=${crypto.createHmac('sha256', secret).update(`v0:${timestamp}:${rawBody}`).digest('hex')}`
+  const a = Buffer.from(expected)
+  const b = Buffer.from(signature)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+interface SlackAction {
+  action_id?: string
+  type?: string
+  selected_options?: { value: string }[]
+  value?: string
+}
+interface SlackAttachment {
+  color?: string
+  fallback?: string
+  blocks?: { block_id?: string }[]
+}
+interface InteractionPayload {
+  type?: string
+  user?: { id?: string }
+  actions?: SlackAction[]
+  response_url?: string
+  message?: { text?: string; attachments?: SlackAttachment[]; blocks?: { block_id?: string }[] }
+}
+
+/** What a click means: which to-do, and the status it should get. */
+export function decodeAction(a: SlackAction): { id: string; status: 'open' | 'done' | 'dismissed' } | null {
+  const [kind, id] = (a.action_id ?? '').split(':')
+  if (!id || !isTodoId(id)) return null
+  if (kind === 'undo') return { id, status: 'open' }
+  if (kind !== 'todo') return null
+  const picked = (a.selected_options ?? []).map((o) => o.value.split(':')[0])
+  if (picked.includes('done')) return { id, status: 'done' }
+  if (picked.includes('dismiss')) return { id, status: 'dismissed' }
+  return null // unticked: nothing to do
+}
+
+/** The message with one to-do's block swapped out (inside the colored bar or top level). */
+export function replaceTodoBlock(message: NonNullable<InteractionPayload['message']>, todoId: string, block: unknown): Record<string, unknown> | null {
+  const swap = (blocks: { block_id?: string }[] | undefined) => {
+    if (!blocks) return null
+    const i = blocks.findIndex((b) => b.block_id === `todo:${todoId}`)
+    if (i < 0) return null
+    const next = [...blocks]
+    next[i] = block as { block_id?: string }
+    return next
+  }
+  const attachments = message.attachments ?? []
+  for (let n = 0; n < attachments.length; n++) {
+    const blocks = swap(attachments[n].blocks)
+    if (blocks) {
+      const att = attachments.map((a, k) =>
+        k === n ? { color: a.color, fallback: a.fallback, blocks } : { color: a.color, fallback: a.fallback, blocks: a.blocks }
+      )
+      return { replace_original: true, text: message.text ?? '', attachments: att }
+    }
+  }
+  const top = swap(message.blocks)
+  return top ? { replace_original: true, text: message.text ?? '', blocks: top } : null
+}
+
+export async function slackInteractionRoutes(app: FastifyInstance) {
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body))
+
+  app.post('/slack/interactions', async (req, reply) => {
+    const secret = process.env.KADO_SLACK_SIGNING_SECRET
+    const raw = typeof req.body === 'string' ? req.body : ''
+    const ts = String(req.headers['x-slack-request-timestamp'] ?? '')
+    const sig = String(req.headers['x-slack-signature'] ?? '')
+    if (!secret || !verifySlackSignature(secret, ts, raw, sig)) return reply.code(401).send({ error: 'Bad signature' })
+
+    let payload: InteractionPayload
+    try {
+      payload = JSON.parse(new URLSearchParams(raw).get('payload') ?? '{}')
+    } catch {
+      return reply.code(400).send({ error: 'Bad payload' })
+    }
+    if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
+
+    const userId = payload.user?.id ?? ''
+    const change = decodeAction(payload.actions[0])
+    if (!change) return reply.send()
+
+    const todo: StoredTodo | null = await setTodoStatus(change.id, change.status, userId || null)
+    if (!todo) return reply.send()
+
+    // Update the message for everyone. Slack wants a fast 200, and
+    // response_url accepts the update for 30 minutes, so this is fine inline.
+    if (payload.response_url && payload.message) {
+      const block = change.status === 'open' ? openTodoBlock(todo, todo.first_brief_date) : resolvedTodoBlock(todo, change.status, userId)
+      const update = replaceTodoBlock(payload.message, todo.id, block)
+      if (update && /^https:\/\/hooks\.slack\.com\//.test(payload.response_url)) {
+        const res = await fetch(payload.response_url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(update),
+        }).catch((err) => {
+          console.error('[slack] todo message update failed', err)
+          return null
+        })
+        if (res && !res.ok) console.error(`[slack] todo message update failed (${res.status})`)
+      }
+    }
+    return reply.send()
+  })
+}

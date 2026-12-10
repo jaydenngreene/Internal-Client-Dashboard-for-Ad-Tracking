@@ -42,6 +42,16 @@ describe('postColored', () => {
     expect(bodies[2].attachments).toBeUndefined()
   })
 
+  it('uses ready-made blocks first, then falls back to the plain body', async () => {
+    const bodies = mockFetch([400, 200])
+    const blocks = [{ type: 'section' }, { type: 'divider' }, { type: 'image' }]
+    await postColored('https://hooks/x', { color: SLACK_COLORS.daily, title: '*Brief*', body: 'plain body', blocks })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0].attachments![0].blocks).toEqual(blocks)
+    expect(bodies[1].attachments![0].blocks.map((b) => b.type)).toEqual(['section'])
+    expect(bodies[1].attachments![0].color).toBe(SLACK_COLORS.daily)
+  })
+
   it('throws when even plain text fails', async () => {
     mockFetch([500, 500])
     await expect(postColored('https://hooks/x', { color: SLACK_COLORS.win, body: 'x' })).rejects.toThrow('Slack webhook failed (500)')

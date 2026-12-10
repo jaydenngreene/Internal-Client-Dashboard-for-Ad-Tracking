@@ -5,6 +5,8 @@ import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
+import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
+import { listOpenTodos } from '../lib/briefTodos'
 
 // Agent API (2026-12-09), mounted at /api/v1/agents. Used by the GCG overnight
 // cloud agents (repo jaydenngreene/gcg-agents): daily brief, data health
@@ -162,6 +164,9 @@ export async function agentRoutes(app: FastifyInstance) {
       monthToDate: { current: monthPace.current, goal: monthPace.goal },
       openRecommendations: Object.fromEntries(recs.rows.map((r) => [r.kind, Number(r.n)])),
       trackingProblems: tracking.rows,
+      // Still-open to-dos from earlier briefs. They carry over automatically;
+      // don't suggest them again.
+      openTodos: (await listOpenTodos(id, 50)).map((t) => ({ who: t.who, text: t.text, since: t.first_brief_date })),
     })
   })
 
@@ -206,6 +211,30 @@ export async function agentRoutes(app: FastifyInstance) {
     await postColored(teamUrl, { color: v.color, title: v.title || undefined, body: v.body })
     return reply.send({ posted: 'team' })
   })
+
+  // Morning brief in Kado's own layout (stat grid + charts). The agent sends
+  // only its judgement (headline, to-dos, ad notes); Kado fills the numbers.
+  // ?dryRun=1 returns the rendered brief without posting, for review.
+  app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: BriefInput }>(
+    '/clients/:id/brief',
+    async (req, reply) => {
+      const err = validateBriefInput(req.body)
+      if (err) return reply.code(400).send({ error: err })
+      const dryRun = req.query.dryRun === '1' || req.query.dryRun === 'true'
+      if (dryRun) {
+        const preview = await buildDailyBrief(req.params.id, req.body, { persist: false })
+        if (!preview) return reply.code(404).send({ error: 'Client not found' })
+        return reply.send({ posted: false, title: preview.title, text: preview.body, charts: preview.images.length })
+      }
+      // Check the channel before saving any to-dos, so a 409 leaves nothing behind.
+      const { teamUrl } = await getSlackConfig(req.params.id)
+      if (!teamUrl) return reply.code(409).send({ error: 'No team channel webhook set for this client' })
+      const brief = await buildDailyBrief(req.params.id, req.body, { persist: true })
+      if (!brief) return reply.code(404).send({ error: 'Client not found' })
+      await postColored(teamUrl, { color: SLACK_COLORS.daily, title: brief.title, body: brief.body, blocks: brief.blocks })
+      return reply.send({ posted: 'team', title: brief.title, charts: brief.images.length })
+    }
+  )
 
   app.post<{ Body: PostBody }>('/dev/post', async (req, reply) => {
     const v = validatePost(req.body)

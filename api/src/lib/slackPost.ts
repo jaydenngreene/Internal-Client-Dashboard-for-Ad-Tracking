@@ -44,6 +44,11 @@ export interface ColoredMessage {
   /** Shown inside the colored bar. */
   body: string
   images?: SlackImage[]
+  /**
+   * Ready-made Block Kit layout for inside the bar (charts included). Tried
+   * first; if Slack rejects it, the message falls back to `body` as text.
+   */
+  blocks?: unknown[]
 }
 
 /**
@@ -54,14 +59,17 @@ export interface ColoredMessage {
 export async function postColored(url: string, m: ColoredMessage): Promise<void> {
   const images = m.images ?? []
   const plain = [m.title, m.body].filter(Boolean).join('\n')
-  const attempt = (imgs: SlackImage[]) =>
+  const attempt = (blocks: unknown[]) =>
     send(url, {
       ...(m.title ? { text: m.title } : {}),
-      attachments: [{ color: m.color, fallback: plain.slice(0, 300), blocks: slackBlocks(m.body, imgs) }],
+      attachments: [{ color: m.color, fallback: plain.slice(0, 300), blocks }],
     })
-  const tries = images.length > 0 ? [images, []] : [[]]
-  for (const imgs of tries) {
-    const res = await attempt(imgs)
+  const tries: unknown[][] = []
+  if (m.blocks) tries.push(m.blocks)
+  else if (images.length > 0) tries.push(slackBlocks(m.body, images))
+  tries.push(slackBlocks(m.body, []))
+  for (const blocks of tries) {
+    const res = await attempt(blocks)
     if (res.ok) return
     console.error(`[slack] colored post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; retrying simpler`)
   }

@@ -3,9 +3,14 @@ import Fastify from 'fastify'
 import { agentRoutes, validatePost } from '../agents'
 import { getSlackConfig } from '../../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../../lib/slackPost'
+import { buildDailyBrief } from '../../lib/dailyBrief'
 
 vi.mock('../../db', () => ({ db: { query: vi.fn().mockResolvedValue({ rows: [] }) } }))
 vi.mock('../../lib/slackUpdates', () => ({ getSlackConfig: vi.fn(), getCartStats: vi.fn() }))
+vi.mock('../../lib/dailyBrief', async (orig) => ({
+  ...(await orig<typeof import('../../lib/dailyBrief')>()),
+  buildDailyBrief: vi.fn(),
+}))
 vi.mock('../../lib/slackPost', async (orig) => ({
   ...(await orig<typeof import('../../lib/slackPost')>()),
   postColored: vi.fn().mockResolvedValue(undefined),
@@ -94,5 +99,31 @@ describe('agent API', () => {
     const app = await buildApp()
     const res = await app.inject({ url: '/api/v1/agents/clients/c1/daily?date=yesterday', headers: auth })
     expect(res.statusCode).toBe(400)
+  })
+
+  it('brief: dryRun renders without posting; a real post goes to the TEAM channel with blocks', async () => {
+    const built = { title: 'T', body: 'plain', blocks: [{ type: 'section' }], images: [] }
+    vi.mocked(buildDailyBrief).mockResolvedValue(built)
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client', clientAutoSend: true })
+    const app = await buildApp()
+    const payload = { headline: 'Steady day', todo: [{ who: 'Media buyer', text: 'Review VSU_UGC' }] }
+    const dry = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief?dryRun=1', headers: auth, payload })
+    expect(dry.statusCode).toBe(200)
+    expect(dry.json()).toMatchObject({ posted: false, text: 'plain' })
+    expect(postColored).not.toHaveBeenCalled()
+    const res = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload })
+    expect(res.statusCode).toBe(200)
+    expect(postColored).toHaveBeenCalledWith('https://team', { color: SLACK_COLORS.daily, title: 'T', body: 'plain', blocks: built.blocks })
+  })
+
+  it('brief: 400 on bad input, 409 with no team channel', async () => {
+    vi.mocked(buildDailyBrief).mockResolvedValue({ title: 'T', body: 'b', blocks: [], images: [] })
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client', clientAutoSend: true })
+    const app = await buildApp()
+    const bad = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload: { todo: [{ who: '', text: '' }] } })
+    expect(bad.statusCode).toBe(400)
+    const none = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload: {} })
+    expect(none.statusCode).toBe(409)
+    expect(postColored).not.toHaveBeenCalled()
   })
 })

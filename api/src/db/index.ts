@@ -31,6 +31,22 @@ export const db = new Pool({
   connectionTimeoutMillis: 10000,
 })
 
+// 2026-12-09: the `options` startup parameter above is dropped by the Supabase
+// pooler that production connects through, so production sessions stayed on
+// UTC and every daily number bucketed evening orders into the next day
+// (verified: NBB Dec 8 read $430/8 orders on Railway vs $564/11 in New York
+// time). Setting it per connection works through the pooler too. pg 8 queues
+// this ahead of the first real query on the new client (pg 9 drops that
+// queuing; revisit before upgrading).
+export function timeZoneSql(tz: string): string {
+  if (!/^[A-Za-z0-9_+\-/]+$/.test(tz)) throw new Error(`Invalid APP_TIMEZONE: ${tz}`)
+  return `SET TIME ZONE '${tz}'`
+}
+const setTimeZone = timeZoneSql(APP_TIMEZONE)
+db.on('connect', (client) => {
+  client.query(setTimeZone).catch((err) => console.error('[db] could not set time zone', err))
+})
+
 db.on('error', (err) => {
   console.error('Unexpected DB error', err)
 })

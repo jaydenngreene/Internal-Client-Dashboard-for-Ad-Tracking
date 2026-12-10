@@ -25,6 +25,7 @@ import { tagWebhookRoutes } from './routes/webhooks/tags'
 import { clientRoutes } from './routes/clients'
 import { reportRoutes } from './routes/reports'
 import { agentRoutes } from './routes/agents'
+import { slackInteractionRoutes } from './routes/slackInteractions'
 import { campaignDetailRoutes } from './routes/campaignDetail'
 import { dniRoutes } from './routes/dni'
 import { callRoutes } from './routes/calls'
@@ -179,6 +180,8 @@ app.register(twilioWebhookRoutes)
 app.register(customersAiWebhookRoutes)
 app.register(tagWebhookRoutes)
 app.register(shopifyAppRoutes)
+// Slack clicks on morning-brief to-dos; verified by Slack signature.
+app.register(slackInteractionRoutes)
 
 // Dashboard-called routes (login/register, the public share report) — kept on
 // the origin-restricted policy, unchanged from before this split.

@@ -1,0 +1,35 @@
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
+
+import { arrow, esc, money, validateBriefInput } from '../dailyBrief'
+
+describe('daily brief helpers', () => {
+  it('arrows: up, down, flat, and nothing when there is no comparison', () => {
+    expect(arrow(7.4)).toBe('▲ 7%')
+    expect(arrow(-33.2)).toBe('▼ 33%')
+    expect(arrow(0.4)).toBe('• flat')
+    expect(arrow(null)).toBe('')
+    expect(arrow(Infinity)).toBe('')
+  })
+
+  it('money rounds to whole dollars with separators', () => {
+    expect(money(4066.4)).toBe('$4,066')
+    expect(money(-12.6)).toBe('-$13')
+  })
+
+  it('escapes agent text so it cannot add links or @-mentions', () => {
+    expect(esc('<!channel> & <https://x.com|click>')).toBe('&lt;!channel&gt; &amp; &lt;https://x.com|click&gt;')
+  })
+
+  it('validates the agent input', () => {
+    expect(validateBriefInput({})).toBeNull()
+    expect(validateBriefInput({ todo: [{ who: 'Media buyer', text: 'Review VSU_UGC' }], ads: [{ name: 'VSU_UGC', note: 'watch' }] })).toBeNull()
+    expect(validateBriefInput(undefined)).not.toBeNull()
+    expect(validateBriefInput({ date: 'yesterday' })).not.toBeNull()
+    expect(validateBriefInput({ todo: [{ who: '', text: 'x' }] })).not.toBeNull()
+    expect(validateBriefInput({ todo: Array.from({ length: 5 }, () => ({ who: 'a', text: 'b' })) })).not.toBeNull()
+    expect(validateBriefInput({ ads: [{ name: 'x', note: 'y'.repeat(301) }] })).not.toBeNull()
+    expect(validateBriefInput({ headline: 'h'.repeat(201) })).not.toBeNull()
+  })
+})

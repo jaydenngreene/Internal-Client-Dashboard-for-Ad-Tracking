@@ -87,6 +87,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/budget-reallocations/:id/dismiss': 'media_buyer',
   '/clients/:id/targets': 'media_buyer',
   '/clients/:id/revenue-goal': 'media_buyer',
+  '/clients/:id/gcg-start-date': 'admin',
   '/clients/:id/recommendation-target': 'media_buyer',
   '/clients/:id/slack-update/test': 'media_buyer',
   '/clients/:id/budget-target': 'media_buyer',

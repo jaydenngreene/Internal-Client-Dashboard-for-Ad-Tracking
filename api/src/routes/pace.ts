@@ -42,6 +42,24 @@ export async function paceRoutes(app: FastifyInstance) {
     }
   )
 
+  // The day GCG started with this client (2026-12-10). null clears it. Only
+  // orders on or after it count toward the agency's "revenue since GCG".
+  app.patch<{ Params: { id: string }; Body: { gcg_start_date?: string | null } }>(
+    '/clients/:id/gcg-start-date',
+    async (req, reply) => {
+      const v = req.body?.gcg_start_date ?? null
+      if (v !== null && (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)))) {
+        return reply.code(400).send({ error: 'gcg_start_date must be YYYY-MM-DD or null' })
+      }
+      if (v !== null && v > new Date().toISOString().slice(0, 10)) {
+        return reply.code(400).send({ error: 'The start date can’t be in the future' })
+      }
+      const { rows } = await db.query(`UPDATE clients SET gcg_start_date = $1 WHERE id = $2 RETURNING *`, [v, req.params.id])
+      if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+      return reply.send(rows[0])
+    }
+  )
+
   // Weekly Slack update: preview the text, or post a TEST to the team channel
   // only (never the client channel).
   app.get<{ Params: { id: string } }>('/clients/:id/slack-update/preview', async (req, reply) => {

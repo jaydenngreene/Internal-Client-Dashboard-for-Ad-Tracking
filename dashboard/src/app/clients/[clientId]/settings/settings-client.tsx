@@ -27,6 +27,7 @@ import {
   updateClientBranding,
   updateBudgetTarget,
   updateRevenueGoal,
+  updateGcgStartDate,
   sendSlackUpdateTest,
   generateShareLink,
   revokeShareLink,
@@ -458,6 +459,17 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
     },
   });
 
+  // 2026-12-10: the day GCG started with this client.
+  const [gcgStart, setGcgStart] = useState((client.gcg_start_date ?? "").slice(0, 10));
+  const gcgStartMutation = useMutation({
+    mutationFn: (value: string | null) => updateGcgStartDate(clientId, value),
+    onSuccess: (_, value) => {
+      invalidateClient();
+      queryClient.invalidateQueries({ queryKey: ["agency-overview"] });
+      if (value === null) setGcgStart("");
+    },
+  });
+
   const slackTestMutation = useMutation({ mutationFn: () => sendSlackUpdateTest(clientId) });
 
   const [currency, setCurrency] = useState(client.currency);
@@ -868,6 +880,36 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
           {revenueGoalMutation.isSuccess && <p className="text-xs text-status-good">Saved.</p>}
           {revenueGoalMutation.isError && (
             <p className="text-xs text-status-critical">{(revenueGoalMutation.error as Error).message}</p>
+          )}
+        </div>
+        <div className="flex flex-col gap-2 border-t border-border pt-4">
+          <p className="text-sm font-medium">Started with GCG</p>
+          <p className="text-xs text-muted-foreground">
+            The day GCG started working with this client. The Agency Overview&apos;s &quot;Revenue generated since working with
+            GCG&quot; only counts orders from this day on, so sales from before they signed don&apos;t count as ours. Until
+            it&apos;s set, this client is left out of that total.
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-col gap-1">
+              <FieldLabel>Start date</FieldLabel>
+              <Input className="w-44" type="date" value={gcgStart} onChange={(e) => setGcgStart(e.target.value)} />
+            </div>
+            <Button
+              size="sm"
+              disabled={gcgStartMutation.isPending || gcgStart === ""}
+              onClick={() => gcgStartMutation.mutate(gcgStart)}
+            >
+              Save start date
+            </Button>
+            {client.gcg_start_date && (
+              <Button size="sm" variant="outline" disabled={gcgStartMutation.isPending} onClick={() => gcgStartMutation.mutate(null)}>
+                Clear
+              </Button>
+            )}
+          </div>
+          {gcgStartMutation.isSuccess && <p className="text-xs text-status-good">Saved.</p>}
+          {gcgStartMutation.isError && (
+            <p className="text-xs text-status-critical">{(gcgStartMutation.error as Error).message}</p>
           )}
         </div>
         <div className="flex flex-col gap-2 border-t border-border pt-4">

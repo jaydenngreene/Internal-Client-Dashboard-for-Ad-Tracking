@@ -2071,7 +2071,37 @@ export async function reportRoutes(app: FastifyInstance) {
       { cost: 0, revenue: 0, profit: 0, trueProfit: 0 }
     )
 
-    return reply.send({ from, to, clients, totals })
+    // Revenue since GCG (2026-12-10): all-time, not the date picker. Each
+    // client counts only from their GCG start date, so sales from before they
+    // signed never inflate the number. Same revenue basis as everywhere else in
+    // Kado: Shopify order totals, partial refunds taken off, full refunds out.
+    const { rows: sinceRows } = await db.query<{ id: string; name: string; gcg_start_date: string | null; revenue: string; orders: string }>(
+      `SELECT c.id, c.name, to_char(c.gcg_start_date, 'YYYY-MM-DD') AS gcg_start_date,
+              COALESCE(SUM(p.revenue), 0) AS revenue, COUNT(p.id) AS orders
+       FROM clients c
+       LEFT JOIN purchases p ON p.client_id = c.id AND NOT p.refunded
+         AND c.gcg_start_date IS NOT NULL AND p.purchased_at::date >= c.gcg_start_date
+       WHERE ${accessibleClientsWhere('$1')}
+       GROUP BY c.id, c.name, c.gcg_start_date
+       ORDER BY c.name`,
+      [req.userId]
+    )
+    const sinceClients = sinceRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      startDate: r.gcg_start_date,
+      revenue: r.gcg_start_date ? parseFloat(r.revenue) : null,
+      orders: r.gcg_start_date ? parseInt(r.orders, 10) : null,
+    }))
+    const sinceGcg = {
+      revenue: sinceClients.reduce((n, c) => n + (c.revenue ?? 0), 0),
+      orders: sinceClients.reduce((n, c) => n + (c.orders ?? 0), 0),
+      clientsCounted: sinceClients.filter((c) => c.startDate).length,
+      clientsMissingStartDate: sinceClients.filter((c) => !c.startDate).map((c) => ({ id: c.id, name: c.name })),
+      clients: sinceClients.filter((c) => c.startDate),
+    }
+
+    return reply.send({ from, to, clients, totals, sinceGcg })
   })
 
   app.get<{ Params: { id: string }; Querystring: CallsQuery }>(

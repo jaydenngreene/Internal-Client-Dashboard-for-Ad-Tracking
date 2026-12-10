@@ -244,6 +244,10 @@ export interface Client {
   // "one number per client" simplicity (same level as the margin fields above).
   monthly_budget_target: number | null;
   monthly_revenue_goal?: number | string | null;
+  // 2026-12-10: the day GCG started with this client (YYYY-MM-DD, or an ISO
+  // timestamp from the API). Only orders from then count toward the agency's
+  // "revenue since GCG" total.
+  gcg_start_date?: string | null;
   // Step 48 — the client's reporting/base currency; ad spend and purchase
   // revenue in a different currency are converted to this at ingestion.
   currency: string;
@@ -1608,11 +1612,22 @@ export interface AgencyClientRow {
   revenueChangePct: number | null;
 }
 
+// Revenue since each client's GCG start date (2026-12-10). All-time, not the
+// date picker; clients without a start date are left out until one is set.
+export interface AgencySinceGcg {
+  revenue: number;
+  orders: number;
+  clientsCounted: number;
+  clientsMissingStartDate: { id: string; name: string }[];
+  clients: { id: string; name: string; startDate: string; revenue: number; orders: number }[];
+}
+
 export interface AgencyOverviewReport {
   from: string;
   to: string;
   clients: AgencyClientRow[];
   totals: { cost: number; revenue: number; profit: number; trueProfit: number };
+  sinceGcg?: AgencySinceGcg;
 }
 
 async function fetchJson<T>(path: string): Promise<T> {
@@ -2535,6 +2550,20 @@ export interface PaceReport {
 
 export function getPace(clientId: string, range: DateRange, mode: PaceMode): Promise<PaceReport> {
   return fetchJson<PaceReport>(`/clients/${clientId}/pace${rangeQuery(range, { mode })}`);
+}
+
+export function updateGcgStartDate(clientId: string, gcg_start_date: string | null): Promise<Client> {
+  return apiRequest(`${API_URL}/clients/${clientId}/gcg-start-date`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ gcg_start_date }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
 }
 
 export function updateRevenueGoal(clientId: string, monthly_revenue_goal: number): Promise<Client> {

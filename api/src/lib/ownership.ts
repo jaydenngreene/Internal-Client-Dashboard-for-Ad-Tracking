@@ -125,6 +125,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/webhook-receipts': 'client',
   '/clients/:id/pace': 'client',
   '/clients/:id/revenue-goal': 'client',
+  '/clients/:id/gcg-start-date': 'client',
   '/clients/:id/slack-update/preview': 'client',
   '/clients/:id/slack-update/test': 'client',
   '/clients/:id/geo-lift-tests': 'client',

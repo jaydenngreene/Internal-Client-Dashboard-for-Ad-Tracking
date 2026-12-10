@@ -1623,6 +1623,9 @@ export interface AgencySinceGcg {
   // "kado" = orders Kado recorded (store not connected to the Kado app).
   clients: { id: string; name: string; startDate: string; revenue: number; orders: number; source: "shopify" | "kado" }[];
   sources?: { shopify: number; kado: number };
+  // Ad spend over the same windows (Meta first, Kado as fallback) and revenue / spend.
+  spend?: number;
+  roas?: number | null;
 }
 
 export interface AgencyOverviewReport {

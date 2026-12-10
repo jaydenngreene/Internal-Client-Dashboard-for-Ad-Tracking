@@ -152,7 +152,7 @@ app.setErrorHandler((error: FastifyError, request, reply) => {
 process.on('unhandledRejection', (reason) => Sentry.captureException(reason))
 process.on('uncaughtException', (err) => Sentry.captureException(err))
 
-app.get('/health', async () => ({ status: 'ok' }))
+app.get('/health', async () => ({ status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null }))
 
 // Pixel-facing routes — called via fetch/sendBeacon from arbitrary client
 // websites, authenticated by pixel_key rather than by origin. Covered by the

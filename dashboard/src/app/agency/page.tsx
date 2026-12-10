@@ -22,52 +22,21 @@ import { cn } from "@/lib/utils";
 
 type SortKey = keyof Pick<AgencyClientRow, "name" | "cost" | "revenue" | "profit" | "roas" | "roi">;
 
-function shortDate(iso: string): string {
-  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-}
-
-// 2026-12-10: total store revenue across clients since each one started with
-// GCG. All-time, so it ignores the date picker.
-function SinceGcgCard({ since }: { since: AgencySinceGcg }) {
-  const byRevenue = [...since.clients].sort((a, b) => b.revenue - a.revenue);
+// 2026-12-10: total client revenue (Shopify gross sales) and ROAS (that
+// revenue over Meta spend), each client counted from its GCG start date.
+// All-time, so it ignores the date picker. Kept to two numbers on purpose.
+function TotalClientRevenueCard({ since }: { since: AgencySinceGcg }) {
   return (
     <Card className="px-4">
-      <CardContent className="flex flex-col gap-3 px-0">
+      <CardContent className="flex flex-wrap gap-x-12 gap-y-3 px-0">
         <div>
-          <p className="text-xs font-medium text-muted-foreground">Revenue generated since working with GCG</p>
+          <p className="text-xs font-medium text-muted-foreground">Total client revenue</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums text-chart-1">{formatCurrency(since.revenue)}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {since.orders.toLocaleString("en-US")} orders across {since.clientsCounted} client(s), each counted from their
-            GCG start date. Gross sales from Shopify (before discounts and returns, without shipping or tax). All time, not the
-            date range above.
-          </p>
         </div>
-        {byRevenue.length > 0 && (
-          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
-            {byRevenue.map((c) => (
-              <span key={c.id} className="tabular-nums">
-                <span className="font-medium">{c.name}</span> {formatCurrency(c.revenue)}{" "}
-                <span className="text-muted-foreground">
-                  since {shortDate(c.startDate)}
-                  {c.source === "kado" && " · Kado orders only, connect the Kado Shopify app for full history"}
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-        {since.clientsMissingStartDate.length > 0 && (
-          <p className="text-xs text-muted-foreground">
-            Not counted yet (no GCG start date set):{" "}
-            {since.clientsMissingStartDate.map((c, i) => (
-              <span key={c.id}>
-                {i > 0 && ", "}
-                <Link href={`/clients/${c.id}/settings`} className="underline hover:text-primary">
-                  {c.name}
-                </Link>
-              </span>
-            ))}
-          </p>
-        )}
+        <div>
+          <p className="text-xs font-medium text-muted-foreground">ROAS</p>
+          <p className="mt-1 text-3xl font-semibold tabular-nums">{formatRoas(since.roas ?? null)}</p>
+        </div>
       </CardContent>
     </Card>
   );
@@ -146,7 +115,7 @@ export default function AgencyOverviewPage() {
 
       {data && (
         <>
-          {data.sinceGcg && <SinceGcgCard since={data.sinceGcg} />}
+          {data.sinceGcg && <TotalClientRevenueCard since={data.sinceGcg} />}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Card className="px-4">

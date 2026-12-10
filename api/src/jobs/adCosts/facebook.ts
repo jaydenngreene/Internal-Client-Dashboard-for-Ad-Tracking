@@ -500,3 +500,24 @@ export async function fetchFacebookActiveAds(accessToken: string, adAccountId: s
   }
   return out
 }
+
+// Total ad spend on the account from a date through today (account time zone),
+// straight from Meta, so it covers spend from before the account was connected
+// to Kado. Used for the agency's total client ROAS (2026-12-10).
+export async function fetchFacebookAccountSpend(
+  accessToken: string,
+  adAccountId: string,
+  since: string,
+  until: string
+): Promise<number> {
+  const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
+  const url =
+    `https://graph.facebook.com/${GRAPH_VERSION}/${account}/insights` +
+    `?fields=spend&level=account` +
+    `&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}` +
+    `&access_token=${encodeURIComponent(accessToken)}`
+  const res = await fetch(url)
+  const body = (await res.json()) as { data?: { spend?: string }[]; error?: { message?: string } }
+  if (!res.ok || body.error) throw new Error(`Facebook spend request failed: ${body.error?.message ?? res.statusText}`)
+  return (body.data ?? []).reduce((n, r) => n + (Number(r.spend) || 0), 0)
+}

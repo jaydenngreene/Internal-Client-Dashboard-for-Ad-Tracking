@@ -17,6 +17,7 @@ import { getOverviewSummary } from '../lib/overviewSummary'
 import { computeMarkovAttribution } from '../lib/markovAttribution'
 import { resolveAdObjectFallback } from '../lib/adObjectFallback'
 import { getShopifyGrossSalesSince } from '../jobs/shopifyAnalytics/run'
+import { fetchFacebookAccountSpend } from '../jobs/adCosts/facebook'
 
 export function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
@@ -342,6 +343,17 @@ const normalizeCreative = (name: string | null) => (name ?? '').trim().toLowerCa
 const normalizeKeyword = (name: string | null) => (name ?? '').trim().toLowerCase()
 const normalizeCampaignName = (name: string | null) => (name ?? '').trim().toLowerCase()
 const normalizeSource = (name: string | null) => (name ?? '').trim().toLowerCase().replace(/_ads$/, '')
+
+// Meta account spend for a client from its GCG start date, cached an hour.
+const metaSpendCache = new Map<string, { value: number; at: number }>()
+async function metaSpendSince(clientId: string, token: string, account: string, since: string, until: string): Promise<number> {
+  const key = `${clientId}:${since}:${until}`
+  const hit = metaSpendCache.get(key)
+  if (hit && Date.now() - hit.at < 60 * 60 * 1000) return hit.value
+  const value = await fetchFacebookAccountSpend(token, account, since, until)
+  metaSpendCache.set(key, { value, at: Date.now() })
+  return value
+}
 
 export async function reportRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: OverviewQuery }>(
@@ -2102,8 +2114,48 @@ export async function reportRoutes(app: FastifyInstance) {
         return { ...base, revenue: parseFloat(r.revenue), orders: parseInt(r.orders, 10), source: 'kado' as const }
       })
     )
+    // Ad spend over the same windows, for the total ROAS. Meta's own account
+    // spend first (Kado's ad_costs start when the account was connected, which
+    // for older clients is after their GCG start); Kado's Meta rows as the
+    // fallback, plus any other platform from Kado.
+    const startedIds = sinceRows.filter((r) => r.gcg_start_date).map((r) => r.id)
+    const { rows: spendRows } = startedIds.length
+      ? await db.query<{ client_id: string; meta: string; other: string; token: string | null; account: string | null }>(
+          `SELECT c.id AS client_id,
+                  COALESCE(SUM(a.spend) FILTER (WHERE a.platform = 'facebook_ads'), 0) AS meta,
+                  COALESCE(SUM(a.spend) FILTER (WHERE a.platform <> 'facebook_ads'), 0) AS other,
+                  MAX(i.config->>'access_token') AS token, MAX(i.config->>'ad_account_id') AS account
+           FROM clients c
+           LEFT JOIN ad_costs a ON a.client_id = c.id AND a.date >= c.gcg_start_date
+           LEFT JOIN client_integrations i ON i.client_id = c.id AND i.platform = 'facebook_ads'
+           WHERE c.id = ANY($1::uuid[])
+           GROUP BY c.id`,
+          [startedIds]
+        )
+      : { rows: [] }
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+    const spends = await Promise.all(
+      spendRows.map(async (r) => {
+        const start = sinceRows.find((x) => x.id === r.client_id)?.gcg_start_date
+        if (!start || start > today) return 0
+        let meta = parseFloat(r.meta)
+        if (r.token && r.account) {
+          try {
+            meta = await metaSpendSince(r.client_id, r.token, r.account, start, today)
+          } catch (err) {
+            req.log.warn({ err, clientId: r.client_id }, 'Meta spend unavailable; using Kado ad costs')
+          }
+        }
+        return meta + parseFloat(r.other)
+      })
+    )
+    const sinceSpend = spends.reduce((n, x) => n + x, 0)
+    const sinceRevenue = sinceClients.reduce((n, c) => n + (c.revenue ?? 0), 0)
+
     const sinceGcg = {
-      revenue: sinceClients.reduce((n, c) => n + (c.revenue ?? 0), 0),
+      revenue: sinceRevenue,
+      spend: sinceSpend,
+      roas: sinceSpend > 0 ? sinceRevenue / sinceSpend : null,
       orders: sinceClients.reduce((n, c) => n + (c.orders ?? 0), 0),
       clientsCounted: sinceClients.filter((c) => c.startDate).length,
       clientsMissingStartDate: sinceClients.filter((c) => !c.startDate).map((c) => ({ id: c.id, name: c.name })),

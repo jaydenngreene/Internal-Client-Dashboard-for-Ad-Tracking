@@ -3,6 +3,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
+import { getClientTarget } from '../lib/recommendations/targets'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
@@ -123,12 +124,16 @@ export async function agentRoutes(app: FastifyInstance) {
     const weekFrom = addDays(day, -6)
     const monthStart = `${day.slice(0, 7)}-01`
 
-    const [dayPace, weekPace, monthPace, dayAds, weekAds, dayCart, weekCart, recs, tracking] = await Promise.all([
+    const fortnightFrom = addDays(day, -13)
+
+    const [dayPace, weekPace, monthPace, dayAds, weekAds, fortnightAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
       getPaceReport(id, day, day, 'days'),
       getPaceReport(id, weekFrom, day, 'days'),
       getPaceReport(id, monthStart, day, 'months'),
       topAds(id, day, day, 10),
       topAds(id, weekFrom, day, 15),
+      topAds(id, fortnightFrom, day, 20),
+      getClientTarget(id),
       getCartStats(id, day, day),
       getCartStats(id, weekFrom, day),
       db.query<{ kind: string; n: string }>(
@@ -161,6 +166,16 @@ export async function agentRoutes(app: FastifyInstance) {
       ],
       yesterday: { ...pace(dayPace), store: dayCart, ads: dayAds },
       last7Days: { ...pace(weekPace), store: weekCart, ads: weekAds },
+      // Per-ad numbers only, for spotting what's winning over two weeks.
+      last14Days: { from: fortnightFrom, to: day, ads: fortnightAds },
+      // The client's own ROAS bar, same one Kado's pause recommendations use.
+      target: {
+        targetRoas: nullableRound(target.targetRoas),
+        targetCpa: nullableRound(target.targetCpa),
+        breakEvenRoas: nullableRound(target.breakEvenRoas),
+        source: target.source,
+        label: target.label,
+      },
       monthToDate: { current: monthPace.current, goal: monthPace.goal },
       openRecommendations: Object.fromEntries(recs.rows.map((r) => [r.kind, Number(r.n)])),
       trackingProblems: tracking.rows,

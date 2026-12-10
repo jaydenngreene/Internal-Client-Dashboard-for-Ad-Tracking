@@ -33,7 +33,7 @@ export interface BuiltBrief {
   images: SlackImage[]
 }
 
-const LIMITS = { todo: 4, ads: 5, who: 40, text: 400, name: 120, note: 300, headline: 200 }
+const LIMITS = { todo: 8, ads: 5, who: 40, text: 400, name: 120, note: 300, headline: 200 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** Validates the agent's part. Returns an error message, or null when fine. */

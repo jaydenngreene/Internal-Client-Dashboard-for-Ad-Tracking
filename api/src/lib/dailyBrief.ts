@@ -3,7 +3,7 @@ import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
-import { addTodos, countOpenTodos, listOpenTodos, openTodoBlock, previewTodoBlock } from './briefTodos'
+import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
@@ -13,6 +13,8 @@ import { addTodos, countOpenTodos, listOpenTodos, openTodoBlock, previewTodoBloc
 export interface BriefTodo {
   who: string
   text: string
+  /** Defaults to medium. Within a priority, the list order is the agent's. */
+  priority?: TodoPriority
 }
 export interface BriefAd {
   name: string
@@ -33,7 +35,7 @@ export interface BuiltBrief {
   images: SlackImage[]
 }
 
-const LIMITS = { todo: 8, ads: 5, who: 40, text: 400, name: 120, note: 300, headline: 200 }
+const LIMITS = { todo: 20, ads: 5, who: 40, text: 400, name: 120, note: 300, headline: 200 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** Validates the agent's part. Returns an error message, or null when fine. */
@@ -48,6 +50,7 @@ export function validateBriefInput(b: BriefInput | undefined): string | null {
   for (const t of todo) {
     if (!t || typeof t.who !== 'string' || typeof t.text !== 'string' || !t.who.trim() || !t.text.trim()) return 'each todo needs who and text'
     if (t.who.length > LIMITS.who || t.text.length > LIMITS.text) return `todo who up to ${LIMITS.who}, text up to ${LIMITS.text} chars`
+    if (t.priority !== undefined && !PRIORITIES.includes(t.priority)) return `todo priority must be one of ${PRIORITIES.join(', ')}`
   }
   const ads = b.ads ?? []
   if (!Array.isArray(ads) || ads.length > LIMITS.ads) return `ads must be a list of up to ${LIMITS.ads}`
@@ -146,23 +149,37 @@ export async function buildDailyBrief(
     text.push(input.headline.trim(), '')
   }
 
-  // To do: everything still open (carried over, oldest first) plus today's
-  // new ones. A real post saves the new ones so they get checkboxes; a dry
-  // run only previews them.
-  const newTodos = (input.todo ?? []).map((t) => ({ who: t.who.trim(), text: t.text.trim() }))
+  // To do (priority, 2026-12-10): first what's still open from earlier days
+  // (red dot if it was high priority, yellow otherwise; highest priority and
+  // oldest first), then today's new ones in priority order. A real post saves
+  // the new ones so they get checkboxes; a dry run only previews them.
+  const rankOf = (p: TodoPriority) => PRIORITIES.indexOf(p)
+  const newTodos = (input.todo ?? [])
+    .map((t, i) => ({ who: t.who.trim(), text: t.text.trim(), priority: t.priority ?? ('medium' as TodoPriority), i }))
+    .sort((a, b) => rankOf(a.priority) - rankOf(b.priority) || a.i - b.i)
+    .map(({ who, text, priority }) => ({ who, text, priority }))
   if (opts.persist) await addTodos(clientId, day, newTodos)
-  const open = await listOpenTodos(clientId)
+  const open = await listOpenTodos(clientId, undefined, day)
   const totalOpen = await countOpenTodos(clientId)
   const openKeys = new Set(open.map((t) => t.text.trim().toLowerCase()))
   const previews = opts.persist ? [] : newTodos.filter((t) => !openKeys.has(t.text.toLowerCase()))
+  const carried = open.filter((t) => isCarried(t, day))
+  const fresh = open.filter((t) => !isCarried(t, day))
   blocks.push(section(`*:white_check_mark: To do*${totalOpen + previews.length ? '' : '\nNothing open. Nice.'}`))
-  for (const t of open) blocks.push(openTodoBlock(t, day))
+  if (carried.length) {
+    blocks.push(context('*Still open from earlier days*  ·  :red_circle: was high priority  ·  :large_yellow_circle: medium or low'))
+    for (const t of carried) blocks.push(openTodoBlock(t, day))
+    if (fresh.length + previews.length) blocks.push(context('*Today, in priority order*  ·  :small_red_triangle: high priority'))
+  }
+  for (const t of fresh) blocks.push(openTodoBlock(t, day))
   for (const t of previews) blocks.push(previewTodoBlock(t))
-  if (totalOpen > open.length) blocks.push(context(`+${totalOpen - open.length} more open from earlier days`))
+  if (totalOpen > open.length) blocks.push(context(`+${totalOpen - open.length} more open, lower priority`))
+  const tag = (p: TodoPriority) => (p === 'high' ? '[HIGH] ' : '')
   text.push(
     'To do',
-    ...open.map((t) => `- [ ] ${t.who}: ${t.text}${t.first_brief_date < day ? ` (since ${shortDate(t.first_brief_date)})` : ''}`),
-    ...previews.map((t) => `- [ ] ${t.who}: ${t.text} (new)`),
+    ...carried.map((t) => `- [ ] ${t.priority === 'high' ? '(red) ' : '(yellow) '}${t.who}: ${t.text} (from ${shortDate(t.first_brief_date)})`),
+    ...fresh.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}`),
+    ...previews.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (new)`),
     ...(totalOpen + previews.length ? [] : ['- Nothing open.']),
     ''
   )

@@ -118,7 +118,7 @@ describe('POST /slack/interactions', () => {
   })
 
   it('marks the to-do done and updates the message for everyone', async () => {
-    vi.mocked(setTodoStatus).mockResolvedValue({ id: ID, who: 'Media buyer', text: 'Review VSU_UGC', first_brief_date: '2026-12-08' })
+    vi.mocked(setTodoStatus).mockResolvedValue({ id: ID, who: 'Media buyer', text: 'Review VSU_UGC', first_brief_date: '2026-12-08', priority: 'medium', latest_brief_date: '2026-12-09' })
     const res = await send(click)
     expect(res.statusCode).toBe(200)
     expect(setTodoStatus).toHaveBeenCalledWith(ID, 'done', 'U123')
@@ -131,7 +131,7 @@ describe('POST /slack/interactions', () => {
   })
 
   it('never sends the update anywhere but hooks.slack.com', async () => {
-    vi.mocked(setTodoStatus).mockResolvedValue({ id: ID, who: 'a', text: 'b', first_brief_date: '2026-12-08' })
+    vi.mocked(setTodoStatus).mockResolvedValue({ id: ID, who: 'a', text: 'b', first_brief_date: '2026-12-08', priority: 'medium', latest_brief_date: '2026-12-09' })
     await send({ ...click, response_url: 'https://evil.example.com/x' })
     expect(fetchMock).not.toHaveBeenCalled()
   })

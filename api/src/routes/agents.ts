@@ -4,6 +4,7 @@ import { db } from '../db'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
+import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
@@ -81,8 +82,13 @@ function adRow(e: Parameters<typeof revenueOf>[0]) {
 const round = (v: number, dp = 2) => Math.round(v * 10 ** dp) / 10 ** dp
 const nullableRound = (v: number | null) => (v === null || !Number.isFinite(v) ? null : round(v))
 
+type WindowPerf = Awaited<ReturnType<typeof getWindowPerformance>>
+
 async function topAds(clientId: string, from: string, to: string, limit: number) {
-  const perf = await getWindowPerformance(clientId, from, to)
+  return topAdsFrom(await getWindowPerformance(clientId, from, to), limit)
+}
+
+function topAdsFrom(perf: WindowPerf, limit: number) {
   return {
     storeRevenue: round(perf.storeRevenue),
     storeOrders: perf.storeOrders,
@@ -92,6 +98,53 @@ async function topAds(clientId: string, from: string, to: string, limit: number)
       .slice(0, limit)
       .map(adRow),
   }
+}
+
+// Starved ads (2026-12-10): live on Meta for 3+ days but under $5 of spend
+// in the last 7, while another ad in the same ad set took the spend. Not
+// losers; the ad set gave them no chance. Null when Meta can't be reached.
+const STARVED_MAX_SPEND = 5
+const STARVED_MIN_DAYS_LIVE = 3
+
+export async function starvedAds(clientId: string, weekPerf: WindowPerf, day: string) {
+  const { rows } = await db.query<{ config: Record<string, string> }>(
+    `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
+    [clientId]
+  )
+  const spendByAd = new Map<string, { spend: number; name: string }>()
+  for (const e of weekPerf.ads.values()) {
+    if (e.adId) spendByAd.set(e.adId, { spend: e.spend, name: e.adName ?? e.adId })
+  }
+  const cutoff = addDays(day, -STARVED_MIN_DAYS_LIVE)
+  const out: { name: string; adId: string; adset: string | null; spend7d: number; liveSince: string | null; adsetSpend7d: number; takingSpend: { name: string; spend: number } }[] = []
+  for (const r of rows) {
+    if (!r.config?.access_token || !r.config?.ad_account_id) continue
+    const live = await fetchFacebookActiveAds(r.config.access_token, r.config.ad_account_id)
+    const bySet = new Map<string, typeof live>()
+    for (const a of live) bySet.set(a.adsetId, [...(bySet.get(a.adsetId) ?? []), a])
+    for (const ads of bySet.values()) {
+      if (ads.length < 2) continue
+      const withSpend = ads.map((a) => ({ ...a, spend: spendByAd.get(a.adId)?.spend ?? 0 }))
+      const top = withSpend.reduce((m, a) => (a.spend > m.spend ? a : m))
+      const total = withSpend.reduce((n, a) => n + a.spend, 0)
+      if (top.spend < STARVED_MAX_SPEND * 4) continue
+      for (const a of withSpend) {
+        if (a === top || a.spend >= STARVED_MAX_SPEND) continue
+        const since = a.createdTime ? a.createdTime.slice(0, 10) : null
+        if (since && since > cutoff) continue
+        out.push({
+          name: a.name,
+          adId: a.adId,
+          adset: a.adsetName,
+          spend7d: round(a.spend),
+          liveSince: since,
+          adsetSpend7d: round(total),
+          takingSpend: { name: top.name, spend: round(top.spend) },
+        })
+      }
+    }
+  }
+  return out
 }
 
 export async function agentRoutes(app: FastifyInstance) {
@@ -126,12 +179,12 @@ export async function agentRoutes(app: FastifyInstance) {
 
     const fortnightFrom = addDays(day, -13)
 
-    const [dayPace, weekPace, monthPace, dayAds, weekAds, fortnightAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
+    const [dayPace, weekPace, monthPace, dayAds, weekPerf, fortnightAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
       getPaceReport(id, day, day, 'days'),
       getPaceReport(id, weekFrom, day, 'days'),
       getPaceReport(id, monthStart, day, 'months'),
       topAds(id, day, day, 10),
-      topAds(id, weekFrom, day, 15),
+      getWindowPerformance(id, weekFrom, day),
       topAds(id, fortnightFrom, day, 20),
       getClientTarget(id),
       getCartStats(id, day, day),
@@ -149,6 +202,16 @@ export async function agentRoutes(app: FastifyInstance) {
         [id]
       ),
     ])
+
+    // All ads with spend (not just the top 15) so every losing ad is visible.
+    const weekAds = topAdsFrom(weekPerf, 100)
+    let starved: Awaited<ReturnType<typeof starvedAds>> | null = null
+    let starvedError: string | null = null
+    try {
+      starved = await starvedAds(id, weekPerf, day)
+    } catch (err) {
+      starvedError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
+    }
 
     const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
       current: p.current,
@@ -168,6 +231,10 @@ export async function agentRoutes(app: FastifyInstance) {
       last7Days: { ...pace(weekPace), store: weekCart, ads: weekAds },
       // Per-ad numbers only, for spotting what's winning over two weeks.
       last14Days: { from: fortnightFrom, to: day, ads: fortnightAds },
+      // Live ads the ad set isn't spending on. Null (with starvedAdsError) when
+      // Meta couldn't be reached.
+      starvedAds: starved,
+      ...(starvedError ? { starvedAdsError: starvedError } : {}),
       // The client's own ROAS bar, same one Kado's pause recommendations use.
       target: {
         targetRoas: nullableRound(target.targetRoas),
@@ -181,7 +248,7 @@ export async function agentRoutes(app: FastifyInstance) {
       trackingProblems: tracking.rows,
       // Still-open to-dos from earlier briefs. They carry over automatically;
       // don't suggest them again.
-      openTodos: (await listOpenTodos(id, 50)).map((t) => ({ who: t.who, text: t.text, since: t.first_brief_date })),
+      openTodos: (await listOpenTodos(id, 50)).map((t) => ({ who: t.who, text: t.text, since: t.first_brief_date, priority: t.priority })),
     })
   })
 

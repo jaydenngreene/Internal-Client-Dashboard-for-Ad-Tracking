@@ -100,13 +100,13 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     const change = decodeAction(payload.actions[0])
     if (!change) return reply.send()
 
-    const todo: StoredTodo | null = await setTodoStatus(change.id, change.status, userId || null)
+    const todo = await setTodoStatus(change.id, change.status, userId || null)
     if (!todo) return reply.send()
 
     // Update the message for everyone. Slack wants a fast 200, and
     // response_url accepts the update for 30 minutes, so this is fine inline.
     if (payload.response_url && payload.message) {
-      const block = change.status === 'open' ? openTodoBlock(todo, todo.first_brief_date) : resolvedTodoBlock(todo, change.status, userId)
+      const block = change.status === 'open' ? openTodoBlock(todo, todo.latest_brief_date ?? todo.first_brief_date) : resolvedTodoBlock(todo, change.status, userId)
       const update = replaceTodoBlock(payload.message, todo.id, block)
       if (update && /^https:\/\/hooks\.slack\.com\//.test(payload.response_url)) {
         const res = await fetch(payload.response_url, {

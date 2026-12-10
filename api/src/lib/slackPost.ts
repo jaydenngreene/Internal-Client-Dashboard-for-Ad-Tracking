@@ -49,6 +49,12 @@ export interface ColoredMessage {
    * first; if Slack rejects it, the message falls back to `body` as text.
    */
   blocks?: unknown[]
+  /**
+   * With `blocks`: show them fully open as the message itself, with only this
+   * short label inside the colored bar underneath. Slack collapses long
+   * content inside a bar behind "Show more" and has no setting to stop it.
+   */
+  openTag?: string
 }
 
 /**
@@ -59,17 +65,23 @@ export interface ColoredMessage {
 export async function postColored(url: string, m: ColoredMessage): Promise<void> {
   const images = m.images ?? []
   const plain = [m.title, m.body].filter(Boolean).join('\n')
-  const attempt = (blocks: unknown[]) =>
-    send(url, {
-      ...(m.title ? { text: m.title } : {}),
-      attachments: [{ color: m.color, fallback: plain.slice(0, 300), blocks }],
+  const fallback = plain.slice(0, 300)
+  const inBar = (blocks: unknown[]) => ({
+    ...(m.title ? { text: m.title } : {}),
+    attachments: [{ color: m.color, fallback, blocks }],
+  })
+  const tries: Record<string, unknown>[] = []
+  if (m.blocks && m.openTag) {
+    tries.push({
+      text: m.title ?? fallback,
+      blocks: [...(m.title ? [{ type: 'section', text: { type: 'mrkdwn', text: m.title } }] : []), ...m.blocks],
+      attachments: [{ color: m.color, fallback, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: m.openTag }] }] }],
     })
-  const tries: unknown[][] = []
-  if (m.blocks) tries.push(m.blocks)
-  else if (images.length > 0) tries.push(slackBlocks(m.body, images))
-  tries.push(slackBlocks(m.body, []))
-  for (const blocks of tries) {
-    const res = await attempt(blocks)
+  } else if (m.blocks) tries.push(inBar(m.blocks))
+  else if (images.length > 0) tries.push(inBar(slackBlocks(m.body, images)))
+  tries.push(inBar(slackBlocks(m.body, [])))
+  for (const body of tries) {
+    const res = await send(url, body)
     if (res.ok) return
     console.error(`[slack] colored post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}; retrying simpler`)
   }

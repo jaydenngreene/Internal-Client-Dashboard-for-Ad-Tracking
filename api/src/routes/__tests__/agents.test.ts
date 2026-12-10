@@ -113,7 +113,7 @@ describe('agent API', () => {
     expect(postColored).not.toHaveBeenCalled()
     const res = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload })
     expect(res.statusCode).toBe(200)
-    expect(postColored).toHaveBeenCalledWith('https://team', { color: SLACK_COLORS.daily, title: 'T', body: 'plain', blocks: built.blocks })
+    expect(postColored).toHaveBeenCalledWith('https://team', expect.objectContaining({ color: SLACK_COLORS.daily, title: 'T', body: 'plain', blocks: built.blocks, openTag: expect.any(String) }))
   })
 
   it('brief: 400 on bad input, 409 with no team channel', async () => {

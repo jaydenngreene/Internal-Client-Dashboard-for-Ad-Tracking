@@ -231,7 +231,13 @@ export async function agentRoutes(app: FastifyInstance) {
       if (!teamUrl) return reply.code(409).send({ error: 'No team channel webhook set for this client' })
       const brief = await buildDailyBrief(req.params.id, req.body, { persist: true })
       if (!brief) return reply.code(404).send({ error: 'Client not found' })
-      await postColored(teamUrl, { color: SLACK_COLORS.daily, title: brief.title, body: brief.body, blocks: brief.blocks })
+      await postColored(teamUrl, {
+        color: SLACK_COLORS.daily,
+        title: brief.title,
+        body: brief.body,
+        blocks: brief.blocks,
+        openTag: ':sunny: Morning brief · Kado',
+      })
       return reply.send({ posted: 'team', title: brief.title, charts: brief.images.length })
     }
   )

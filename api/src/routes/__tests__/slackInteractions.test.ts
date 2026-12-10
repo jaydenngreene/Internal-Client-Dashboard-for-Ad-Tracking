@@ -60,6 +60,20 @@ describe('replaceTodoBlock', () => {
     expect(out.attachments[0].blocks[1].text).toBe('new')
     expect(replaceTodoBlock(message(), '99999999-2222-4333-8444-555555555555', {})).toBeNull()
   })
+
+  it('open layout: swaps the top-level block and keeps the color tag', () => {
+    const msg = {
+      text: 'title',
+      blocks: [{ type: 'section', block_id: 'head' }, { type: 'section', block_id: `todo:${ID}` }],
+      attachments: [{ color: '#7DD3FC', fallback: 'f', blocks: [{ block_id: 'tag' }] }],
+    }
+    const out = replaceTodoBlock(msg, ID, { type: 'section', block_id: `todo:${ID}`, text: 'new' }) as {
+      blocks: { text?: string }[]
+      attachments: { color: string }[]
+    }
+    expect(out.blocks[1].text).toBe('new')
+    expect(out.attachments[0].color).toBe('#7DD3FC')
+  })
 })
 
 describe('POST /slack/interactions', () => {

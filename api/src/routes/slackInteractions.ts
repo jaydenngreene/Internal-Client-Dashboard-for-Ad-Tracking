@@ -71,8 +71,11 @@ export function replaceTodoBlock(message: NonNullable<InteractionPayload['messag
       return { replace_original: true, text: message.text ?? '', attachments: att }
     }
   }
+  // Open layout: the brief is the message itself; keep the color tag under it.
   const top = swap(message.blocks)
-  return top ? { replace_original: true, text: message.text ?? '', blocks: top } : null
+  if (!top) return null
+  const tags = attachments.map((a) => ({ color: a.color, fallback: a.fallback, blocks: a.blocks }))
+  return { replace_original: true, text: message.text ?? '', blocks: top, ...(tags.length ? { attachments: tags } : {}) }
 }
 
 export async function slackInteractionRoutes(app: FastifyInstance) {

@@ -10,10 +10,21 @@ dotenv.config({ path: path.join(__dirname, '../../../.env') })
 // overrides it if that ever changes.
 export const APP_TIMEZONE = process.env.APP_TIMEZONE ?? 'America/New_York'
 
+// The Supabase pooler (session mode) allows 15 clients in total, shared by every
+// process that connects (including the old instance during a deploy overlap).
+// A pool of 20 could never fit, so the 7am jobs failed with EMAXCONNSESSION.
+// DB_POOL_MAX overrides the default.
+export const DEFAULT_POOL_MAX = 7
+
+export function resolvePoolMax(raw: string | undefined = process.env.DB_POOL_MAX): number {
+  const n = Number.parseInt(raw ?? '', 10)
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_POOL_MAX
+}
+
 export const db = new Pool({
   connectionString: process.env.DATABASE_URL,
   options: `-c TimeZone=${APP_TIMEZONE}`,
-  max: 20,
+  max: resolvePoolMax(),
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 2000,
 })

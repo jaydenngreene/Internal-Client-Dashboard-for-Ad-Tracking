@@ -26,7 +26,9 @@ export const db = new Pool({
   options: `-c TimeZone=${APP_TIMEZONE}`,
   max: resolvePoolMax(),
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
+  // With a smaller pool, busy moments (a job running while an agent asks for a
+  // daily snapshot) queue for a free connection instead of failing fast.
+  connectionTimeoutMillis: 10000,
 })
 
 db.on('error', (err) => {

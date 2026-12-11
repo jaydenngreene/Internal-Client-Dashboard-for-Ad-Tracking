@@ -2,13 +2,19 @@ import { db } from '../../db'
 import { creditTouches, META_CHANNEL_CAMPAIGN, type TouchSession } from '../../lib/attribution'
 import { parseAdParamsFromLandingSite } from '../../lib/session'
 import { resolveVisitor } from '../../lib/visitorResolution'
-import { shopifyAuth } from '../shopifyAnalytics/run'
+import { forgetShopifyToken, shopifyAuth } from '../shopifyAnalytics/run'
 
 // 2026-12-08: Shopify records each order's first and last visit (UTMs,
 // landing page) itself, independent of Kado's pixel. For orders Kado couldn't
 // credit to an ad (no tracked ad visit: other device, blocked pixel, cookie
 // lost), use that journey instead. Needs the read_orders scope on the store's
 // Kado app; without it this does nothing.
+// 2026-12-11: also orders credited to Meta with no specific ad (a Facebook
+// click id but no ad id in the link): if Shopify's visit history names the
+// ad, the order moves to that ad. Otherwise the existing credit stays.
+
+// An ad touch that points at one specific ad (Meta ad ids are long numbers).
+const AD_ID_RE = '^[0-9]{10,}$'
 
 const API_VERSION = '2025-10'
 const LOOKBACK_DAYS = 90
@@ -67,17 +73,23 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
     revenue: string
     purchased_at: string
     has_attr: boolean
+    has_ad_credit: boolean
   }>(
     `SELECT p.id, p.order_id, p.email, p.revenue, p.purchased_at,
-            EXISTS (SELECT 1 FROM attributions a WHERE a.purchase_id = p.id) AS has_attr
+            EXISTS (SELECT 1 FROM attributions a WHERE a.purchase_id = p.id) AS has_attr,
+            EXISTS (
+              SELECT 1 FROM attributions a JOIN sessions s ON s.id = a.session_id
+              WHERE a.purchase_id = p.id AND s.utm_campaign IS DISTINCT FROM '${META_CHANNEL_CAMPAIGN}'
+                AND (s.utm_source IS NOT NULL OR s.utm_campaign IS NOT NULL
+                  OR s.fbclid IS NOT NULL OR s.gclid IS NOT NULL OR s.ttclid IS NOT NULL OR s.msclkid IS NOT NULL)
+            ) AS has_ad_credit
      FROM purchases p
      WHERE p.client_id = $1 AND p.shopify_journey_checked_at IS NULL AND NOT p.refunded
        AND p.order_id ~ '^[0-9]+$' AND p.purchased_at > NOW() - make_interval(days => $2)
+       -- Skip only orders already credited to one specific ad.
        AND NOT EXISTS (
          SELECT 1 FROM attributions a JOIN sessions s ON s.id = a.session_id
-         WHERE a.purchase_id = p.id AND s.utm_campaign IS DISTINCT FROM '${META_CHANNEL_CAMPAIGN}'
-           AND (s.utm_source IS NOT NULL OR s.utm_campaign IS NOT NULL
-             OR s.fbclid IS NOT NULL OR s.gclid IS NOT NULL OR s.ttclid IS NOT NULL OR s.msclkid IS NOT NULL)
+         WHERE a.purchase_id = p.id AND s.utm_content ~ '${AD_ID_RE}'
        )
      ORDER BY p.purchased_at DESC LIMIT 500`,
     [clientId, LOOKBACK_DAYS]
@@ -103,6 +115,8 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
       errors?: { message: string; extensions?: { code?: string } }[]
     }
     if (body.errors?.some((e) => e.extensions?.code === 'ACCESS_DENIED')) {
+      // A scope added in Shopify only shows up in a new token: get one next run.
+      forgetShopifyToken(auth.domain)
       return { status: 'no_permission', checked, credited }
     }
     if (body.errors?.length && !body.data) throw new Error(`Shopify ${auth.domain}: ${body.errors[0].message}`)
@@ -121,8 +135,11 @@ export async function syncShopifyJourneysFor(clientId: string): Promise<JourneyR
         .map(touchFromVisit)
       const adTouches = touches.filter((t) => t.isAd)
       let creditedToAd = false
+      // Already credited to an ad (just not a specific one): only switch if
+      // Shopify's history names the exact ad.
+      const upgrade = !p.has_ad_credit || adTouches.some((t) => t.utm_content !== null && new RegExp(AD_ID_RE).test(t.utm_content))
 
-      if (adTouches.length > 0) {
+      if (adTouches.length > 0 && upgrade) {
         const visitorId = await resolveVisitor({
           clientId,
           anonymousId: `shopify-journey:${p.order_id}`,

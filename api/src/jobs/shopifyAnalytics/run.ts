@@ -35,6 +35,11 @@ function num(v: unknown): number | null {
 // lasts 24 hours. Cached per store, refreshed an hour before it expires.
 const tokenCache = new Map<string, { token: string; expiresAt: number }>()
 
+/** Drop cached tokens for a store, so the next call gets a fresh one (new scopes show up only in a new token). */
+export function forgetShopifyToken(domain: string): void {
+  for (const k of [...tokenCache.keys()]) if (k.startsWith(`${domain}:`)) tokenCache.delete(k)
+}
+
 async function clientCredentialsToken(domain: string, clientId: string, clientSecret: string): Promise<string> {
   const key = `${domain}:${clientId}`
   const cached = tokenCache.get(key)

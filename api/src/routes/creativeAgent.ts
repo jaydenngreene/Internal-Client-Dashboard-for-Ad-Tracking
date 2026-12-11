@@ -7,6 +7,7 @@ import {
 } from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
+import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 
 // Creative testing agent API (2026-12-11), under /api/v1/agents (same agent
 // key, registered from agentRoutes). The creative strategist agent reads the
@@ -108,6 +109,32 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         return reply.send({ ...checked, saved: true, adsetId: saved.adsetId })
       } catch (err) {
         return reply.code(409).send({ error: (err as Error).message })
+      }
+    }
+  )
+
+  // Post ad sets to the client's TEAM channel for Approve / Reject, once every
+  // ad has its image. ?allowNoImages=1 is for testing the post only.
+  app.post<{ Params: { id: string }; Querystring: { allowNoImages?: string }; Body: { adsetIds?: string[] } }>(
+    '/clients/:id/creative/approvals',
+    async (req, reply) => {
+      if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+      const ids = Array.isArray(req.body?.adsetIds) ? req.body.adsetIds.filter((x) => typeof x === 'string') : []
+      if (ids.length === 0 || ids.length > 6) return reply.code(400).send({ error: 'adsetIds: 1 to 6 ad set ids' })
+      const problems: string[] = []
+      for (const id of ids) {
+        const a = await loadApprovalAdset(id)
+        if (!a || a.client_id !== req.params.id) { problems.push(`${id}: not this client's ad set`); continue }
+        if (a.status !== 'pending_approval') problems.push(`${a.name}: is ${a.status}, not waiting for approval`)
+        if (req.query.allowNoImages !== '1') {
+          for (const ad of a.ads) if (!ad.image_url || !ad.image_url_916) problems.push(`${ad.concept_id}: needs both images (4:5 and 9:16) before approval`)
+        }
+      }
+      if (problems.length) return reply.code(422).send({ errors: problems })
+      try {
+        return reply.send(await postApprovals(req.params.id, ids))
+      } catch (err) {
+        return reply.code(502).send({ error: (err as Error).message })
       }
     }
   )

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
+import { ACTION_PREFIX, applyDecision, canDecide, decidedMessage, decodeDecision } from '../lib/creativeTesting/slackApproval'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -37,6 +38,16 @@ interface InteractionPayload {
   actions?: SlackAction[]
   response_url?: string
   message?: { text?: string; attachments?: SlackAttachment[]; blocks?: { block_id?: string }[] }
+  state?: { values?: Record<string, Record<string, { selected_option?: { value?: string } | null; value?: string | null }>> }
+}
+
+async function respond(responseUrl: string | undefined, body: Record<string, unknown>): Promise<void> {
+  if (!responseUrl || !/^https:\/\/hooks\.slack\.com\//.test(responseUrl)) return
+  const res = await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch((err) => {
+    console.error('[slack] response_url post failed', err)
+    return null
+  })
+  if (res && !res.ok) console.error(`[slack] response_url post failed (${res.status})`)
 }
 
 /** What a click means: which to-do, and the status it should get. */
@@ -97,6 +108,25 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
 
     const userId = payload.user?.id ?? ''
+
+    // Creative test approvals (lib/creativeTesting/slackApproval.ts). Dropdown
+    // changes also arrive here; only Approve / Reject do anything.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${ACTION_PREFIX}:`)) {
+      const d = decodeDecision(payload.actions[0].action_id ?? '', payload.state?.values)
+      if (!d) return reply.send()
+      if (!canDecide(userId)) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only the approvers set in Kado can approve or reject creative tests.' })
+        return reply.send()
+      }
+      const result = await applyDecision(d, userId).catch((err) => {
+        console.error('[slack] creative decision failed', err)
+        return { ok: false as const, message: 'Kado hit an error saving that. Try again, or tell #dev-internal.' }
+      })
+      if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
+      else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
+      return reply.send()
+    }
+
     const change = decodeAction(payload.actions[0])
     if (!change) return reply.send()
 

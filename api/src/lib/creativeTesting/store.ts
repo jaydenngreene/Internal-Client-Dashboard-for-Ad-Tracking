@@ -514,11 +514,13 @@ export async function rejectAdset(clientId: string, adsetId: string, note: strin
   if (!set) throw new Error('ad set not found')
   if (set.status !== 'pending_approval') throw new Error(`ad set is ${set.status}, not waiting for approval`)
   const suffix = `_X${Number(set.redo_round) + 1}`
-  await db.query(
+  // Only from pending_approval, in one statement, so two clicks can't both reject.
+  const res = await db.query(
     `UPDATE creative_adsets SET status = 'rejected', name = name || $3, reject_note = $4, decided_by = $5, decided_at = NOW()
-     WHERE id = $1 AND client_id = $2`,
+     WHERE id = $1 AND client_id = $2 AND status = 'pending_approval'`,
     [adsetId, clientId, suffix, note, by]
   )
+  if (!res.rowCount) throw new Error('ad set was already decided')
   await db.query(`UPDATE creative_concepts SET concept_id = concept_id || $3 WHERE adset_id = $1 AND client_id = $2`, [adsetId, clientId, suffix])
 }
 

@@ -1,0 +1,307 @@
+import { db } from '../../db'
+import { SLACK_COLORS } from '../slackPost'
+import { getSlackConfig } from '../slackUpdates'
+import { weekCode } from './naming'
+import { rejectAdset } from './store'
+
+// Creative testing approvals in Slack (2026-12-11). One post per ad set in the
+// client's TEAM channel (never a client channel), with every ad's image and
+// copy, three dropdowns (daily budget, launch day, landing page) and
+// Approve / Reject. Approve saves the picks and queues the ad set for the Meta
+// builder; Reject needs a reason, keeps the ad set in the log and makes the
+// slot owe a redo (store.rejectAdset). Clicks arrive at /slack/interactions.
+
+export const ACTION_PREFIX = 'cta'
+/** Budget changes are capped at +/-20% (Step 6: never raise more than 20% at once). */
+export const BUDGET_STEPS = [0.8, 0.9, 1, 1.1, 1.2] as const
+
+export interface ApprovalAd {
+  concept_id: string
+  format: string
+  hook_type: string
+  on_image_headline: string
+  primary_text: string
+  ad_headline: string
+  ad_description: string
+  landing_url: string
+  products: { title?: string; handle: string }[]
+  compliance: string
+  compliance_note: string | null
+  image_url: string | null
+  image_url_916: string | null
+  relaunch_of?: string | null
+}
+export interface ApprovalAdset {
+  id: string
+  client_id: string
+  client_name: string
+  name: string
+  angle: string | null
+  audience: string
+  launch_date: string
+  daily_budget: number | null
+  redo_round: number
+  status: string
+  ads: ApprovalAd[]
+}
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+const money = (n: number) => `$${n.toFixed(2)}`
+const addDays = (date: string, n: number) => {
+  const d = new Date(`${date}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+export const dayLabel = (date: string) =>
+  new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+/** Launch days the approver can pick: the planned day and later days in the same week (names carry the week). */
+export function launchChoices(planned: string): string[] {
+  const week = weekCode(planned)
+  const out: string[] = []
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(planned, i)
+    if (weekCode(d) === week) out.push(d)
+  }
+  return out
+}
+
+export function homeUrl(landing: string): string | null {
+  try {
+    return `${new URL(landing).origin}/`
+  } catch {
+    return null
+  }
+}
+
+const opt = (text: string, value: string) => ({ text: { type: 'plain_text', text: cut(text, 75) }, value })
+
+/** The approval post: header, every ad, the three dropdowns, a reason box and the buttons. */
+export function approvalBlocks(a: ApprovalAdset): unknown[] {
+  const blocks: unknown[] = []
+  const budget = a.daily_budget ?? 0
+  const redo = a.redo_round > 0 ? ` · *Redo ${a.redo_round}*` : ''
+  blocks.push({
+    type: 'section',
+    text: {
+      type: 'mrkdwn',
+      text:
+        `:art: *Creative test for approval: ${esc(a.client_name)}*${redo}\n` +
+        `*${esc(a.name)}*\nAngle: *${esc(a.angle ?? 'n/a')}* · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
+    },
+  })
+  a.ads.forEach((ad, i) => {
+    blocks.push({ type: 'divider' })
+    const products = ad.products.map((p) => p.title || p.handle).join(', ')
+    const flags = [
+      ad.compliance === 'needs_client_approval' ? ':warning: *Needs client approval before launch*' : null,
+      ad.compliance === 'revised' && ad.compliance_note ? `_Compliance fix: ${esc(ad.compliance_note)}_` : null,
+      ad.relaunch_of ? `_Relaunch of unread ad ${esc(ad.relaunch_of)}_` : null,
+    ].filter(Boolean)
+    blocks.push({
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: cut(
+          `*Ad ${i + 1}: ${esc(ad.concept_id)}*\n` +
+            `On image: *${esc(ad.on_image_headline)}*\n` +
+            `Primary text: ${esc(ad.primary_text)}\n` +
+            `Headline: *${esc(ad.ad_headline)}* · Description: ${esc(ad.ad_description)}\n` +
+            `Products: ${esc(products)} · <${ad.landing_url}|Landing page>` +
+            (flags.length ? `\n${flags.join('\n')}` : ''),
+          2900
+        ),
+      },
+    })
+    if (ad.image_url && /^https:\/\//.test(ad.image_url)) {
+      blocks.push({ type: 'image', image_url: ad.image_url, alt_text: cut(`${ad.concept_id} feed 4:5`, 1900) })
+    } else {
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: ':hourglass: Image not attached yet.' }] })
+    }
+    if (ad.image_url_916 && /^https:\/\//.test(ad.image_url_916)) {
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `<${ad.image_url_916}|Story 9:16 version>` }] })
+    }
+  })
+
+  blocks.push({ type: 'divider' })
+  const budgetOpts = BUDGET_STEPS.map((m) =>
+    opt(m === 1 ? `${money(budget)}/day (as planned)` : `${money(Math.round(budget * m * 100) / 100)}/day (${m > 1 ? '+' : ''}${Math.round((m - 1) * 100)}%)`, `b:${m}`)
+  )
+  const dayOpts = launchChoices(a.launch_date).map((d, i) => opt(`${dayLabel(d)}${i === 0 ? ' (as planned)' : ''}`, `d:${d}`))
+  const home = homeUrl(a.ads[0]?.landing_url ?? '')
+  const landOpts = [opt("Each ad's product page (as written)", 'l:product'), ...(home ? [opt(`Home page (${home})`, 'l:home')] : [])]
+  blocks.push({
+    type: 'actions',
+    block_id: `${ACTION_PREFIX}_picks:${a.id}`,
+    elements: [
+      { type: 'static_select', action_id: `${ACTION_PREFIX}:pick_budget:${a.id}`, options: budgetOpts, initial_option: budgetOpts[2], placeholder: { type: 'plain_text', text: 'Daily budget' } },
+      { type: 'static_select', action_id: `${ACTION_PREFIX}:pick_day:${a.id}`, options: dayOpts, initial_option: dayOpts[0], placeholder: { type: 'plain_text', text: 'Launch day' } },
+      { type: 'static_select', action_id: `${ACTION_PREFIX}:pick_land:${a.id}`, options: landOpts, initial_option: landOpts[0], placeholder: { type: 'plain_text', text: 'Landing page' } },
+    ],
+  })
+  blocks.push({
+    type: 'input',
+    block_id: `${ACTION_PREFIX}_note:${a.id}`,
+    optional: true,
+    label: { type: 'plain_text', text: 'Reason, if rejecting (the agent redoes the ads from this)' },
+    element: { type: 'plain_text_input', action_id: `${ACTION_PREFIX}:note:${a.id}`, multiline: true },
+  })
+  blocks.push({
+    type: 'actions',
+    block_id: `${ACTION_PREFIX}_decide:${a.id}`,
+    elements: [
+      { type: 'button', style: 'primary', action_id: `${ACTION_PREFIX}:approve:${a.id}`, value: a.id, text: { type: 'plain_text', text: 'Approve' } },
+      {
+        type: 'button', style: 'danger', action_id: `${ACTION_PREFIX}:reject:${a.id}`, value: a.id, text: { type: 'plain_text', text: 'Reject (redo)' },
+        confirm: {
+          title: { type: 'plain_text', text: 'Reject this ad set?' },
+          text: { type: 'plain_text', text: 'It stays in the log and the agent makes new ads for this slot from your reason.' },
+          confirm: { type: 'plain_text', text: 'Reject' },
+          deny: { type: 'plain_text', text: 'Cancel' },
+        },
+      },
+    ],
+  })
+  return blocks
+}
+
+// ---------- reading a click ----------
+
+type StateValues = Record<string, Record<string, { selected_option?: { value?: string } | null; value?: string | null }>>
+
+export interface Decision {
+  kind: 'approve' | 'reject'
+  adsetId: string
+  budgetMultiplier: number
+  launchDate: string | null
+  landing: 'product' | 'home'
+  note: string
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Approve / Reject click plus the dropdown and reason values Slack sends with it. Null for anything else (dropdown changes included). */
+export function decodeDecision(actionId: string, state: StateValues | undefined): Decision | null {
+  const [prefix, kind, adsetId] = actionId.split(':')
+  if (prefix !== ACTION_PREFIX || (kind !== 'approve' && kind !== 'reject') || !UUID_RE.test(adsetId ?? '')) return null
+  let budgetMultiplier = 1
+  let launchDate: string | null = null
+  let landing: 'product' | 'home' = 'product'
+  let note = ''
+  for (const block of Object.values(state ?? {})) {
+    for (const [aid, v] of Object.entries(block ?? {})) {
+      const [, what, id] = aid.split(':')
+      if (id !== adsetId) continue
+      const val = v?.selected_option?.value ?? ''
+      if (what === 'pick_budget' && val.startsWith('b:')) {
+        const m = Number(val.slice(2))
+        if ((BUDGET_STEPS as readonly number[]).includes(m)) budgetMultiplier = m
+      }
+      if (what === 'pick_day' && /^d:\d{4}-\d{2}-\d{2}$/.test(val)) launchDate = val.slice(2)
+      if (what === 'pick_land' && val === 'l:home') landing = 'home'
+      if (what === 'note') note = String(v?.value ?? '').trim()
+    }
+  }
+  return { kind, adsetId, budgetMultiplier, launchDate, landing, note }
+}
+
+/** Slack user ids allowed to decide (KADO_CREATIVE_APPROVERS, comma-separated). Unset: anyone in the team channel. */
+export function canDecide(slackUserId: string, env = process.env.KADO_CREATIVE_APPROVERS): boolean {
+  const list = (env ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  return list.length === 0 || list.includes(slackUserId)
+}
+
+// ---------- data ----------
+
+export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset | null> {
+  const { rows } = await db.query(
+    `SELECT s.id, s.client_id, cl.name AS client_name, s.name, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
+            s.daily_budget::float AS daily_budget, s.redo_round, s.status,
+            COALESCE(json_agg(json_build_object(
+              'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline,
+              'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
+              'landing_url', c.landing_url, 'products', c.products, 'compliance', c.compliance, 'compliance_note', c.compliance_note,
+              'image_url', c.image_url, 'image_url_916', c.image_url_916, 'relaunch_of', c.relaunch_of
+            ) ORDER BY c.concept_id) FILTER (WHERE c.id IS NOT NULL), '[]') AS ads
+     FROM creative_adsets s
+     JOIN clients cl ON cl.id = s.client_id
+     LEFT JOIN creative_angles a ON a.id = s.angle_id
+     LEFT JOIN creative_concepts c ON c.adset_id = s.id
+     WHERE s.id = $1
+     GROUP BY s.id, cl.name, a.name`,
+    [adsetId]
+  )
+  const r = rows[0]
+  return r ? ({ ...r, daily_budget: r.daily_budget === null ? null : Number(r.daily_budget), redo_round: Number(r.redo_round) } as ApprovalAdset) : null
+}
+
+/** Post one approval message per ad set to the client's team channel. */
+export async function postApprovals(clientId: string, adsetIds: string[]): Promise<{ posted: number; skipped: string | null }> {
+  const cfg = await getSlackConfig(clientId)
+  if (!cfg.teamUrl) return { posted: 0, skipped: 'No team Slack webhook set for this client' }
+  let posted = 0
+  for (const id of adsetIds) {
+    const a = await loadApprovalAdset(id)
+    if (!a || a.client_id !== clientId || a.status !== 'pending_approval') continue
+    const res = await fetch(cfg.teamUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        unfurl_links: false,
+        unfurl_media: false,
+        text: `Creative test for approval: ${a.name}`,
+        blocks: approvalBlocks(a),
+        attachments: [{ color: SLACK_COLORS.creative, fallback: 'Creative test approval', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test · approve or reject' }] }] }],
+      }),
+    })
+    if (!res.ok) throw new Error(`Slack approval post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
+    posted++
+  }
+  return { posted, skipped: null }
+}
+
+export type ApplyResult = { ok: true; summary: string } | { ok: false; message: string }
+
+/** Save an Approve or Reject. Approve only from pending_approval, in one statement. */
+export async function applyDecision(d: Decision, slackUserId: string): Promise<ApplyResult> {
+  const a = await loadApprovalAdset(d.adsetId)
+  if (!a) return { ok: false, message: 'That ad set no longer exists.' }
+  if (a.status !== 'pending_approval') return { ok: false, message: `This ad set was already decided (${a.status.replace('_', ' ')}).` }
+  const by = slackUserId ? `slack:${slackUserId}` : null
+
+  if (d.kind === 'reject') {
+    if (!d.note) return { ok: false, message: 'Type a reason in the box first, so the agent knows what to change in the redo.' }
+    try {
+      await rejectAdset(a.client_id, a.id, d.note, by)
+    } catch (e) {
+      return { ok: false, message: (e as Error).message }
+    }
+    return { ok: true, summary: `:x: *Rejected* by <@${slackUserId}>: ${esc(d.note)}\nThe agent will redo this slot with ${a.ads.length} new ads.` }
+  }
+
+  const launch = d.launchDate && launchChoices(a.launch_date).includes(d.launchDate) ? d.launchDate : a.launch_date
+  const budget = a.daily_budget === null ? null : Math.round(a.daily_budget * d.budgetMultiplier * 100) / 100
+  const res = await db.query(
+    `UPDATE creative_adsets SET status = 'approved', daily_budget = $2, launch_date = $3::date, decided_by = $4, decided_at = NOW()
+     WHERE id = $1 AND status = 'pending_approval'`,
+    [a.id, budget, launch, by]
+  )
+  if (!res.rowCount) return { ok: false, message: 'This ad set was already decided.' }
+  await db.query(`UPDATE creative_concepts SET launch_date = $2::date WHERE adset_id = $1`, [a.id, launch])
+  const home = homeUrl(a.ads[0]?.landing_url ?? '')
+  if (d.landing === 'home' && home) await db.query(`UPDATE creative_concepts SET landing_url = $2 WHERE adset_id = $1`, [a.id, home])
+  const changes = [
+    budget !== null ? `${money(budget)}/day${d.budgetMultiplier !== 1 ? ` (${d.budgetMultiplier > 1 ? '+' : ''}${Math.round((d.budgetMultiplier - 1) * 100)}%)` : ''}` : null,
+    `launches ${dayLabel(launch)} 12AM ET`,
+    d.landing === 'home' && home ? 'landing: home page' : "landing: each ad's product page",
+  ].filter(Boolean)
+  return { ok: true, summary: `:white_check_mark: *Approved* by <@${slackUserId}> · ${changes.join(' · ')}\nKado builds it in Meta next.` }
+}
+
+/** The message after a decision: the ads stay, the dropdowns and buttons become one line saying what happened. */
+export function decidedMessage(message: { text?: string; blocks?: { block_id?: string; type?: string }[]; attachments?: unknown[] }, summary: string): Record<string, unknown> {
+  const blocks = (message.blocks ?? []).filter((b) => !String(b.block_id ?? '').startsWith(`${ACTION_PREFIX}_`))
+  blocks.push({ type: 'section', text: { type: 'mrkdwn', text: summary } } as never)
+  return { replace_original: true, text: message.text ?? '', blocks, ...(message.attachments ? { attachments: message.attachments } : {}) }
+}

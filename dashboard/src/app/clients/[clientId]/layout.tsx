@@ -1,4 +1,5 @@
 import { RecentClientTracker } from "@/components/recent-client-tracker";
+import { ViewOnlyBanner } from "@/components/view-only-banner";
 
 export default async function ClientLayout({
   children,
@@ -11,6 +12,7 @@ export default async function ClientLayout({
   return (
     <>
       <RecentClientTracker clientId={clientId} />
+      <ViewOnlyBanner clientId={clientId} />
       {children}
     </>
   );

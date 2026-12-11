@@ -1,6 +1,7 @@
 import { db } from '../db'
 import { pauseAd } from './adPause'
 import { executeBudgetStep, getDailyBudgetBase } from './adBudget'
+import { Actor, recordBudgetChange, whoChangedBudget } from './budgetChanges'
 import { pauseScope, recordConfirmation } from './recommendations/outcomes'
 
 // Kado recommendations you can act on from Slack (2026-12-11). The daily
@@ -142,7 +143,7 @@ function sideOf(s: Sugg, side: Side): { objectId: string | null; name: string; p
  * someone changed it since, Kado stops (stale: true) instead of changing it by
  * a different amount than the one you said yes to. Null = done.
  */
-async function stepBudget(s: Sugg, side: Side, pct: number): Promise<{ message: string; stale: boolean } | null> {
+async function stepBudget(s: Sugg, side: Side, pct: number, by: Actor): Promise<{ message: string; stale: boolean } | null> {
   const { objectId, name, promised } = sideOf(s, side)
   if (!objectId) return { message: 'This recommendation has no campaign or ad set id.', stale: false }
   const config = await metaConfig(s.client_id, s.platform)
@@ -152,10 +153,12 @@ async function stepBudget(s: Sugg, side: Side, pct: number): Promise<{ message: 
       const live = await getDailyBudgetBase(s.client_id, config, objectId)
       if (live.daily === null) return { message: `${name} no longer has a daily budget of its own.`, stale: false }
       if (Math.abs(live.daily - promised) > Math.max(1, promised * 0.02)) {
-        return { message: `The budget changed since Kado suggested this (it's ${money(live.daily)}/day now, not ${money(promised)}). Nothing was changed. Check it in Kado.`, stale: true }
+        const who = await whoChangedBudget(s.platform, objectId, s.updated_at ?? s.created_at ?? null)
+        return { message: `The budget changed since Kado suggested this. ${who}: it's ${money(live.daily)}/day now, not ${money(promised)}. Nothing was changed.`, stale: true }
       }
     }
-    await executeBudgetStep(s.platform, config, objectId, side === 'to' ? 'increase' : 'decrease', pct / 100)
+    const r = await executeBudgetStep(s.platform, config, objectId, side === 'to' ? 'increase' : 'decrease', pct / 100)
+    await recordBudgetChange({ clientId: s.client_id, platform: s.platform, objectId, beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
     return null
   } catch (err) {
     return { message: err instanceof Error ? err.message : String(err), stale: false }
@@ -171,7 +174,7 @@ async function recordBudget(s: Sugg, action: 'increase' | 'decrease' | 'shift', 
 }
 
 /** Raise (increase recs) or cut (decrease recs) by 10, 15 or 20%. Claimed first, so a double click changes it once. */
-export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease', pct: number): Promise<RecResult> {
+export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease', pct: number, by: Actor = { label: 'Someone', via: 'slack' }): Promise<RecResult> {
   if (!isStep(pct)) return { ok: false, message: 'Only 10, 15 or 20% steps.' }
   const { rows: before } = await db.query<{ step_percent: string | null }>(`SELECT step_percent FROM budget_reallocation_suggestions WHERE id = $1`, [id])
   const { rows } = await db.query(
@@ -182,7 +185,7 @@ export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease'
   const s = rows[0]
   if (!s) return { ok: false, message: 'Already handled (applied, dismissed or expired).' }
   const side: Side = kind === 'increase' ? 'to' : 'from'
-  const err = await stepBudget(s, side, pct)
+  const err = await stepBudget(s, side, pct, by)
   if (err) {
     // stale: nothing was changed in Meta, so the recommendation stays open as it was.
     await db.query(
@@ -198,14 +201,14 @@ export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease'
   return { ok: true, adName: name, clientId: s.client_id }
 }
 
-export const raiseBudget = (id: string, pct: number) => stepSingleBudget(id, 'increase', pct)
+export const raiseBudget = (id: string, pct: number, by?: Actor) => stepSingleBudget(id, 'increase', pct, by)
 
 /**
  * One side of a paired shift: cut ad set A (from) or raise ad set B (to) by
  * pct, or keep it as is (pct null). The other side stays open for its own
  * call; the recommendation closes once both sides are decided.
  */
-export async function decidePairSide(id: string, side: Side, pct: number | null, by: string | null = null): Promise<RecResult & { closed?: boolean }> {
+export async function decidePairSide(id: string, side: Side, pct: number | null, by: Actor = { label: 'Someone', via: 'slack' }): Promise<RecResult & { closed?: boolean }> {
   if (pct !== null && !isStep(pct)) return { ok: false, message: 'Only 10, 15 or 20% steps.' }
   const col = side === 'from' ? 'from' : 'to' // literal, safe to interpolate
   const { rows } = await db.query(
@@ -217,7 +220,7 @@ export async function decidePairSide(id: string, side: Side, pct: number | null,
   if (!s) return { ok: false, message: 'Already decided (or the recommendation expired).' }
   const { name } = sideOf(s, side)
   if (pct !== null) {
-    const err = await stepBudget(s, side, pct)
+    const err = await stepBudget(s, side, pct, by)
     if (err) {
       // Meta wasn't changed: this side goes back to open.
       await db.query(`UPDATE budget_reallocation_suggestions SET ${col}_decision = NULL, error = $2 WHERE id = $1`, [id, err.message])
@@ -225,7 +228,7 @@ export async function decidePairSide(id: string, side: Side, pct: number | null,
     }
   }
   const decision = pct === null ? 'kept' : `${side === 'to' ? '+' : '-'}${pct}%`
-  await db.query(`UPDATE budget_reallocation_suggestions SET ${col}_decision = $2, ${col}_decided_by = $3, updated_at = NOW() WHERE id = $1`, [id, decision, by])
+  await db.query(`UPDATE budget_reallocation_suggestions SET ${col}_decision = $2, ${col}_decided_by = $3, updated_at = NOW() WHERE id = $1`, [id, decision, by.label])
   const closed = await closePairIfDecided(id)
   return { ok: true, adName: name, clientId: s.client_id, closed }
 }
@@ -267,10 +270,10 @@ export async function dismissBudget(id: string): Promise<RecResult> {
   return { ok: true, adName: rows[0].to_campaign_name ?? rows[0].from_campaign_name ?? '', clientId: rows[0].client_id }
 }
 
-export function applyRec(d: RecDecision, by: string | null = null): Promise<RecResult> {
+export function applyRec(d: RecDecision, by: Actor = { label: 'Someone', via: 'slack' }): Promise<RecResult> {
   if (d.kind === 's') return decidePairSide(d.id, d.side!, d.verb === 'keep' ? null : d.pct!, by)
-  if (d.kind === 'b') return d.verb === 'raise' ? stepSingleBudget(d.id, 'increase', d.pct!) : dismissBudget(d.id)
-  if (d.kind === 'd') return d.verb === 'cut' ? stepSingleBudget(d.id, 'decrease', d.pct!) : dismissBudget(d.id)
+  if (d.kind === 'b') return d.verb === 'raise' ? stepSingleBudget(d.id, 'increase', d.pct!, by) : dismissBudget(d.id)
+  if (d.kind === 'd') return d.verb === 'cut' ? stepSingleBudget(d.id, 'decrease', d.pct!, by) : dismissBudget(d.id)
   if (d.kind === 'p') return d.verb === 'off' ? turnOffPauseCandidate(d.id) : dismissPauseCandidate(d.id)
   return d.verb === 'off' ? turnOffFatigued(d.id) : dismissFatigued(d.id)
 }

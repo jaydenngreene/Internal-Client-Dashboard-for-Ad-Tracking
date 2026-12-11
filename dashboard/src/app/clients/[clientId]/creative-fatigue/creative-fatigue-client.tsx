@@ -1,5 +1,6 @@
 "use client";
 
+import { useCanEdit } from "@/lib/use-can-edit";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getCreativeFatigueSignals, dismissCreativeFatigueSignal, CreativeFatigueSignal, FatigueStatus } from "@/lib/api";
@@ -99,6 +100,7 @@ function TriggeredMetrics({ signal }: { signal: CreativeFatigueSignal }) {
 }
 
 function SignalCard({ signal, clientId }: { signal: CreativeFatigueSignal; clientId: string }) {
+  const canEdit = useCanEdit(clientId);
   const queryClient = useQueryClient();
   const dismiss = useMutation({
     mutationFn: () => dismissCreativeFatigueSignal(signal.id),
@@ -143,7 +145,7 @@ function SignalCard({ signal, clientId }: { signal: CreativeFatigueSignal; clien
           </p>
         )}
 
-        {signal.status === "active" && (
+        {signal.status === "active" && canEdit === true && (
           <div>
             <Button size="sm" variant="outline" onClick={() => dismiss.mutate()} disabled={dismiss.isPending}>
               Dismiss

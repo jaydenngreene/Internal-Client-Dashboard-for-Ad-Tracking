@@ -75,10 +75,12 @@ export async function getAgencyContext(userId: string): Promise<{ ownerUserId: s
 type Need = 'view' | 'creative_strategist' | 'media_buyer' | 'admin' | 'owner'
 
 const MUTATION_POLICY: Record<string, Need> = {
-  // Creative work
-  '/clients/:id/creative-tags': 'creative_strategist',
-  '/clients/:id/creative-tags/generate': 'creative_strategist',
-  '/creative-fatigue/:id/dismiss': 'creative_strategist',
+  // Creative work. Since 2026-12-11 (Jayden): viewers and creative
+  // strategists can't change anything; media buyers, admins and the owner can.
+  '/clients/:id/creative-tags': 'media_buyer',
+  '/clients/:id/creative-tags/generate': 'media_buyer',
+  '/creative-fatigue/:id/dismiss': 'media_buyer',
+  '/clients/:id/report-schedule': 'media_buyer',
 
   // Media buying: acts on ad accounts, targets, goals, costs, tests, leads
   '/pause-candidates/:id/confirm': 'media_buyer',

@@ -3,6 +3,8 @@ import { db } from '../db'
 import { executeReallocation, executeBudgetStep } from '../lib/adBudget'
 import { recordConfirmation } from '../lib/recommendations/outcomes'
 import { decidePairSide, dismissBudget, BUDGET_STEPS } from '../lib/recActions'
+import { kadoActor, recordBudgetChange, whoChangedBudget } from '../lib/budgetChanges'
+import { getDailyBudgetBase } from '../lib/adBudget'
 
 interface SuggestionRow {
   id: string
@@ -59,8 +61,7 @@ export async function budgetReallocationRoutes(app: FastifyInstance) {
     const pct = req.body?.pct ?? null
     if (side !== 'from' && side !== 'to') return reply.code(400).send({ error: "side must be 'from' or 'to'" })
     if (pct !== null && !(BUDGET_STEPS as readonly number[]).includes(pct)) return reply.code(400).send({ error: 'pct must be 10, 15, 20 or null (keep)' })
-    const by = (req as unknown as { userId?: string }).userId ?? null
-    const r = await decidePairSide(req.params.id, side, pct, by)
+    const r = await decidePairSide(req.params.id, side, pct, await kadoActor(req.userId))
     const { rows } = await db.query(`SELECT * FROM budget_reallocation_suggestions WHERE id = $1`, [req.params.id])
     if (!rows[0]) return reply.code(404).send({ error: 'Not found' })
     if (!r.ok) return reply.code(r.message.startsWith('Already') ? 409 : 502).send({ error: r.message, suggestion: parseSuggestion(rows[0]) })
@@ -115,7 +116,17 @@ export async function budgetReallocationRoutes(app: FastifyInstance) {
       } else {
         const objectId = s.kind === 'increase' ? s.to_campaign_id : s.from_campaign_id
         if (!objectId) return fail(400, 'Suggestion has no target campaign/ad set id')
-        await executeBudgetStep(s.platform, config, objectId, s.kind, parseFloat(s.step_percent ?? '0.2'))
+        // Same guard as Slack: don't step a budget someone changed since the suggestion.
+        const promised = s.current_daily_budget === null || s.current_daily_budget === undefined ? null : Number(s.current_daily_budget)
+        if (promised !== null) {
+          const live = await getDailyBudgetBase(s.client_id, config, objectId)
+          if (live.daily !== null && Math.abs(live.daily - promised) > Math.max(1, promised * 0.02)) {
+            const who = await whoChangedBudget(s.platform, objectId, (s.updated_at as string | null) ?? (s.created_at as string | null) ?? null)
+            return reply.code(409).send({ error: `The budget changed since Kado suggested this. ${who}: it's $${live.daily.toFixed(2)}/day now, not $${promised.toFixed(2)}. Nothing was changed.` })
+          }
+        }
+        const step = await executeBudgetStep(s.platform, config, objectId, s.kind as 'increase' | 'decrease', parseFloat(s.step_percent ?? '0.2'))
+        await recordBudgetChange({ clientId: s.client_id, platform: s.platform, objectId, beforeDaily: step.beforeCents / 100, afterDaily: step.afterCents / 100, by: await kadoActor(req.userId) })
         scopeIds = [objectId]
       }
       const { rows: confirmed } = await db.query(

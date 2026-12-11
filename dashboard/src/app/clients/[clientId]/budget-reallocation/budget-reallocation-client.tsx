@@ -11,6 +11,7 @@ import {
   BudgetReallocationStatus,
 } from "@/lib/api";
 import { formatCurrency } from "@/lib/format";
+import { useCanEdit } from "@/lib/use-can-edit";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +32,7 @@ const STEPS = [10, 15, 20] as const;
 /** One ad set of a pair: -/+10/15/20% (asks "Are you sure?" inline) or keep as is. */
 function PairSide({ item, side, clientId }: { item: BudgetReallocationSuggestion; side: "from" | "to"; clientId: string }) {
   const queryClient = useQueryClient();
+  const canEdit = useCanEdit(clientId);
   const [asking, setAsking] = useState<10 | 15 | 20 | null>(null);
   const decide = useMutation({
     mutationFn: (pct: 10 | 15 | 20 | null) => decideBudgetPairSide(item.id, side, pct),
@@ -63,7 +65,7 @@ function PairSide({ item, side, clientId }: { item: BudgetReallocationSuggestion
       </p>
       {decision && decision !== "working" ? (
         <p className="text-xs font-medium">{decision === "kept" ? "Kept as is" : `Done: ${decision}`}</p>
-      ) : item.status !== "pending" ? null : asking !== null ? (
+      ) : item.status !== "pending" || !canEdit ? null : asking !== null ? (
         <div className="flex flex-col gap-2 rounded-md bg-muted px-3 py-2 text-xs">
           <p>
             {amt(asking) !== null
@@ -146,7 +148,8 @@ function SuggestionCard({ item, clientId }: { item: BudgetReallocationSuggestion
     onSuccess: invalidate,
   });
 
-  const isPending = item.status === "pending";
+  const canEdit = useCanEdit(clientId);
+  const isPending = item.status === "pending" && canEdit === true;
   const isIncrease = item.kind === "increase";
   const isShift = item.kind === "shift";
   const name = isIncrease ? item.to_campaign_name ?? item.to_campaign_id : item.from_campaign_name ?? item.from_campaign_id;

@@ -4,6 +4,7 @@ import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo }
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
+import { slackActor } from '../lib/budgetChanges'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
@@ -143,7 +144,7 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         return reply.send()
       }
       setImmediate(async () => {
-        const r = await applyRec(d, userId).catch((err) => {
+        const r = await applyRec(d, await slackActor(userId)).catch((err) => {
           console.error('[slack] recommendation action failed', err)
           return { ok: false as const, message: 'Kado hit an error. Try again, or use Kado.' }
         })

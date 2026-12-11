@@ -1,5 +1,6 @@
 "use client";
 
+import { useCanEdit } from "@/lib/use-can-edit";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -352,6 +353,7 @@ function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; 
 
 function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTestingData }) {
   const qc = useQueryClient();
+  const canEdit = useCanEdit(clientId);
   const [draft, setDraft] = useState<Draft>(() => toDraft(data.settings));
   const save = useMutation({
     mutationFn: () => {
@@ -429,7 +431,7 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
       </Field>
 
       <div className="flex items-center gap-3">
-        <Button onClick={() => save.mutate()} disabled={save.isPending}>
+        <Button onClick={() => save.mutate()} disabled={save.isPending || canEdit !== true}>
           {save.isPending ? "Saving…" : "Save settings"}
         </Button>
         {save.isSuccess && <span className="text-sm text-status-good">Saved</span>}

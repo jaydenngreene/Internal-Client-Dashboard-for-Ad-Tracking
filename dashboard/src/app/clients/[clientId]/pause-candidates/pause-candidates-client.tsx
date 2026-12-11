@@ -1,5 +1,6 @@
 "use client";
 
+import { useCanEdit } from "@/lib/use-can-edit";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -39,7 +40,8 @@ function CandidateCard({ candidate, clientId }: { candidate: PauseCandidate; cli
     onSuccess: invalidate,
   });
 
-  const isPending = candidate.status === "pending";
+  const canEdit = useCanEdit(clientId);
+  const isPending = candidate.status === "pending" && canEdit === true;
 
   return (
     <Card className="px-4 py-3">

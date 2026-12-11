@@ -82,6 +82,7 @@ const MUTATION_POLICY: Record<string, Need> = {
 
   // Media buying: acts on ad accounts, targets, goals, costs, tests, leads
   '/pause-candidates/:id/confirm': 'media_buyer',
+  '/clients/:id/creative-testing/settings': 'media_buyer',
   '/pause-candidates/:id/dismiss': 'media_buyer',
   '/budget-reallocations/:id/confirm': 'media_buyer',
   '/budget-reallocations/:id/dismiss': 'media_buyer',

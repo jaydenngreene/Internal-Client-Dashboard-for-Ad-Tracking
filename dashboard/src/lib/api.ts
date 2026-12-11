@@ -2596,3 +2596,99 @@ export function sendSlackUpdateTest(clientId: string): Promise<{ team: boolean; 
     return res.json();
   });
 }
+
+// ---------- Creative Testing (2026-12-11) ----------
+
+export type CreativeResult = "winner" | "watch" | "killed" | "unread" | "rejected_by_meta" | null;
+
+export interface CreativeTestAd {
+  id: string;
+  concept_id: string;
+  adset_name: string | null;
+  angle: string | null;
+  format: string;
+  hook_type: string;
+  on_image_headline: string;
+  on_image_extra: string[];
+  elements: string[];
+  image_url: string | null;
+  image_url_916: string | null;
+  landing_url: string;
+  launch_date: string | null;
+  result: CreativeResult;
+  result_reason: string | null;
+  graduated_to: string | null;
+  decision: { verdict: string; reason: string } | null;
+  spend: number;
+  purchases: number;
+  revenue: number;
+  cpa: number | null;
+  link_ctr: number | null;
+  cpc: number | null;
+  cpm: number | null;
+}
+
+export interface CreativeTestAdset {
+  id: string;
+  kind: "test" | "winner";
+  name: string;
+  audience: string;
+  slot: number | null;
+  angle: string | null;
+  launch_date: string;
+  daily_budget: number | null;
+  status: string;
+  reject_note: string | null;
+  error: string | null;
+  redo_round: number;
+}
+
+export interface CreativeElementStat {
+  element: string;
+  with: { ads: number; spend: number; purchases: number; winners: number; cpa: number | null };
+  without: { ads: number; spend: number; purchases: number; winners: number; cpa: number | null };
+}
+
+export interface CreativeTestingSettings {
+  enabled: boolean;
+  test_mode: "standard" | "volume";
+  brand_code: string | null;
+  cold_test_budget: number | null;
+  cold_target_cpa: number | null;
+  target_roas: number | null;
+  pixel_id: string | null;
+  page_id: string | null;
+  url_tags: string | null;
+  scale_daily_budget: number | null;
+  auto_pause_kills: boolean;
+}
+
+export interface CreativeTestingData {
+  settings: CreativeTestingSettings;
+  plan: {
+    inputs: { targetCpa: number | null; testBudget: number | null; notes?: string[]; [k: string]: unknown };
+    plan: {
+      mode: string;
+      adsPerMonth: number;
+      launchPerMonth?: number;
+      spendPerAd: number;
+      weekly: { slots: number; adsPerAdset: number; total: number } | null;
+      tooLow?: { budgetFor2x3Weekly: number; biweekly: { slots: number; adsPerAdset: number; total: number } } | null;
+      adsetDailyBudget?: number | null;
+      [k: string]: unknown;
+    } | null;
+  };
+  adsets: CreativeTestAdset[];
+  ads: CreativeTestAd[];
+  redosOwed: unknown[];
+  angles: { id: string; name: string; angle_type: string; status: string; ads_made: number; winners: number; weeks_run: number; win_rate: number | null }[];
+  elementStats: CreativeElementStat[];
+}
+
+export function getCreativeTesting(clientId: string): Promise<CreativeTestingData> {
+  return fetchJson<CreativeTestingData>(`/clients/${clientId}/creative-testing`);
+}
+
+export function updateCreativeTestingSettings(clientId: string, body: Partial<CreativeTestingSettings>): Promise<{ ok: true }> {
+  return sendJson(`/clients/${clientId}/creative-testing/settings`, "PATCH", body);
+}

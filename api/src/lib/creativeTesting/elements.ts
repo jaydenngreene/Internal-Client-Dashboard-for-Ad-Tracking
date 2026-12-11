@@ -36,7 +36,7 @@ export function checkElements(elements: unknown, extra: string[], landingUrl: st
   let host = ''
   try { host = new URL(landingUrl).host.replace(/^www\./, '') } catch { /* landing url is checked elsewhere */ }
   if (list.includes('domain') && host && !has(extra, new RegExp(host.replace(/\./g, '\\.'), 'i'))) out.push(`"domain" needs a line with ${host} in on_image_extra`)
-  if (list.includes('black_owned') && !has(extra, /black owned/i)) out.push('"black_owned" needs a line saying "Black owned" in on_image_extra')
+  if (list.includes('black_owned') && !has(extra, /black[\s-]owned/i)) out.push('"black_owned" needs a line saying "Black owned" in on_image_extra')
   if (list.includes('price') && !has(extra, /\$\d/)) out.push('"price" needs a line with the price in on_image_extra')
   if (list.includes('catalog_claim') && !has(extra, /\d/)) out.push('"catalog_claim" needs the number line (e.g. "100+ officially licensed pieces") in on_image_extra')
   // Every extra line has to be accounted for by an element (or be the tagline).

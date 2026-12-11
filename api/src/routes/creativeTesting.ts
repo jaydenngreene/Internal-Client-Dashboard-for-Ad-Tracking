@@ -1,0 +1,110 @@
+import { FastifyInstance } from 'fastify'
+import { db } from '../db'
+import { todayIn } from '../lib/recommendations/performance'
+import { getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed } from '../lib/creativeTesting/store'
+import { elementStats } from '../lib/creativeTesting/elements'
+import { checkUrlTags } from '../lib/creativeTesting/metaBuilder'
+
+// Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
+// with its ads and results, the angle bank, design element results, and the
+// client's creative testing settings. Approvals and Graduate stay in Slack.
+
+const num = (v: unknown, min: number, max: number): number | null | 'bad' => {
+  if (v === null || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) && n >= min && n <= max ? Math.round(n * 100) / 100 : 'bad'
+}
+
+export async function creativeTestingRoutes(app: FastifyInstance) {
+  app.get<{ Params: { id: string } }>('/clients/:id/creative-testing', async (req, reply) => {
+    const id = req.params.id
+    const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
+    const settings = await getSettings(id)
+    const { rows: extra } = await db.query(
+      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id
+       FROM creative_settings WHERE client_id = $1`,
+      [id]
+    )
+    const cold = await getPlan(id, settings, 'COLD')
+    const concepts = judgeAll(
+      await listConcepts(id),
+      {
+        COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
+        RT: { targetCpa: null, targetRoas: settings.target_roas, mode: settings.test_mode },
+      },
+      todayIn(cr[0]?.timezone ?? 'America/New_York')
+    )
+    const { rows: adsets } = await db.query(
+      `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.daily_budget::float AS daily_budget,
+              s.status, s.reject_note, s.error, s.redo_round, s.decided_by
+       FROM creative_adsets s LEFT JOIN creative_angles a ON a.id = s.angle_id
+       WHERE s.client_id = $1 ORDER BY s.launch_date DESC, s.kind, s.slot`,
+      [id]
+    )
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ads = (concepts as Record<string, any>[]).map((c) => ({
+      id: c.id, concept_id: c.concept_id, adset_name: c.adset_name, angle: c.angle, format: c.format, hook_type: c.hook_type,
+      on_image_headline: c.on_image_headline, on_image_extra: c.on_image_extra ?? [], elements: c.elements ?? [],
+      image_url: c.image_url ?? null, image_url_916: c.image_url_916 ?? null, landing_url: c.landing_url,
+      launch_date: c.launch_date, result: c.result, result_reason: c.result_reason ?? null, graduated_to: c.graduated_to ?? null,
+      decision: c.decision, spend: c.spend, purchases: c.purchases, revenue: c.revenue, cpa: c.cpa, link_ctr: c.link_ctr, cpc: c.cpc, cpm: c.cpm,
+    }))
+    return reply.send({
+      settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true }) },
+      plan: cold,
+      adsets,
+      ads,
+      redosOwed: await listRedosOwed(id),
+      angles: await listAngles(id),
+      elementStats: elementStats(
+        concepts
+          .filter((c) => c.result === 'winner' || c.result === 'killed' || c.graduated_at)
+          .map((c) => ({ elements: c.elements ?? [], spend: c.spend, purchases: c.purchases, winner: c.result === 'winner' }))
+      ),
+    })
+  })
+
+  app.patch<{ Params: { id: string }; Body: Record<string, unknown> }>('/clients/:id/creative-testing/settings', async (req, reply) => {
+    const b = req.body ?? {}
+    const sets: Record<string, unknown> = {}
+    const errors: string[] = []
+    if ('enabled' in b) sets.enabled = Boolean(b.enabled)
+    if ('auto_pause_kills' in b) sets.auto_pause_kills = Boolean(b.auto_pause_kills)
+    if ('test_mode' in b) {
+      if (b.test_mode === 'standard' || b.test_mode === 'volume') sets.test_mode = b.test_mode
+      else errors.push('test_mode must be standard or volume')
+    }
+    for (const [k, min, max] of [['cold_test_budget', 0, 1e6], ['cold_target_cpa', 0.5, 10000], ['target_roas', 0.1, 50], ['scale_daily_budget', 5, 1e5]] as const) {
+      if (!(k in b)) continue
+      const v = num(b[k], min, max)
+      if (v === 'bad') errors.push(`${k}: a number from ${min} to ${max}, or empty for Kado's default`)
+      else sets[k] = v
+    }
+    for (const k of ['pixel_id', 'page_id'] as const) {
+      if (!(k in b)) continue
+      const v = String(b[k] ?? '').trim()
+      if (v && !/^\d{5,25}$/.test(v)) errors.push(`${k}: Meta ids are digits only`)
+      else sets[k] = v || null
+    }
+    if ('brand_code' in b) {
+      const v = String(b.brand_code ?? '').trim()
+      if (v && !/^[A-Za-z0-9]{2,12}$/.test(v)) errors.push('brand_code: 2 to 12 letters or numbers (used in campaign names)')
+      else sets.brand_code = v || null
+    }
+    if ('url_tags' in b) {
+      const v = String(b.url_tags ?? '').trim()
+      const problems = v ? checkUrlTags(v) : []
+      if (problems.length) errors.push(`url_tags: ${problems.join('; ')}`)
+      else sets.url_tags = v || null
+    }
+    if (errors.length) return reply.code(422).send({ error: errors.join('. '), errors })
+    const keys = Object.keys(sets)
+    if (!keys.length) return reply.code(400).send({ error: 'Nothing to change' })
+    await db.query(
+      `INSERT INTO creative_settings (client_id, ${keys.join(', ')}) VALUES ($1, ${keys.map((_, i) => `$${i + 2}`).join(', ')})
+       ON CONFLICT (client_id) DO UPDATE SET ${keys.map((k) => `${k} = EXCLUDED.${k}`).join(', ')}, updated_at = NOW()`,
+      [req.params.id, ...keys.map((k) => sets[k])]
+    )
+    return reply.send({ ok: true })
+  })
+}

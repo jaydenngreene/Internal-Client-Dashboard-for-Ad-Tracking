@@ -13,6 +13,7 @@ import {
   Repeat2,
   ListChecks,
   FlaskConical,
+  Images,
   Tag,
   Users,
   Settings2,
@@ -128,6 +129,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // the identical test-card workflow — folded into one Experiments hub.
       // See experiments-client.tsx.
       { slug: "experiments", label: "Experiments", icon: FlaskConical, enabled: true },
+      // 2026-12-11 — weekly static ad tests: Slack approvals, Kado builds and judges them.
+      { slug: "creative-testing", label: "Creative Testing", icon: Images, enabled: true },
     ],
   },
   {

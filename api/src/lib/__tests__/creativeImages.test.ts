@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import sharp from 'sharp'
-import { boxInsideSafeZone, checkCutout, compose, DEFAULT_LAYOUT, fitHeadline, metadataProblems } from '../creativeTesting/composer'
-import { ImageCheck, parseProductUrl, pickProductImage, usable } from '../creativeTesting/productImages'
+import { boxInsideSafeZone, checkCutout, compose, DEFAULT_LAYOUT, fitHeadline, metadataProblems, removePlainBackground } from '../creativeTesting/composer'
+import { compareAdText, ImageCheck, parseProductUrl, pickProductImage, usable } from '../creativeTesting/productImages'
 
 const chk = (o: Partial<ImageCheck>): ImageCheck => ({ image_url: 'u', position: 0, view: 'front', has_person: false, product_only: true, plain_background: true, note: null, ...o })
 
@@ -54,5 +54,40 @@ describe('composer', () => {
       expect([m.format, m.width, m.height]).toEqual(['jpeg', 1080, p === 'feed' ? 1350 : 1920])
       expect(await metadataProblems(out)).toEqual([])
     }
+  }, 30000)
+})
+
+describe('Kado background removal and the words Nano Banana wrote', () => {
+  it('cuts the product off a plain backdrop and keeps white parts inside it', async () => {
+    const inner = await sharp({ create: { width: 60, height: 60, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    const product = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#c8102e' } }).composite([{ input: inner, left: 70, top: 70 }]).png().toBuffer()
+    const photo = await sharp({ create: { width: 400, height: 400, channels: 3, background: '#ffffff' } }).composite([{ input: product, left: 100, top: 100 }]).jpeg().toBuffer()
+    const cut = await removePlainBackground(photo)
+    expect(await checkCutout(cut)).toBeNull()
+    const { data, info } = await sharp(cut).raw().toBuffer({ resolveWithObject: true })
+    const a = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
+    expect(a(10, 10)).toBe(0) // backdrop gone
+    expect(a(200, 200)).toBe(255) // white square inside the product kept
+    expect(a(120, 120)).toBe(255) // product kept
+  })
+  it('refuses a busy backdrop instead of guessing', async () => {
+    const noise = Buffer.alloc(200 * 200 * 3)
+    for (let i = 0; i < noise.length; i++) noise[i] = (i * 7919) % 256
+    const busy = await sharp(noise, { raw: { width: 200, height: 200, channels: 3 } }).png().toBuffer()
+    await expect(removePlainBackground(busy)).rejects.toThrow(/isn't plain/)
+  })
+  it('ad text must match the approved copy word for word', () => {
+    const want = ['Your Conference. Officially Licensed.', 'Wear the Legacy.']
+    expect(compareAdText(want, ['Your Conference.', 'Officially Licensed.', 'Wear the Legacy.'])).toEqual([])
+    expect(compareAdText(want, ['YOUR CONFERENCE', 'OFFICIALLY LICENSED', 'WEAR THE LEGACY'])).toEqual([])
+    expect(compareAdText(want, ['Your Conferance.', 'Officially Licensed.', 'Wear the Legacy.']).join(' ')).toMatch(/misspelled.*Your Conference/)
+    expect(compareAdText(want, ['Your Conference.', 'Officially Licensed.', 'Wear the Legacy.', 'Shop Now']).join(' ')).toMatch(/weren't approved: shop, now/)
+  })
+  it('builds the ad without Kado text when Nano Banana wrote it', async () => {
+    const scene = await sharp({ create: { width: 1600, height: 2000, channels: 3, background: '#F3EBDD' } }).png().toBuffer()
+    const cutout = await sharp({ create: { width: 300, height: 300, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: await sharp({ create: { width: 100, height: 100, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } }).png().toBuffer(), left: 100, top: 100 }]).png().toBuffer()
+    const out = await compose({ placement: 'feed', scene, cutouts: [cutout], productBox: { x: 0.15, y: 0.34, w: 0.7, h: 0.55 } })
+    expect((await sharp(out).metadata()).width).toBe(1080)
   }, 30000)
 })

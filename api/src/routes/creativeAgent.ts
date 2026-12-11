@@ -8,8 +8,8 @@ import {
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
-import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage } from '../lib/creativeTesting/productImages'
-import { Box, checkCutout, compose, metadataProblems, Placement } from '../lib/creativeTesting/composer'
+import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage, verifyAdText } from '../lib/creativeTesting/productImages'
+import { Box, checkCutout, compose, metadataProblems, Placement, removePlainBackground } from '../lib/creativeTesting/composer'
 import { checkImageSize } from '../lib/creativeTesting/imageChecks'
 import sharp from 'sharp'
 
@@ -165,6 +165,10 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     Params: { id: string; conceptId: string }
     Body: {
       feed_scene_url?: string; story_scene_url?: string; product_image_urls?: string[]; cutout_urls?: string[]
+      /** Every line of text Nano Banana was asked to put on the ad, besides the headline (tagline, CTA line). */
+      extra_text?: string[]
+      /** 'scene' (default): Nano Banana wrote the words. 'kado': Kado sets the headline in type. */
+      text_mode?: 'scene' | 'kado'
       text_hex?: string; band_hex?: string | null
       feed_product_box?: Box; story_product_box?: Box; feed_text_box?: Box; story_text_box?: Box
     }
@@ -181,11 +185,14 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
 
     const errors: string[] = []
     const hex = /^#[0-9a-fA-F]{6}$/
-    if (!b.text_hex || !hex.test(b.text_hex)) errors.push('text_hex: headline color like #EFE8DC')
+    const textMode = b.text_mode === 'kado' ? 'kado' : 'scene'
+    if (textMode === 'kado' && (!b.text_hex || !hex.test(b.text_hex))) errors.push('text_hex: headline color like #EFE8DC (needed when Kado sets the headline)')
+    if (textMode === 'scene' && (!b.feed_product_box || !b.story_product_box)) errors.push('feed_product_box and story_product_box: where the empty product space is in each generated ad (fractions x, y, w, h)')
     if (b.band_hex && !hex.test(b.band_hex)) errors.push('band_hex: like #0B1D4F, or leave it out')
     const sources = Array.isArray(b.product_image_urls) ? b.product_image_urls : []
     const cutUrls = Array.isArray(b.cutout_urls) ? b.cutout_urls : []
-    if (!sources.length || sources.length !== cutUrls.length) errors.push('product_image_urls and cutout_urls: one cutout per product photo')
+    if (!sources.length) errors.push('product_image_urls: the approved product photo(s)')
+    if (cutUrls.length && cutUrls.length !== sources.length) errors.push('cutout_urls: leave it out (Kado cuts out plain background photos itself) or send one per product photo')
     if (sources.length > 4) errors.push('4 products at most in one image')
     const handles = new Set((concept.products ?? []).map((p) => p.handle))
     for (const u of sources) {
@@ -193,7 +200,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       const { rows: h } = await db.query<{ product_handle: string }>(`SELECT product_handle FROM product_image_checks WHERE image_url = $1`, [u])
       if (h[0] && !handles.has(h[0].product_handle)) errors.push(`${u}: is ${h[0].product_handle}, which isn't one of this ad's products`)
     }
-    for (const u of [b.feed_scene_url, b.story_scene_url, ...cutUrls]) if (!u || !/^https:\/\//.test(u)) errors.push(`${u ?? 'missing url'}: needs an https link`)
+    for (const u of [b.feed_scene_url, b.story_scene_url, ...cutUrls.filter(Boolean)]) if (!u || !/^https:\/\//.test(u)) errors.push(`${u ?? 'missing url'}: needs an https link`)
     if (errors.length) return reply.code(422).send({ errors })
 
     const get = async (u: string) => {
@@ -205,8 +212,22 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     }
     try {
       const [feedScene, storyScene] = [await get(b.feed_scene_url!), await get(b.story_scene_url!)]
+      // Kado cuts the product out of the approved photo itself; a cutout sent in
+      // (Higgsfield remove_background) is only for photos without a plain backdrop.
       const cutouts = [] as Buffer[]
-      for (const u of cutUrls) cutouts.push(await get(u))
+      for (const [k, u] of sources.entries()) {
+        if (cutUrls[k]) cutouts.push(await get(cutUrls[k]))
+        else {
+          try { cutouts.push(await removePlainBackground(await get(u))) } catch (e) { errors.push(`product photo ${k + 1}: ${(e as Error).message}`) }
+        }
+      }
+      if (textMode === 'scene') {
+        const expected = [concept.on_image_headline, ...(Array.isArray(b.extra_text) ? b.extra_text.map(String) : [])]
+        for (const [p, u] of [['feed', b.feed_scene_url!], ['story', b.story_scene_url!]] as const) {
+          const v = await verifyAdText(u, expected)
+          for (const problem of v.problems) errors.push(`${p} ad text: ${problem}. Regenerate it.`)
+        }
+      }
       for (const [p, buf] of [['feed', feedScene], ['story', storyScene]] as const) {
         const m = await sharp(buf).metadata()
         const problem = checkImageSize(m.width ?? 0, m.height ?? 0, p)
@@ -221,8 +242,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       const out: Record<Placement, string> = { feed: '', story: '' }
       for (const p of ['feed', 'story'] as const) {
         const img = await compose({
-          placement: p, scene: p === 'feed' ? feedScene : storyScene, cutouts, headline: concept.on_image_headline,
-          textHex: b.text_hex!, bandHex: b.band_hex ?? null,
+          placement: p, scene: p === 'feed' ? feedScene : storyScene, cutouts,
+          headline: textMode === 'kado' ? concept.on_image_headline : null, textHex: b.text_hex, bandHex: b.band_hex ?? null,
           productBox: p === 'feed' ? b.feed_product_box : b.story_product_box, textBox: p === 'feed' ? b.feed_text_box : b.story_text_box,
         })
         const meta = await metadataProblems(img)

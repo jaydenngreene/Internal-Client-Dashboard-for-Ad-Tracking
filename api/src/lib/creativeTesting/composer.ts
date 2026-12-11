@@ -104,6 +104,80 @@ export function headlineLayer(text: string, placement: Placement, opts: { textHe
   return Buffer.from(svgRender(svg).render().asPng())
 }
 
+/**
+ * Background removal done by Kado (2026-12-11, Jayden): for product photos on
+ * a plain backdrop (white, cream, any solid color), which is what the
+ * product-page check prefers. Everything connected to the photo's edges that
+ * matches the backdrop color is removed; light parts inside the product (white
+ * lettering, a white collar) stay because they aren't connected to the edge
+ * through backdrop-colored pixels. A busy backdrop is refused rather than
+ * guessed at.
+ */
+export async function removePlainBackground(photo: Buffer, tolerance = 30): Promise<Buffer> {
+  const { data, info } = await sharp(photo).rotate().removeAlpha().toColourspace('srgb').raw({ depth: 'uchar' }).toBuffer({ resolveWithObject: true })
+  const { width: W, height: H } = info
+  const C = info.channels
+  const at = (i: number) => [data[i * C], data[i * C + 1], data[i * C + 2]]
+
+  // The backdrop color: the median of the border pixels, which must agree.
+  const border: number[] = []
+  for (let x = 0; x < W; x++) border.push(x, (H - 1) * W + x)
+  for (let y = 0; y < H; y++) border.push(y * W, y * W + W - 1)
+  const med = [0, 1, 2].map((k) => {
+    const v = border.map((i) => data[i * C + k]).sort((a, b) => a - b)
+    return v[Math.floor(v.length / 2)]
+  })
+  const dist = (i: number) => {
+    const [r, g, b] = at(i)
+    return Math.sqrt((r - med[0]) ** 2 + (g - med[1]) ** 2 + (b - med[2]) ** 2)
+  }
+  const matching = border.filter((i) => dist(i) <= tolerance).length / border.length
+  if (matching < 0.9) throw new Error(`The product photo's background isn't plain (${Math.round(matching * 100)}% of the edge matches). Use a plain background photo, or remove the background with Higgsfield and send the cutout.`)
+
+  // Flood fill the backdrop from the edges.
+  const bg = new Uint8Array(W * H)
+  const queue = new Int32Array(W * H)
+  let head = 0, tail = 0
+  for (const i of border) if (!bg[i] && dist(i) <= tolerance) { bg[i] = 1; queue[tail++] = i }
+  while (head < tail) {
+    const i = queue[head++]
+    const x = i % W, y = (i - x) / W
+    for (const n of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
+      if (n >= 0 && !bg[n] && dist(n) <= tolerance) { bg[n] = 1; queue[tail++] = n }
+    }
+  }
+  // Eat the photo's light edge pixels (the halo between product and backdrop):
+  // two passes that grow the backdrop into neighbors still close to its color.
+  for (let pass = 0; pass < 3; pass++) {
+    const grow: number[] = []
+    for (let i = 0; i < W * H; i++) {
+      if (bg[i]) continue
+      const x = i % W
+      const nearBg = (x > 0 && bg[i - 1]) || (x < W - 1 && bg[i + 1]) || (i >= W && bg[i - W]) || (i + W < W * H && bg[i + W])
+      if (nearBg && dist(i) <= tolerance * 4) grow.push(i)
+    }
+    for (const i of grow) bg[i] = 1
+    tail += grow.length
+  }
+  const kept = 1 - tail / (W * H)
+  if (kept < 0.05) throw new Error('Background removal left almost nothing of the product. Use a different product photo.')
+
+  // Soft edge: pixels next to the backdrop that are close to its color fade out.
+  const rgba = Buffer.alloc(W * H * 4)
+  for (let i = 0; i < W * H; i++) {
+    const [r, g, b] = at(i)
+    rgba[i * 4] = r; rgba[i * 4 + 1] = g; rgba[i * 4 + 2] = b
+    let a = bg[i] ? 0 : 255
+    if (!bg[i]) {
+      const x = i % W
+      const nearBg = (x > 0 && bg[i - 1]) || (x < W - 1 && bg[i + 1]) || (i >= W && bg[i - W]) || (i + W < W * H && bg[i + W])
+      if (nearBg) a = Math.max(0, Math.min(255, Math.round(((dist(i) - tolerance) / (tolerance * 2)) * 255)))
+    }
+    rgba[i * 4 + 3] = a
+  }
+  return sharp(rgba, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer()
+}
+
 /** A product cutout must really be cut out: transparent corners. */
 export async function checkCutout(buf: Buffer): Promise<string | null> {
   const img = sharp(buf)
@@ -142,13 +216,29 @@ async function productLayers(cutouts: Buffer[], placement: Placement, box: Box):
     const left = Math.round(bx + i * (cellW + gap) + (cellW - fitted.info.width) / 2)
     const top = Math.round(by + bh - fitted.info.height)
     // Shadow: the product's own outline in black, blurred, a little lower.
-    const alpha = await sharp(fitted.data).extractChannel('alpha').toBuffer()
-    const shadow = await sharp({ create: { width: fitted.info.width, height: fitted.info.height, channels: 3, background: '#000000' } })
-      .joinChannel(await sharp(alpha).linear(0.35, 0).toBuffer())
-      .blur(18)
+    // Padded first, so the blur isn't cut off at the edge of the layer.
+    const pad = 40
+    const silhouette = await sharp(fitted.data).ensureAlpha().raw({ depth: 'uchar' }).toBuffer({ resolveWithObject: true })
+    for (let k = 0; k < silhouette.info.width * silhouette.info.height; k++) {
+      const o = k * 4
+      silhouette.data[o] = 0; silhouette.data[o + 1] = 0; silhouette.data[o + 2] = 0
+      silhouette.data[o + 3] = Math.round(silhouette.data[o + 3] * 0.3)
+    }
+    const shadow = await sharp(silhouette.data, { raw: { width: silhouette.info.width, height: silhouette.info.height, channels: 4 } })
+      .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .blur(16)
       .png()
       .toBuffer()
-    out.push({ input: shadow, left, top: Math.min(top + Math.round(h * 0.012), h - fitted.info.height) })
+    const sw = fitted.info.width + 2 * pad, sh = fitted.info.height + 2 * pad
+    const sTop = top - pad + Math.round(h * 0.012), sLeft = left - pad
+    // Clip to the canvas (sharp refuses overlays that hang off the edge).
+    const cut = {
+      left: Math.max(0, -sLeft), top: Math.max(0, -sTop),
+      width: Math.min(sw, w - sLeft) - Math.max(0, -sLeft), height: Math.min(sh, h - sTop) - Math.max(0, -sTop),
+    }
+    if (cut.width > 0 && cut.height > 0) {
+      out.push({ input: await sharp(shadow).extract(cut).png().toBuffer(), left: Math.max(0, sLeft), top: Math.max(0, sTop) })
+    }
     out.push({ input: fitted.data, left, top })
   }
   return out
@@ -158,8 +248,14 @@ export interface ComposeInput {
   placement: Placement
   scene: Buffer
   cutouts: Buffer[]
-  headline: string
-  textHex: string
+  /**
+   * Leave out when Nano Banana made the whole ad, words included (the
+   * default since 2026-12-11): Kado then only places the product. When set,
+   * Kado sets the headline in type itself (fallback when the model keeps
+   * misspelling it).
+   */
+  headline?: string | null
+  textHex?: string
   bandHex?: string | null
   textBox?: Box
   productBox?: Box
@@ -171,13 +267,13 @@ export async function compose(i: ComposeInput): Promise<Buffer> {
   const layout = DEFAULT_LAYOUT[i.placement]
   const productBox = i.productBox ?? layout.product
   const textBox = i.textBox ?? layout.text
-  for (const [name, b] of [['product', productBox], ['headline', textBox]] as const) {
+  for (const [name, b] of (i.headline ? [['product', productBox], ['headline', textBox]] : [['product', productBox]]) as [string, Box][]) {
     if (!boxInsideSafeZone(b, i.placement)) throw new Error(`The ${name} area is outside the ${i.placement === 'story' ? 'story safe zone (top 14% / bottom 35%)' : 'image'}.`)
   }
   if (!i.cutouts.length) throw new Error('At least one product cutout is needed.')
   const base = await sharp(i.scene).rotate().resize(w, h, { fit: 'cover', position: 'centre' }).removeAlpha().png().toBuffer()
   const layers = [...(await productLayers(i.cutouts, i.placement, productBox))]
-  layers.push({ input: headlineLayer(i.headline, i.placement, { textHex: i.textHex, bandHex: i.bandHex, box: textBox }), left: 0, top: 0 })
+  if (i.headline) layers.push({ input: headlineLayer(i.headline, i.placement, { textHex: i.textHex ?? '#000000', bandHex: i.bandHex, box: textBox }), left: 0, top: 0 })
   return sharp(base).composite(layers).flatten({ background: '#ffffff' }).jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer()
 }
 

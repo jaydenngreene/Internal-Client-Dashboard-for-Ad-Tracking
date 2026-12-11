@@ -39,7 +39,7 @@ export async function fetchPdpImages(productUrl: string): Promise<{ handle: stri
   const p = parseProductUrl(productUrl)
   if (!p) throw new Error(`Not a product page link: ${productUrl}`)
   // Shopify's public storefront rate-limits bursts; wait and retry a few times.
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     const res = await fetch(`${p.origin}/products/${encodeURIComponent(p.handle)}.js`, { headers: { Accept: 'application/json' } })
     if (res.ok) {
       const j = (await res.json()) as { title?: string; images?: string[] }
@@ -48,7 +48,7 @@ export async function fetchPdpImages(productUrl: string): Promise<{ handle: stri
     }
     if (res.status === 404) throw new Error(`Product page not found: ${productUrl}`)
     if (res.status !== 429 && res.status < 500) throw new Error(`Product page returned ${res.status}: ${productUrl}`)
-    await sleep(8000 * (attempt + 1))
+    await sleep(10000 * (attempt + 1)) // BlackB4U's store needed ~80s on 2026-12-11
   }
   throw new Error(`The store kept rate-limiting Kado for ${productUrl}; try again in a few minutes.`)
 }
@@ -120,4 +120,44 @@ export function pickProductImage(checks: ImageCheck[]): ImageCheck | null {
 export async function isApprovedProductImage(url: string): Promise<boolean> {
   const { rows } = await db.query<ImageCheck>(`SELECT view, has_person, product_only FROM product_image_checks WHERE image_url = $1`, [url])
   return !!rows[0] && usable(rows[0])
+}
+
+// ---------- the words Nano Banana put on the ad ----------
+
+/** Text compared loosely: case, curly quotes, spacing and trailing punctuation don't matter; words and spelling do. */
+export const normText = (t: string) =>
+  t.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9'&$%#]+/g, ' ').trim()
+
+/** Every expected line must appear exactly, and nothing else may be written on the ad. */
+export function compareAdText(expected: string[], found: string[]): string[] {
+  const want = normText(expected.join(' '))
+  const got = normText(found.join(' '))
+  if (want === got) return []
+  const problems: string[] = []
+  for (const line of expected) if (!got.includes(normText(line))) problems.push(`missing or misspelled: "${line}"`)
+  const extra = got.split(' ').filter((w) => w && !want.split(' ').includes(w))
+  if (extra.length) problems.push(`words on the ad that weren't approved: ${[...new Set(extra)].join(', ')}`)
+  if (!problems.length) problems.push(`the words are in a different order than approved (read: "${found.join(' / ')}")`)
+  return problems
+}
+
+/** Read every word on a generated ad (Claude vision) and check it against the approved copy. */
+export async function verifyAdText(imageUrl: string, expected: string[]): Promise<{ found: string[]; problems: string[] }> {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set, so Kado cannot check the words on the ad.')
+  const client = new Anthropic()
+  const res = await client.messages.create({
+    model: MODEL,
+    max_tokens: 300,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'url', url: imageUrl } },
+        { type: 'text', text: 'Transcribe EVERY piece of text visible in this ad image, exactly as written (spelling, words), top to bottom, one line per visual line. Do not correct anything. Answer ONLY with JSON: {"lines":["..."]}. If there is no text: {"lines":[]}' },
+      ],
+    }],
+  })
+  const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('')
+  const m = text.match(/\{[\s\S]*\}/)
+  const found: string[] = m ? (JSON.parse(m[0]).lines ?? []).map(String) : []
+  return { found, problems: compareAdText(expected, found) }
 }

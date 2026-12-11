@@ -1,0 +1,117 @@
+// Creative testing, Step 1 (2026-12-11): monthly ad volume from test budget
+// and target CPA. Every ad needs about 2x target CPA of spend for a fair read,
+// so volume is whatever the test budget can fund at that rate.
+
+export const WEEKS_PER_MONTH = 4.33
+export const MIN_ADS_PER_ADSET = 3
+export const MAX_ADS_PER_ADSET = 5 // Meta's Creative Testing limit
+export const MIN_SLOTS = 2
+export const MAX_SLOTS = 4
+export const MAX_SLOTS_HIGH_VOLUME = 6 // above 20 ads a week
+export const MIN_WEEKLY_CAPACITY = MIN_SLOTS * MIN_ADS_PER_ADSET // 6
+export const DEFAULT_TEST_SHARE = 0.25 // of total spend, when no test budget is set
+
+export interface WeeklyPlan {
+  slots: number
+  adsPerAdset: number
+  total: number
+}
+
+export interface MonthlyPlan {
+  testBudget: number
+  targetCpa: number
+  spendPerAd: number
+  adsPerMonth: number
+  weeklyCapacity: number
+  /** Null when the budget is too low for weekly testing. */
+  weekly: WeeklyPlan | null
+  /** Daily budget for one ad set of the weekly plan's size. */
+  adsetDailyBudget: number | null
+  tooLow: null | {
+    /** Budget needed for 2 angles x 3 ads every week. */
+    budgetFor2x3Weekly: number
+    /** The fallback: 2 angles x 3 ads every two weeks. */
+    biweekly: WeeklyPlan
+  }
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/** Weekly capacity to slots x ads: fill angle slots first, then ads per ad set. */
+export function weeklyPlan(capacity: number): WeeklyPlan | null {
+  if (capacity < MIN_WEEKLY_CAPACITY) return null
+  const maxSlots = capacity > 20 ? MAX_SLOTS_HIGH_VOLUME : MAX_SLOTS
+  const slots = Math.max(MIN_SLOTS, Math.min(maxSlots, Math.floor(capacity / MIN_ADS_PER_ADSET)))
+  const adsPerAdset = Math.min(MAX_ADS_PER_ADSET, Math.floor(capacity / slots))
+  return { slots, adsPerAdset, total: slots * adsPerAdset }
+}
+
+export function adsetDailyBudget(adsInAdset: number, targetCpa: number): number {
+  return round2((adsInAdset * 2 * targetCpa) / 7)
+}
+
+export function monthlyPlan(testBudget: number, targetCpa: number): MonthlyPlan {
+  if (!(testBudget > 0) || !(targetCpa > 0)) throw new Error('test budget and target CPA must be positive')
+  const spendPerAd = 2 * targetCpa
+  const adsPerMonth = Math.floor(testBudget / spendPerAd)
+  const weeklyCapacity = Math.floor(adsPerMonth / WEEKS_PER_MONTH)
+  const weekly = weeklyPlan(weeklyCapacity)
+  return {
+    testBudget,
+    targetCpa,
+    spendPerAd,
+    adsPerMonth,
+    weeklyCapacity,
+    weekly,
+    adsetDailyBudget: weekly ? adsetDailyBudget(weekly.adsPerAdset, targetCpa) : null,
+    tooLow: weekly
+      ? null
+      : {
+          budgetFor2x3Weekly: Math.ceil(MIN_WEEKLY_CAPACITY * WEEKS_PER_MONTH * 2 * targetCpa),
+          biweekly: { slots: MIN_SLOTS, adsPerAdset: MIN_ADS_PER_ADSET, total: MIN_WEEKLY_CAPACITY },
+        },
+  }
+}
+
+export interface PlanInputs {
+  /** The client's goal CPA from settings (or Kado's target). */
+  goalCpa: number | null
+  /** Actual CPA over the last 30 days, and whether 30+ days of purchase data exist. */
+  actualCpa30d: number | null
+  hasThirtyDaysOfData: boolean
+  /** Test budget from settings, if set. */
+  testBudget: number | null
+  /** Total ad spend over the last 30 days, for the 25% default. */
+  totalSpend30d: number | null
+}
+
+export interface ResolvedInputs {
+  targetCpa: number | null
+  testBudget: number | null
+  /** Plain-language notes on every assumption made, shown with the math. */
+  notes: string[]
+}
+
+// Step 1 inputs: use the actual 30-day CPA when it is higher than the goal and
+// there are 30+ days of data; default the test budget to 25% of total spend.
+export function resolveInputs(i: PlanInputs): ResolvedInputs {
+  const notes: string[] = []
+  let targetCpa = i.goalCpa && i.goalCpa > 0 ? i.goalCpa : null
+  if (i.hasThirtyDaysOfData && i.actualCpa30d && i.actualCpa30d > 0) {
+    if (!targetCpa) {
+      targetCpa = i.actualCpa30d
+      notes.push(`No goal CPA set, so this uses the actual 30-day CPA ($${i.actualCpa30d.toFixed(2)}).`)
+    } else if (i.actualCpa30d > targetCpa) {
+      notes.push(`Actual 30-day CPA ($${i.actualCpa30d.toFixed(2)}) is above the goal ($${targetCpa.toFixed(2)}), so the math uses the actual.`)
+      targetCpa = i.actualCpa30d
+    }
+  }
+  let testBudget = i.testBudget && i.testBudget > 0 ? i.testBudget : null
+  if (!testBudget && i.totalSpend30d && i.totalSpend30d > 0) {
+    testBudget = Math.round(i.totalSpend30d * DEFAULT_TEST_SHARE)
+    notes.push(`No test budget set, so this assumes 25% of the last 30 days' ad spend ($${Math.round(i.totalSpend30d)}).`)
+  }
+  if (!targetCpa) notes.push('No target CPA: set one in Kado (Creative testing settings).')
+  if (!testBudget) notes.push('No test budget and no spend history: set one in Kado (Creative testing settings).')
+  return { targetCpa: targetCpa ? round2(targetCpa) : null, testBudget, notes }
+}

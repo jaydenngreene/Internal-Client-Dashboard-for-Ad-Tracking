@@ -1,0 +1,452 @@
+import { db } from '../../db'
+import { getClientTarget } from '../recommendations/targets'
+import { runShopifyQL, shopifyAuth } from '../../jobs/shopifyAnalytics/run'
+import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs } from './plan'
+import { Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isValidName, testAdName, testAdsetName, weekCode } from './naming'
+import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
+import { judge, linkCtr, median, Decision } from './decisions'
+import { adsetDailyBudget } from './plan'
+
+// Creative testing data layer (2026-12-11): settings, plan math, angle bank,
+// concept log with Meta results, and batch intake with every hard check run
+// in code before anything is saved or sent to Slack.
+
+export interface CreativeSettings {
+  client_id: string
+  enabled: boolean
+  brand_code: string | null
+  cold_test_budget: number | null
+  cold_target_cpa: number | null
+  rt_enabled: boolean
+  rt_test_budget: number | null
+  rt_target_cpa: number | null
+  target_roas: number | null
+  launch_weekday: number
+  regulated: boolean
+  comparison_approved: boolean
+  exclude_purchasers: boolean
+  countries: string[]
+  min_age: number
+  pixel_id: string | null
+  page_id: string | null
+  instagram_actor_id: string | null
+  image_model: string
+}
+
+const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
+
+export async function getSettings(clientId: string): Promise<CreativeSettings> {
+  const { rows } = await db.query<Record<string, unknown>>(`SELECT * FROM creative_settings WHERE client_id = $1`, [clientId])
+  const r = rows[0] ?? {}
+  return {
+    client_id: clientId,
+    enabled: Boolean(r.enabled),
+    brand_code: (r.brand_code as string) ?? null,
+    cold_test_budget: num(r.cold_test_budget),
+    cold_target_cpa: num(r.cold_target_cpa),
+    rt_enabled: Boolean(r.rt_enabled),
+    rt_test_budget: num(r.rt_test_budget),
+    rt_target_cpa: num(r.rt_target_cpa),
+    target_roas: num(r.target_roas),
+    launch_weekday: r.launch_weekday === undefined ? 1 : Number(r.launch_weekday),
+    regulated: Boolean(r.regulated),
+    comparison_approved: Boolean(r.comparison_approved),
+    exclude_purchasers: Boolean(r.exclude_purchasers),
+    countries: (r.countries as string[]) ?? ['US'],
+    min_age: r.min_age === undefined ? 18 : Number(r.min_age),
+    pixel_id: (r.pixel_id as string) ?? null,
+    page_id: (r.page_id as string) ?? null,
+    instagram_actor_id: (r.instagram_actor_id as string) ?? null,
+    image_model: (r.image_model as string) ?? 'nano_banana_3',
+  }
+}
+
+export interface PlanView {
+  audience: 'COLD' | 'RT'
+  inputs: ResolvedInputs
+  plan: MonthlyPlan | null
+}
+
+// Step 1 for one audience group, from settings with Kado's fallbacks.
+export async function getPlan(clientId: string, s: CreativeSettings, group: 'COLD' | 'RT'): Promise<PlanView> {
+  const target = await getClientTarget(clientId)
+  const { rows } = await db.query<{ spend30: string; purchases30: string; first: string | null }>(
+    `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS spend30,
+            COALESCE(SUM(platform_purchases) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS purchases30,
+            MIN(date) FILTER (WHERE spend > 0)::text AS first
+     FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,
+    [clientId]
+  )
+  const r = rows[0]
+  const spend30 = Number(r?.spend30 ?? 0)
+  const purchases30 = Number(r?.purchases30 ?? 0)
+  const hasThirty = !!r?.first && Date.now() - Date.parse(`${r.first}T00:00:00Z`) >= 30 * 86400000 && purchases30 > 0
+  const inputs = resolveInputs({
+    goalCpa: group === 'COLD' ? s.cold_target_cpa ?? target.targetCpa : s.rt_target_cpa,
+    // Retargeting has its own CPA; the account-wide 30-day CPA is a cold number.
+    actualCpa30d: group === 'COLD' && purchases30 > 0 ? spend30 / purchases30 : null,
+    hasThirtyDaysOfData: hasThirty,
+    testBudget: group === 'COLD' ? s.cold_test_budget : s.rt_test_budget,
+    totalSpend30d: group === 'COLD' ? spend30 : null,
+  })
+  const plan = inputs.targetCpa && inputs.testBudget ? monthlyPlan(inputs.testBudget, inputs.targetCpa) : null
+  return { audience: group, inputs, plan }
+}
+
+// ---------- Angle bank ----------
+
+export const ANGLE_TYPES = ['pain', 'desire', 'objection', 'use_case', 'identity', 'comparison', 'social_proof', 'gifting', 'seasonal'] as const
+
+export interface AngleInput {
+  name: string
+  angle_type: (typeof ANGLE_TYPES)[number]
+  core_message: string
+  ica_segment?: string | null
+  notes?: string | null
+}
+
+export function validateAngle(a: AngleInput): string | null {
+  if (!a || typeof a.name !== 'string' || !a.name.trim()) return 'angle name required'
+  if (!ANGLE_TYPES.includes(a.angle_type)) return `angle_type must be one of: ${ANGLE_TYPES.join(', ')}`
+  if (typeof a.core_message !== 'string' || !a.core_message.trim()) return `angle "${a.name}" needs a one sentence core_message`
+  return null
+}
+
+// New angles enter as untested. Existing ones keep their status; only the
+// wording and notes can change here. Status changes come from results.
+export async function upsertAngles(clientId: string, angles: AngleInput[]): Promise<void> {
+  for (const a of angles) {
+    await db.query(
+      `INSERT INTO creative_angles (client_id, name, angle_type, core_message, ica_segment, notes)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (client_id, name) DO UPDATE SET
+         angle_type = EXCLUDED.angle_type, core_message = EXCLUDED.core_message,
+         ica_segment = EXCLUDED.ica_segment, notes = COALESCE(EXCLUDED.notes, creative_angles.notes)`,
+      [clientId, a.name.trim(), a.angle_type, a.core_message.trim(), a.ica_segment ?? null, a.notes ?? null]
+    )
+  }
+}
+
+export async function listAngles(clientId: string) {
+  const { rows } = await db.query(
+    `SELECT a.id, a.name, a.angle_type, a.core_message, a.ica_segment, a.status, a.first_tested_week, a.retired_at::text AS retired_at, a.notes,
+            COUNT(c.id) FILTER (WHERE c.meta_ad_id IS NOT NULL) AS ads_made,
+            COUNT(c.id) FILTER (WHERE c.result = 'winner') AS winners,
+            COUNT(DISTINCT s.launch_date) FILTER (WHERE s.status IN ('live', 'manual_done', 'ended')) AS weeks_run,
+            (MAX(c.launch_date) FILTER (WHERE c.result = 'winner'))::text AS last_winner_date
+     FROM creative_angles a
+     LEFT JOIN creative_concepts c ON c.angle_id = a.id
+     LEFT JOIN creative_adsets s ON s.angle_id = a.id AND s.kind = 'test'
+     WHERE a.client_id = $1
+     GROUP BY a.id ORDER BY a.status, a.name`,
+    [clientId]
+  )
+  return rows.map((r) => {
+    const made = Number(r.ads_made)
+    const winners = Number(r.winners)
+    return { ...r, ads_made: made, winners, weeks_run: Number(r.weeks_run), win_rate: made ? Math.round((winners / made) * 1000) / 10 : null }
+  })
+}
+
+// ---------- Concept log with results ----------
+
+export interface ConceptRow {
+  concept_id: string
+  audience: Audience
+  angle: string | null
+  format: Format
+  hook_type: Hook
+  presentation: Presentation
+  scene: string | null
+  offer_framing: string
+  products: { handle: string }[]
+  meta_ad_id: string | null
+  result: 'winner' | 'watch' | 'killed' | 'rejected_by_meta' | null
+  watch_since: string | null
+  [k: string]: unknown
+}
+
+// Results come from Meta's own numbers on the ad (what Ads Manager shows),
+// matched by Meta ad id, or by ad name for an ad the media buyer uploaded by
+// hand under the same name.
+export async function listConcepts(clientId: string) {
+  const { rows } = await db.query<ConceptRow & Record<string, unknown>>(
+    `SELECT c.*, c.watch_since::text AS watch_since, c.launch_date::text AS launch_date, a.name AS angle, s.name AS adset_name, s.status AS adset_status,
+            COALESCE(r.spend, 0) AS spend, COALESCE(r.impressions, 0) AS impressions, COALESCE(r.link_clicks, 0) AS link_clicks,
+            COALESCE(r.add_to_carts, 0) AS add_to_carts, COALESCE(r.purchases, 0) AS purchases, COALESCE(r.revenue, 0) AS revenue
+     FROM creative_concepts c
+     LEFT JOIN creative_angles a ON a.id = c.angle_id
+     LEFT JOIN creative_adsets s ON s.id = c.adset_id
+     LEFT JOIN LATERAL (
+       SELECT SUM(spend) AS spend, SUM(impressions) AS impressions, SUM(link_clicks) AS link_clicks,
+              SUM(add_to_carts) AS add_to_carts, SUM(platform_purchases) AS purchases, SUM(platform_purchase_value) AS revenue
+       FROM ad_costs ac
+       WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads'
+         AND (ac.ad_id = c.meta_ad_id OR (c.meta_ad_id IS NULL AND LOWER(ac.ad_name) = LOWER(c.concept_id)))
+     ) r ON TRUE
+     WHERE c.client_id = $1
+     ORDER BY c.created_at DESC`,
+    [clientId]
+  )
+  return rows.map((r) => {
+    const spend = Number(r.spend)
+    const purchases = Number(r.purchases)
+    const clicks = Number(r.link_clicks)
+    return {
+      ...r,
+      spend,
+      impressions: Number(r.impressions),
+      link_clicks: clicks,
+      add_to_carts: Number(r.add_to_carts),
+      purchases,
+      revenue: Number(r.revenue),
+      link_ctr: linkCtr({ linkClicks: clicks, impressions: Number(r.impressions) }),
+      cpc: clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : null,
+      cpm: Number(r.impressions) > 0 ? Math.round((spend / Number(r.impressions)) * 100000) / 100 : null,
+      cpa: purchases > 0 ? Math.round((spend / purchases) * 100) / 100 : null,
+    }
+  })
+}
+
+/** Step 6 verdict for every launched concept that has no final result yet. */
+export function judgeAll(
+  concepts: Awaited<ReturnType<typeof listConcepts>>,
+  bars: Record<'COLD' | 'RT', { targetCpa: number | null; targetRoas: number | null }>,
+  today: string
+): (Awaited<ReturnType<typeof listConcepts>>[number] & { decision: Decision | null })[] {
+  const byGroup = (a: string) => (a === 'COLD' ? 'COLD' : 'RT') as 'COLD' | 'RT'
+  const medians: Record<string, number | null> = {}
+  for (const g of ['COLD', 'RT'] as const) {
+    const cpa = bars[g].targetCpa
+    medians[g] = cpa
+      ? median(concepts.filter((c) => byGroup(c.audience) === g && c.spend >= cpa && c.link_ctr !== null).map((c) => c.link_ctr as number))
+      : null
+  }
+  return concepts.map((c) => {
+    const g = byGroup(c.audience)
+    const bar = bars[g]
+    const live = c.meta_ad_id || c.spend > 0
+    if (!live || !bar.targetCpa || c.result === 'killed' || c.result === 'winner' || c.result === 'rejected_by_meta') return { ...c, decision: null }
+    return {
+      ...c,
+      decision: judge(
+        { spend: c.spend, purchases: c.purchases, revenue: c.revenue, impressions: c.impressions, linkClicks: c.link_clicks, addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null },
+        { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today }
+      ),
+    }
+  })
+}
+
+// ---------- Top sellers (Shopify, through Kado's app) ----------
+
+export async function topSellers(clientId: string, days: 14 | 30, limit = 10) {
+  const auth = await shopifyAuth(clientId)
+  if (!auth) return null
+  const rows = await runShopifyQL(
+    auth.domain,
+    auth.token,
+    `FROM sales SHOW net_items_sold, gross_sales GROUP BY product_title SINCE -${days}d UNTIL today ORDER BY net_items_sold DESC LIMIT ${limit}`
+  )
+  return (rows ?? [])
+    .map((r) => ({ title: String(r.product_title ?? ''), units: Number(r.net_items_sold ?? 0), grossSales: Number(r.gross_sales ?? 0) }))
+    .filter((r) => r.title && r.units > 0)
+}
+
+// ---------- Batch intake ----------
+
+export interface BatchAdInput {
+  format: Format
+  hook: Hook
+  ica_segment?: string
+  awareness: 'unaware' | 'problem_aware' | 'solution_aware' | 'product_aware' | 'most_aware'
+  concept: string
+  on_image_headline: string
+  primary_text: string
+  ad_headline: string
+  ad_description: string
+  presentation: Presentation
+  background_hex?: string | null
+  scene?: string | null
+  offer_framing?: string
+  products: { handle: string; title: string; url: string }[]
+  landing_url: string
+  compliance: 'pass' | 'revised' | 'needs_client_approval'
+  compliance_note?: string | null
+}
+export interface BatchAdsetInput {
+  slot: number
+  angle: string
+  ads: BatchAdInput[]
+}
+export interface BatchInput {
+  launch_date: string
+  audience: Audience
+  adsets: BatchAdsetInput[]
+}
+
+const HEX_RE = /^#[0-9A-Fa-f]{6}$/
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length
+
+export interface CheckedAd extends BatchAdInput {
+  concept_id: string
+  closest: { conceptId: string; differs: string[] } | null
+}
+export interface CheckedAdset {
+  name: string
+  slot: number
+  angle: string
+  angle_id: string | null
+  daily_budget: number | null
+  ads: CheckedAd[]
+}
+export interface BatchCheck {
+  ok: boolean
+  errors: string[]
+  warnings: string[]
+  adsets: CheckedAdset[]
+  plan: PlanView
+}
+
+const dateWeekday = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay()
+
+/** Runs every hard check from the spec. Saves nothing. */
+export async function checkBatch(clientId: string, b: BatchInput): Promise<BatchCheck> {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const s = await getSettings(clientId)
+  const group = b?.audience === 'COLD' ? 'COLD' : 'RT'
+  const plan = await getPlan(clientId, s, group)
+  const out: CheckedAdset[] = []
+  const fail = (e: string) => ({ ok: false, errors: [e], warnings, adsets: out, plan })
+
+  if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b.launch_date ?? '')) return fail('launch_date must be YYYY-MM-DD')
+  if (!AUDIENCES.includes(b.audience)) return fail(`audience must be one of: ${AUDIENCES.join(', ')}`)
+  if (b.audience !== 'COLD' && !s.rt_enabled) return fail('Retargeting testing is off for this client (COLD only).')
+  if (!Array.isArray(b.adsets) || b.adsets.length === 0) return fail('adsets required')
+  if (dateWeekday(b.launch_date) !== s.launch_weekday) errors.push(`launch_date ${b.launch_date} is not this client's launch weekday (${s.launch_weekday}, 0 = Sunday).`)
+  if (!plan.plan) return fail(`No plan: ${plan.inputs.notes.join(' ')}`)
+  const p = plan.plan
+  const weekly = p.weekly ?? p.tooLow!.biweekly
+  if (!p.weekly) warnings.push(`Budget is too low for weekly testing: this batch should run every two weeks (or raise the test budget to $${p.tooLow!.budgetFor2x3Weekly}).`)
+
+  const totalAds = b.adsets.reduce((n, a) => n + (a.ads?.length ?? 0), 0)
+  const capacity = Math.max(p.weeklyCapacity, weekly.total)
+  if (totalAds > capacity) errors.push(`${totalAds} ads is over this week's capacity of ${capacity}.`)
+  const maxSlots = capacity > 20 ? 6 : 4
+  if (b.adsets.length > maxSlots) errors.push(`${b.adsets.length} angle slots is over the maximum of ${maxSlots}.`)
+
+  const { rows: angleRows } = await db.query<{ id: string; name: string; status: string; retired_at: string | null }>(
+    `SELECT id, name, status, retired_at::text FROM creative_angles WHERE client_id = $1`,
+    [clientId]
+  )
+  const angleByName = new Map(angleRows.map((a) => [a.name.trim().toLowerCase(), a]))
+
+  // The log every new ad is checked against: everything made or approved,
+  // plus the earlier ads of this same batch.
+  const { rows: logRows } = await db.query<{ concept_id: string; audience: Audience; angle: string | null; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string; products: { handle: string }[] }>(
+    `SELECT c.concept_id, c.audience, a.name AS angle, c.format, c.hook_type, c.presentation, c.scene, c.offer_framing, c.products
+     FROM creative_concepts c LEFT JOIN creative_angles a ON a.id = c.angle_id
+     LEFT JOIN creative_adsets s ON s.id = c.adset_id
+     WHERE c.client_id = $1 AND COALESCE(s.status, 'live') <> 'rejected'`,
+    [clientId]
+  )
+  const log: ConceptShape[] = logRows.map((r) => ({
+    conceptId: r.concept_id, audience: r.audience, angle: r.angle ?? '', format: r.format, hook: r.hook_type,
+    presentation: r.presentation, scene: r.scene, offer: r.offer_framing, products: (r.products ?? []).map((x) => x.handle),
+  }))
+  const existingIds = new Set(log.map((l) => l.conceptId.toLowerCase()))
+  const slots = new Set<number>()
+
+  for (const set of b.adsets) {
+    const where = `Slot A${set?.slot}`
+    if (!Number.isInteger(set?.slot) || set.slot < 1 || set.slot > 6 || slots.has(set.slot)) { errors.push(`${where}: slot must be a unique number from 1 to 6.`); continue }
+    slots.add(set.slot)
+    const angle = angleByName.get(String(set.angle ?? '').trim().toLowerCase())
+    if (!angle) errors.push(`${where}: angle "${set.angle}" is not in the angle bank. Add it first.`)
+    else if (angle.status === 'retired') errors.push(`${where}: angle "${angle.name}" is retired. A retired angle can come back after 90 days only as a revisit.`)
+    const n = set.ads?.length ?? 0
+    if (n < 3 || n > 5) errors.push(`${where}: ${n} ads; an ad set takes 3 to 5.`)
+
+    const shapes: ConceptShape[] = []
+    const checked: CheckedAd[] = []
+    ;(set.ads ?? []).forEach((ad, i) => {
+      const at = `${where} ad ${i + 1}`
+      if (!(ad?.format in FORMATS)) { errors.push(`${at}: unknown format "${ad?.format}".`); return }
+      if (!(ad.hook in HOOKS)) { errors.push(`${at}: unknown hook "${ad.hook}".`); return }
+      if (!PRESENTATIONS.includes(ad.presentation)) errors.push(`${at}: presentation must be one of ${PRESENTATIONS.join(', ')}.`)
+      const blocked = formatAllowed(ad.format, { regulated: s.regulated, comparisonApproved: s.comparison_approved })
+      if (blocked) errors.push(`${at}: ${blocked}`)
+      for (const f of ['concept', 'on_image_headline', 'primary_text', 'ad_headline', 'ad_description', 'landing_url'] as const) {
+        if (typeof ad[f] !== 'string' || !ad[f].trim()) errors.push(`${at}: ${f} required.`)
+      }
+      if (typeof ad.on_image_headline === 'string' && words(ad.on_image_headline) > 8) errors.push(`${at}: on-image headline is ${words(ad.on_image_headline)} words; 8 at most.`)
+      if (typeof ad.primary_text === 'string' && ad.primary_text.split('\n').filter((l) => l.trim()).length > 3) warnings.push(`${at}: primary text runs past 3 lines before "See more".`)
+      if (!ad.scene && !(ad.background_hex && HEX_RE.test(ad.background_hex))) errors.push(`${at}: a solid background needs background_hex like #0B1D4F (or set a scene).`)
+      if (!/^https:\/\//.test(ad.landing_url ?? '')) errors.push(`${at}: landing_url must be an https link.`)
+      if (!Array.isArray(ad.products) || ad.products.length === 0) errors.push(`${at}: products required (the real product shown).`)
+      if (!['pass', 'revised', 'needs_client_approval'].includes(ad.compliance)) errors.push(`${at}: compliance must be pass, revised or needs_client_approval.`)
+      if (ad.compliance === 'revised' && !ad.compliance_note) errors.push(`${at}: say what changed in compliance_note.`)
+      if (ad.compliance === 'needs_client_approval') warnings.push(`${at}: needs client approval before launch.`)
+
+      const conceptId = testAdName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, n: i + 1, format: ad.format, hook: ad.hook })
+      if (!isValidName(conceptId)) errors.push(`${at}: built an invalid name ${conceptId}.`)
+      if (existingIds.has(conceptId.toLowerCase())) errors.push(`${at}: ${conceptId} already exists in the log.`)
+      const shape: ConceptShape = {
+        conceptId, audience: b.audience, angle: angle?.name ?? String(set.angle ?? ''), format: ad.format, hook: ad.hook,
+        presentation: ad.presentation, scene: ad.scene ?? null, offer: ad.offer_framing ?? 'none', products: (ad.products ?? []).map((x) => x.handle),
+      }
+      const clash = checkAgainstLog(shape, log)
+      if (clash) errors.push(`${at}: ${clash}`)
+      const closest = closestExisting(shape, log)
+      if (closest && closest.differs.length < 2) errors.push(`${at}: closest existing ad ${closest.conceptId} differs only on ${closest.differs.join(', ') || 'nothing'}. Write a new concept.`)
+      shapes.push(shape)
+      log.push(shape)
+      checked.push({ ...ad, concept_id: conceptId, closest })
+    })
+    for (const e of checkInsideAdset(shapes)) errors.push(`${where}: ${e}`)
+
+    out.push({
+      name: testAdsetName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, angle: angle?.name ?? String(set.angle ?? '') }),
+      slot: set.slot,
+      angle: angle?.name ?? String(set.angle ?? ''),
+      angle_id: angle?.id ?? null,
+      daily_budget: plan.inputs.targetCpa ? adsetDailyBudget(checked.length, plan.inputs.targetCpa) : null,
+      ads: checked,
+    })
+  }
+  return { ok: errors.length === 0, errors, warnings, adsets: out, plan }
+}
+
+/** Saves a checked batch: ad sets pending approval, one concept log row per ad. */
+export async function saveBatch(clientId: string, b: BatchInput, checked: BatchCheck): Promise<{ adsetIds: string[] }> {
+  if (!checked.ok) throw new Error('batch has errors')
+  const ids: string[] = []
+  for (const set of checked.adsets) {
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO creative_adsets (client_id, kind, name, audience, slot, angle_id, launch_date, daily_budget)
+       VALUES ($1, 'test', $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [clientId, set.name, b.audience, set.slot, set.angle_id, b.launch_date, set.daily_budget]
+    )
+    ids.push(rows[0].id)
+    await db.query(
+      `UPDATE creative_angles SET status = 'testing', first_tested_week = COALESCE(first_tested_week, $3)
+       WHERE id = $1 AND client_id = $2 AND status = 'untested'`,
+      [set.angle_id, clientId, weekCode(b.launch_date)]
+    )
+    for (const ad of set.ads) {
+      await db.query(
+        `INSERT INTO creative_concepts (client_id, concept_id, adset_id, launch_date, audience, angle_id, ica_segment, awareness, concept,
+           format, hook_type, on_image_headline, primary_text, ad_headline, ad_description, presentation, background_hex, scene,
+           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+        [
+          clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
+          ad.format, ad.hook, ad.on_image_headline.trim(), ad.primary_text.trim(), ad.ad_headline.trim(), ad.ad_description.trim(),
+          ad.presentation, ad.background_hex ?? null, ad.scene ?? null, ad.offer_framing ?? 'none', JSON.stringify(ad.products),
+          ad.landing_url, ad.closest?.conceptId ?? null, ad.closest?.differs ?? null, ad.compliance, ad.compliance_note ?? null,
+        ]
+      )
+    }
+  }
+  return { adsetIds: ids }
+}

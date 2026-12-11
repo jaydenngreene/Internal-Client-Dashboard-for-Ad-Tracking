@@ -1,0 +1,91 @@
+import { FastifyInstance } from 'fastify'
+import { db } from '../db'
+import { todayIn } from '../lib/recommendations/performance'
+import { AngleInput, BatchInput, checkBatch, getPlan, getSettings, judgeAll, listAngles, listConcepts, saveBatch, topSellers, upsertAngles, validateAngle } from '../lib/creativeTesting/store'
+import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
+import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
+
+// Creative testing agent API (2026-12-11), under /api/v1/agents (same agent
+// key, registered from agentRoutes). The creative strategist agent reads the
+// plan, angle bank, concept log and results here, and submits each weekly
+// batch. Kado runs every hard check in code: a batch with any error is never
+// saved. Nothing here touches Meta; building happens only after the team
+// approves an ad set in Slack.
+
+export async function creativeAgentRoutes(app: FastifyInstance) {
+  const clientExists = async (id: string) => {
+    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
+    return rows[0] ?? null
+  }
+
+  // Everything the agent needs before planning or reviewing.
+  app.get<{ Params: { id: string } }>('/clients/:id/creative', async (req, reply) => {
+    const client = await clientExists(req.params.id)
+    if (!client) return reply.code(404).send({ error: 'Client not found' })
+    const id = req.params.id
+    const settings = await getSettings(id)
+    const cold = await getPlan(id, settings, 'COLD')
+    const rt = settings.rt_enabled ? await getPlan(id, settings, 'RT') : null
+    const angles = await listAngles(id)
+    const concepts = judgeAll(
+      await listConcepts(id),
+      {
+        COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas },
+        RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas },
+      },
+      todayIn(client.timezone)
+    )
+    const { rows: adsets } = await db.query(
+      `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text, s.daily_budget, s.status, s.meta_adset_id, s.reject_note, s.error
+       FROM creative_adsets s LEFT JOIN creative_angles a ON a.id = s.angle_id
+       WHERE s.client_id = $1 ORDER BY s.launch_date DESC, s.slot`,
+      [id]
+    )
+    let sellers: { last14: unknown; last30: unknown; error?: string } = { last14: null, last30: null }
+    try {
+      sellers = { last14: await topSellers(id, 14), last30: await topSellers(id, 30) }
+    } catch (err) {
+      sellers.error = (err as Error).message
+    }
+    return reply.send({
+      settings,
+      plan: { cold, retargeting: rt },
+      angles,
+      adsets,
+      concepts,
+      topSellers: sellers,
+      vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS },
+    })
+  })
+
+  // Add or update angles in the bank. New angles start Untested.
+  app.post<{ Params: { id: string }; Body: { angles?: AngleInput[] } }>('/clients/:id/creative/angles', async (req, reply) => {
+    if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+    const angles = req.body?.angles
+    if (!Array.isArray(angles) || angles.length === 0 || angles.length > 50) return reply.code(400).send({ error: 'angles: 1 to 50 required' })
+    for (const a of angles) {
+      const e = validateAngle(a)
+      if (e) return reply.code(400).send({ error: e })
+    }
+    await upsertAngles(req.params.id, angles)
+    return reply.send({ saved: angles.length, angles: await listAngles(req.params.id) })
+  })
+
+  // Submit a weekly batch. ?dryRun=1 runs every check and saves nothing.
+  // Errors come back as a list (422) so the agent can rewrite the concepts.
+  app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: BatchInput }>('/clients/:id/creative/batch', async (req, reply) => {
+    if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+    const settings = await getSettings(req.params.id)
+    if (!settings.enabled) return reply.code(409).send({ error: 'Creative testing is not turned on for this client in Kado.' })
+    const checked = await checkBatch(req.params.id, req.body)
+    if (!checked.ok) return reply.code(422).send(checked)
+    if (req.query.dryRun === '1') return reply.send({ ...checked, saved: false })
+    try {
+      const saved = await saveBatch(req.params.id, req.body, checked)
+      return reply.send({ ...checked, saved: true, adsetIds: saved.adsetIds })
+    } catch (err) {
+      // Most likely a name already taken (unique per client).
+      return reply.code(409).send({ error: (err as Error).message })
+    }
+  })
+}

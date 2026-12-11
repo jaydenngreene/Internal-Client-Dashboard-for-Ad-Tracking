@@ -9,6 +9,7 @@ import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
 import { listOpenTodos } from '../lib/briefTodos'
+import { creativeAgentRoutes } from './creativeAgent'
 
 // Agent API (2026-12-09), mounted at /api/v1/agents. Used by the GCG overnight
 // cloud agents (repo jaydenngreene/gcg-agents): daily brief, data health
@@ -221,6 +222,7 @@ export function adsetRows(weekPerf: WindowPerf, campaigns: CampaignBudget[] | nu
 
 export async function agentRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAgentKey)
+  await creativeAgentRoutes(app)
 
   app.get('/clients', async (_req, reply) => {
     const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean }>(

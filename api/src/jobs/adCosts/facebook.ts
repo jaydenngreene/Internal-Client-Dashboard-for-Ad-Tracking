@@ -17,6 +17,7 @@ interface FacebookInsightRow {
   spend?: string
   impressions?: string
   clicks?: string
+  inline_link_clicks?: string
   // Meta computes this directly (impressions/reach) per requested row — Phase 1
   // creative-fatigue guardrails (2026-07-27) watch it for audience over-exposure.
   frequency?: string
@@ -259,7 +260,7 @@ export async function fetchFacebookAdCosts(
     `?level=ad&time_increment=1` +
     `&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}` +
     `&fields=${encodeURIComponent(
-      'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,frequency,' +
+      'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,frequency,' +
         'video_play_actions,video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions,' +
         'actions,action_values'
     )}` +
@@ -294,6 +295,8 @@ export async function fetchFacebookAdCosts(
         video_p100_watched: sumActionValues(r.video_p100_watched_actions),
         platform_purchases: purchaseCount(r.actions),
         platform_purchase_value: purchaseValue(r.action_values),
+        link_clicks: r.inline_link_clicks ? parseInt(r.inline_link_clicks, 10) || 0 : null,
+        add_to_carts: addToCartCount(r.actions),
       })
     }
 
@@ -359,6 +362,16 @@ function purchaseCount(actions?: FacebookActionValue[]): number {
   const omni = actions.find((a) => a.action_type === 'omni_purchase')
   if (omni) return parseInt(omni.value, 10) || 0
   const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_purchase')
+  return pixel ? parseInt(pixel.value, 10) || 0 : 0
+}
+
+// Same omni-first rule as purchaseCount, for add to carts (creative testing,
+// 2026-12-11: the early-kill rule needs to know an ad had none).
+export function addToCartCount(actions?: FacebookActionValue[]): number {
+  if (!actions || actions.length === 0) return 0
+  const omni = actions.find((a) => a.action_type === 'omni_add_to_cart')
+  if (omni) return parseInt(omni.value, 10) || 0
+  const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_add_to_cart')
   return pixel ? parseInt(pixel.value, 10) || 0 : 0
 }
 

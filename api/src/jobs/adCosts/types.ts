@@ -35,6 +35,10 @@ export interface AdCostRow {
   // attribution). Facebook-only for now.
   platform_purchases?: number | null
   platform_purchase_value?: number | null
+  // Creative testing (2026-12-11): link clicks and add to carts, the static
+  // metrics the weekly review judges on. Facebook-only for now.
+  link_clicks?: number | null
+  add_to_carts?: number | null
 }
 
 // Ad Breakdown tab (2026-08-04) — one row per ad per day per single breakdown

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { approvalBlocks, ApprovalAdset, canDecide, decidedMessage, decodeDecision, homeUrl, launchChoices } from '../creativeTesting/slackApproval'
+import { approvalBlocks, ApprovalAdset, inApproverList as canDecide, decidedMessage, decodeDecision, homeUrl, launchChoices } from '../creativeTesting/slackApproval'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 const ad = (n: number) => ({
@@ -52,7 +52,7 @@ describe('creative approvals in Slack', () => {
     expect(decodeDecision('cta:approve:not-a-uuid', state)).toBeNull()
   })
   it('approvers list', () => {
-    expect(canDecide('U1', '')).toBe(true)
+    expect(canDecide('U1', '')).toBe(false)
     expect(canDecide('U1', 'U1, U2')).toBe(true)
     expect(canDecide('U3', 'U1,U2')).toBe(false)
   })

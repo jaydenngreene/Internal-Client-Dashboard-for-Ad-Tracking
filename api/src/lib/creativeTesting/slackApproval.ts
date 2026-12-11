@@ -206,10 +206,54 @@ export function decodeDecision(actionId: string, state: StateValues | undefined)
   return { kind, adsetId, budgetMultiplier, launchDate, landing, note }
 }
 
-/** Slack user ids allowed to decide (KADO_CREATIVE_APPROVERS, comma-separated). Unset: anyone in the team channel. */
-export function canDecide(slackUserId: string, env = process.env.KADO_CREATIVE_APPROVERS): boolean {
-  const list = (env ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-  return list.length === 0 || list.includes(slackUserId)
+/**
+ * Who can Approve / Reject (Jayden, 2026-12-11): Jayden, Slack workspace
+ * admins and owners, and media buyers. Media buyers are the members of a
+ * Slack user group (KADO_SLACK_MEDIA_BUYER_GROUP, default handle
+ * "media-buyers"). Admin and group checks need the Kado Slack app's bot
+ * token (KADO_SLACK_BOT_TOKEN, scopes users:read and usergroups:read).
+ * KADO_CREATIVE_APPROVERS adds Slack member ids directly (Jayden's goes here).
+ * With none of it set, nobody can decide: approvals fail closed.
+ */
+export function inApproverList(slackUserId: string, env = process.env.KADO_CREATIVE_APPROVERS): boolean {
+  return (env ?? '').split(',').map((s) => s.trim()).filter(Boolean).includes(slackUserId)
+}
+
+const CACHE_MS = 10 * 60 * 1000
+let groupCache: { at: number; members: Set<string> } | null = null
+const adminCache = new Map<string, { at: number; admin: boolean }>()
+
+async function slackApi(method: string, token: string, params: Record<string, string>): Promise<Record<string, any>> {
+  const res = await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` } })
+  const json = (await res.json().catch(() => ({}))) as Record<string, any>
+  if (!json.ok) throw new Error(`Slack ${method} failed: ${json.error ?? res.status}`)
+  return json
+}
+
+export async function isApprover(slackUserId: string): Promise<boolean> {
+  if (!slackUserId) return false
+  if (inApproverList(slackUserId)) return true
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token) return false
+  const now = Date.now()
+
+  const cached = adminCache.get(slackUserId)
+  let admin = cached && now - cached.at < CACHE_MS ? cached.admin : null
+  if (admin === null) {
+    const u = await slackApi('users.info', token, { user: slackUserId }).catch(() => null)
+    admin = !!(u?.user?.is_admin || u?.user?.is_owner || u?.user?.is_primary_owner)
+    adminCache.set(slackUserId, { at: now, admin })
+  }
+  if (admin) return true
+
+  if (!groupCache || now - groupCache.at > CACHE_MS) {
+    const handle = (process.env.KADO_SLACK_MEDIA_BUYER_GROUP ?? 'media-buyers').replace(/^@/, '')
+    const groups = await slackApi('usergroups.list', token, {}).catch(() => null)
+    const g = (groups?.usergroups ?? []).find((x: { handle?: string }) => x.handle === handle)
+    const members = g ? await slackApi('usergroups.users.list', token, { usergroup: g.id }).catch(() => null) : null
+    groupCache = { at: now, members: new Set<string>(members?.users ?? []) }
+  }
+  return groupCache.members.has(slackUserId)
 }
 
 // ---------- data ----------

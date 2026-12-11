@@ -51,6 +51,15 @@ export async function addTodos(clientId: string, day: string, todos: NewTodo[]):
   }
 }
 
+/** One to-do, always added (no de-duplication), returned so a message can show its checkbox. */
+export async function addTodo(clientId: string, day: string, t: NewTodo): Promise<StoredTodo> {
+  const { rows } = await db.query<StoredTodo>(
+    `INSERT INTO brief_todos (client_id, who, text, first_brief_date, priority, rank) VALUES ($1, $2, $3, $4, $5, 0) RETURNING ${COLS}`,
+    [clientId, t.who.trim(), t.text.trim(), day, t.priority ?? 'high']
+  )
+  return rows[0]
+}
+
 /** Open to-dos. With `day` (the brief's date), ones from before it come first. */
 export async function listOpenTodos(clientId: string, limit = MAX_SHOWN, day: string | null = null): Promise<StoredTodo[]> {
   const { rows } = await db.query<StoredTodo>(

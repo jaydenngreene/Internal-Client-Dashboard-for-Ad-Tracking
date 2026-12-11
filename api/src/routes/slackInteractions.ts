@@ -1,7 +1,8 @@
 import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
-import { ACTION_PREFIX, applyDecision, canDecide, decidedMessage, decodeDecision } from '../lib/creativeTesting/slackApproval'
+import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
+import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -114,8 +115,8 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     if ((payload.actions[0].action_id ?? '').startsWith(`${ACTION_PREFIX}:`)) {
       const d = decodeDecision(payload.actions[0].action_id ?? '', payload.state?.values)
       if (!d) return reply.send()
-      if (!canDecide(userId)) {
-        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only the approvers set in Kado can approve or reject creative tests.' })
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can approve or reject creative tests.' })
         return reply.send()
       }
       const result = await applyDecision(d, userId).catch((err) => {
@@ -124,6 +125,10 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       })
       if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
       else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
+      // Build it in Meta now (the scheduler sweeps anything this misses).
+      if (result.ok && d.kind === 'approve') {
+        setImmediate(() => buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err)))
+      }
       return reply.send()
     }
 
@@ -132,6 +137,7 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
 
     const todo = await setTodoStatus(change.id, change.status, userId || null)
     if (!todo) return reply.send()
+    if (change.status === 'done') await markManualDone(todo.id).catch((err) => console.error('[creative] manual done failed', err))
 
     // Update the message for everyone. Slack wants a fast 200, and
     // response_url accepts the update for 30 minutes, so this is fine inline.

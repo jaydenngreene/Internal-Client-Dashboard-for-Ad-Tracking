@@ -1,4 +1,5 @@
 import cron from 'node-cron'
+import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
 import { db } from '../db'
@@ -58,6 +59,12 @@ export function startScheduledJobs(): void {
   // Credit orders Kado's pixel missed using Shopify's own visit history
   // (needs read_orders on the store's Kado app). Hourly so new orders are
   // picked up once Shopify has their journey ready.
+  // Creative tests approved in Slack are built right away; this catches any
+  // that didn't (a deploy mid-build, a Meta outage). Every 15 minutes.
+  cron.schedule('*/15 * * * *', () => {
+    runAndRecord('creative_build', buildApproved)
+  })
+
   cron.schedule('20 * * * *', () => {
     runAndRecord('shopify_journey', runShopifyJourneySync)
   })

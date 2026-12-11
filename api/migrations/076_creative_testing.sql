@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS creative_settings (
   instagram_actor_id TEXT,
   image_model TEXT NOT NULL DEFAULT 'nano_banana_3',
   -- Meta campaign ids once Kado has created them.
+  -- Link tags on every ad Kado builds. NULL = the standard set (metaBuilder.ts
+  -- STANDARD_URL_TAGS): ids, which Kado matches exactly to ad_costs.
+  url_tags TEXT,
   test_cold_campaign_id TEXT,
   scale_cold_campaign_id TEXT,
   test_rt_campaign_id TEXT,
@@ -80,6 +83,10 @@ CREATE TABLE IF NOT EXISTS creative_adsets (
   redo_of UUID REFERENCES creative_adsets(id),
   redo_round SMALLINT NOT NULL DEFAULT 0,
   error TEXT,
+  -- The media buyer's to-do when Kado couldn't post it to Meta: ticking it
+  -- marks the ad set manual_done.
+  manual_todo_id UUID,
+  built_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (client_id, name)
 );
@@ -115,6 +122,7 @@ CREATE TABLE IF NOT EXISTS creative_concepts (
   image_url TEXT, -- 4:5 final (metadata stripped)
   image_url_916 TEXT, -- 9:16 export
   meta_ad_id TEXT,
+  meta_creative_id TEXT,
   meta_post_id TEXT,
   result TEXT CHECK (result IN ('winner', 'watch', 'killed', 'unread', 'rejected_by_meta')),
   -- Volume mode: an unread ad may be relaunched once, in a later ad set.

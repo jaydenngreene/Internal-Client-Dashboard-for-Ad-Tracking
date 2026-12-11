@@ -1,7 +1,7 @@
 import { db } from '../../db'
 import { getClientTarget } from '../recommendations/targets'
 import { runShopifyQL, shopifyAuth } from '../../jobs/shopifyAnalytics/run'
-import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs } from './plan'
+import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs, TestMode } from './plan'
 import { Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isValidName, testAdName, testAdsetName, weekCode } from './naming'
 import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, differingDimensions, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
 import { judge, linkCtr, median, Decision } from './decisions'
@@ -31,6 +31,7 @@ export interface CreativeSettings {
   page_id: string | null
   instagram_actor_id: string | null
   image_model: string
+  test_mode: TestMode
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -58,6 +59,7 @@ export async function getSettings(clientId: string): Promise<CreativeSettings> {
     page_id: (r.page_id as string) ?? null,
     instagram_actor_id: (r.instagram_actor_id as string) ?? null,
     image_model: (r.image_model as string) ?? 'nano_banana_3',
+    test_mode: r.test_mode === 'volume' ? 'volume' : 'standard',
   }
 }
 
@@ -90,7 +92,7 @@ export async function getPlan(clientId: string, s: CreativeSettings, group: 'COL
     testBudget: group === 'COLD' ? s.cold_test_budget : s.rt_test_budget,
     dailySpendRecent: group === 'COLD' ? Number(r?.spend3 ?? 0) / 3 : null,
   })
-  const plan = inputs.targetCpa && inputs.testBudget ? monthlyPlan(inputs.testBudget, inputs.targetCpa) : null
+  const plan = inputs.targetCpa && inputs.testBudget ? monthlyPlan(inputs.testBudget, inputs.targetCpa, s.test_mode) : null
   return { audience: group, inputs, plan }
 }
 
@@ -162,8 +164,9 @@ export interface ConceptRow {
   offer_framing: string
   products: { handle: string }[]
   meta_ad_id: string | null
-  result: 'winner' | 'watch' | 'killed' | 'rejected_by_meta' | null
+  result: 'winner' | 'watch' | 'killed' | 'unread' | 'rejected_by_meta' | null
   watch_since: string | null
+  launch_date?: string | null
   [k: string]: unknown
 }
 
@@ -212,7 +215,7 @@ export async function listConcepts(clientId: string) {
 /** Step 6 verdict for every launched concept that has no final result yet. */
 export function judgeAll(
   concepts: Awaited<ReturnType<typeof listConcepts>>,
-  bars: Record<'COLD' | 'RT', { targetCpa: number | null; targetRoas: number | null }>,
+  bars: Record<'COLD' | 'RT', { targetCpa: number | null; targetRoas: number | null; mode?: TestMode }>,
   today: string
 ): (Awaited<ReturnType<typeof listConcepts>>[number] & { decision: Decision | null })[] {
   const byGroup = (a: string) => (a === 'COLD' ? 'COLD' : 'RT') as 'COLD' | 'RT'
@@ -227,12 +230,15 @@ export function judgeAll(
     const g = byGroup(c.audience)
     const bar = bars[g]
     const live = c.meta_ad_id || c.spend > 0
-    if (!live || !bar.targetCpa || c.result === 'killed' || c.result === 'winner' || c.result === 'rejected_by_meta') return { ...c, decision: null }
+    if (!live || !bar.targetCpa || c.result === 'killed' || c.result === 'winner' || c.result === 'unread' || c.result === 'rejected_by_meta') return { ...c, decision: null }
     return {
       ...c,
       decision: judge(
-        { spend: c.spend, purchases: c.purchases, revenue: c.revenue, impressions: c.impressions, linkClicks: c.link_clicks, addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null },
-        { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today }
+        {
+          spend: c.spend, purchases: c.purchases, revenue: c.revenue, impressions: c.impressions, linkClicks: c.link_clicks,
+          addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null, launchDate: c.launch_date ?? null,
+        },
+        { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today, mode: bar.mode }
       ),
     }
   })
@@ -273,6 +279,8 @@ export interface BatchAdInput {
   landing_url: string
   compliance: 'pass' | 'revised' | 'needs_client_approval'
   compliance_note?: string | null
+  /** Volume mode: the concept_id of an unread ad being relaunched (once). */
+  relaunch_of?: string | null
 }
 export interface BatchAdsetInput {
   slot: number
@@ -370,6 +378,16 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   const existingIds = new Set(log.map((l) => l.conceptId.toLowerCase()))
   const slots = new Set<number>()
 
+  // Unread ads (volume mode) that can still be relaunched: once, in a later batch.
+  const { rows: unreadRows } = await db.query<{ concept_id: string; launch_date: string }>(
+    `SELECT c.concept_id, c.launch_date::text AS launch_date FROM creative_concepts c
+     WHERE c.client_id = $1 AND c.result = 'unread'
+       AND NOT EXISTS (SELECT 1 FROM creative_concepts r WHERE r.client_id = c.client_id AND lower(r.relaunch_of) = lower(c.concept_id))`,
+    [clientId]
+  )
+  const relaunchable = new Map(unreadRows.map((r) => [r.concept_id.toLowerCase(), r]))
+  const relaunchedHere = new Set<string>()
+
   for (const set of b.adsets) {
     const where = `Slot A${set?.slot}`
     if (!Number.isInteger(set?.slot) || set.slot < 1 || set.slot > 6 || slots.has(set.slot)) { errors.push(`${where}: slot must be a unique number from 1 to 6.`); continue }
@@ -408,9 +426,21 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
         conceptId, audience: b.audience, angle: angle?.name ?? String(set.angle ?? ''), format: ad.format, hook: ad.hook,
         presentation: ad.presentation, scene: ad.scene ?? null, offer: ad.offer_framing ?? 'none', products: (ad.products ?? []).map((x) => x.handle),
       }
-      const clash = checkAgainstLog(shape, log)
+      // A relaunch is the same ad again, so it's only compared with everything else.
+      let compareTo = log
+      if (ad.relaunch_of) {
+        const key = String(ad.relaunch_of).toLowerCase()
+        const orig = relaunchable.get(key)
+        if (s.test_mode !== 'volume') errors.push(`${at}: relaunching an unread ad is only for volume mode.`)
+        else if (!orig) errors.push(`${at}: ${ad.relaunch_of} is not an unread ad that can be relaunched (only unread ads, and only once).`)
+        else if (orig.launch_date >= b.launch_date) errors.push(`${at}: a relaunch has to go in a later batch than ${orig.launch_date}.`)
+        else if (relaunchedHere.has(key)) errors.push(`${at}: ${ad.relaunch_of} is relaunched twice in this batch.`)
+        relaunchedHere.add(key)
+        compareTo = log.filter((l) => l.conceptId.toLowerCase() !== key)
+      }
+      const clash = checkAgainstLog(shape, compareTo)
       if (clash) errors.push(`${at}: ${clash}`)
-      const closest = closestExisting(shape, log)
+      const closest = closestExisting(shape, compareTo)
       if (closest && closest.differs.length < 2) errors.push(`${at}: closest existing ad ${closest.conceptId} differs only on ${closest.differs.join(', ') || 'nothing'}. Write a new concept.`)
       shapes.push(shape)
       log.push(shape)
@@ -423,7 +453,8 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       slot: set.slot,
       angle: angle?.name ?? String(set.angle ?? ''),
       angle_id: angle?.id ?? null,
-      daily_budget: plan.inputs.targetCpa ? adsetDailyBudget(checked.length, plan.inputs.targetCpa) : null,
+      // Volume mode splits the whole test budget evenly; standard gives each ad ~2x CPA over the week.
+      daily_budget: p.mode === 'volume' ? p.adsetDailyBudget : plan.inputs.targetCpa ? adsetDailyBudget(checked.length, plan.inputs.targetCpa) : null,
       ads: checked,
     })
   }
@@ -450,13 +481,14 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
       await db.query(
         `INSERT INTO creative_concepts (client_id, concept_id, adset_id, launch_date, audience, angle_id, ica_segment, awareness, concept,
            format, hook_type, on_image_headline, primary_text, ad_headline, ad_description, presentation, background_hex, scene,
-           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note, relaunch_of)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
         [
           clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
           ad.format, ad.hook, ad.on_image_headline.trim(), ad.primary_text.trim(), ad.ad_headline.trim(), ad.ad_description.trim(),
           ad.presentation, ad.background_hex ?? null, ad.scene ?? null, ad.offer_framing ?? 'none', JSON.stringify(ad.products),
           ad.landing_url, ad.closest?.conceptId ?? null, ad.closest?.differs ?? null, ad.compliance, ad.compliance_note ?? null,
+          ad.relaunch_of ?? null,
         ]
       )
     }

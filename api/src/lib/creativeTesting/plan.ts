@@ -18,11 +18,27 @@ export interface WeeklyPlan {
   total: number
 }
 
+/**
+ * standard: the spec as written. Every ad gets about 2x target CPA, so volume
+ * is what the budget can fully judge (weekly, or every two weeks if too low).
+ * volume (2026-12-11, for low-spend clients): launch about 2x what the budget
+ * can fully judge, every week, and let Meta pick which ads get the spend. Ads
+ * Meta spends on are judged as usual; ads it ignores are "unread", not losers.
+ */
+export type TestMode = 'standard' | 'volume'
+export const VOLUME_MULTIPLIER = 2
+/** Below this, an ad set can't buy enough signal to be worth splitting further. */
+export const MIN_ADSET_DAILY = 5
+
 export interface MonthlyPlan {
+  mode: TestMode
   testBudget: number
   targetCpa: number
   spendPerAd: number
+  /** Ads the budget can fully judge (2x target CPA each). */
   adsPerMonth: number
+  /** Ads launched per month: adsPerMonth in standard, about 2x in volume. */
+  launchPerMonth: number
   weeklyCapacity: number
   /** Null when the budget is too low for weekly testing. */
   weekly: WeeklyPlan | null
@@ -51,13 +67,45 @@ export function adsetDailyBudget(adsInAdset: number, targetCpa: number): number 
   return round2((adsInAdset * 2 * targetCpa) / 7)
 }
 
-export function monthlyPlan(testBudget: number, targetCpa: number): MonthlyPlan {
+export function monthlyPlan(testBudget: number, targetCpa: number, mode: TestMode = 'standard'): MonthlyPlan {
   if (!(testBudget > 0) || !(targetCpa > 0)) throw new Error('test budget and target CPA must be positive')
   const spendPerAd = 2 * targetCpa
   const adsPerMonth = Math.floor(testBudget / spendPerAd)
+
+  if (mode === 'volume' && adsPerMonth >= MIN_ADS_PER_ADSET) {
+    const launchPerMonth = adsPerMonth * VOLUME_MULTIPLIER
+    const capacity = Math.max(MIN_WEEKLY_CAPACITY, Math.round(launchPerMonth / WEEKS_PER_MONTH))
+    const daily = testBudget / DAYS_PER_MONTH
+    let weekly = weeklyPlan(capacity)!
+    // Every ad set keeps at least MIN_ADSET_DAILY: fewer angle slots first.
+    while (weekly.slots > MIN_SLOTS && daily / weekly.slots < MIN_ADSET_DAILY) {
+      const slots = weekly.slots - 1
+      const ads = Math.min(MAX_ADS_PER_ADSET, Math.floor(capacity / slots))
+      weekly = { slots, adsPerAdset: ads, total: slots * ads }
+    }
+    if (daily / weekly.slots >= MIN_ADSET_DAILY) {
+      return {
+        mode,
+        testBudget,
+        targetCpa,
+        spendPerAd,
+        adsPerMonth,
+        launchPerMonth: Math.round(weekly.total * WEEKS_PER_MONTH),
+        weeklyCapacity: capacity,
+        weekly,
+        // The whole test budget, split evenly across the week's ad sets.
+        adsetDailyBudget: round2(daily / weekly.slots),
+        tooLow: null,
+      }
+    }
+    // Too small even for volume mode: fall through to the standard plan.
+  }
+
   const weeklyCapacity = Math.floor(adsPerMonth / WEEKS_PER_MONTH)
   const weekly = weeklyPlan(weeklyCapacity)
   return {
+    mode: 'standard',
+    launchPerMonth: adsPerMonth,
     testBudget,
     targetCpa,
     spendPerAd,

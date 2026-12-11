@@ -163,3 +163,49 @@ describe('image checks: the aspect ratio that actually came back', () => {
     expect(checkImageSize(800, 1000, 'feed')).toMatch(/minimum/)
   })
 })
+
+describe('volume mode: ~2x what the budget can judge, weekly, Meta picks', () => {
+  it('NBB default ($1,134, $25.91 CPA): 3 angles x 3 ads weekly, the budget split evenly', () => {
+    const p = monthlyPlan(1134, 25.91, 'volume')
+    expect(p.mode).toBe('volume')
+    expect(p.adsPerMonth).toBe(21)
+    expect(p.weekly).toEqual({ slots: 3, adsPerAdset: 3, total: 9 })
+    expect(p.adsetDailyBudget).toBeCloseTo(12.43, 2)
+    expect(p.tooLow).toBeNull()
+  })
+  it('BlackB4U and DW defaults: 2 x 3 weekly', () => {
+    expect(monthlyPlan(707, 29.42, 'volume').weekly).toEqual({ slots: 2, adsPerAdset: 3, total: 6 })
+    const dw = monthlyPlan(485, 19.9, 'volume')
+    expect(dw.weekly).toEqual({ slots: 2, adsPerAdset: 3, total: 6 })
+    expect(dw.adsetDailyBudget).toBeCloseTo(7.98, 2)
+  })
+  it('falls back to standard when ad sets would get under $5/day', () => {
+    const p = monthlyPlan(200, 30, 'volume')
+    expect(p.mode).toBe('standard')
+    expect(p.weekly).toBeNull()
+  })
+  it('standard is unchanged', () => {
+    expect(monthlyPlan(1134, 25.91).mode).toBe('standard')
+    expect(monthlyPlan(1134, 25.91).weekly).toBeNull()
+  })
+  const bar = { targetCpa: 30, targetRoas: null, medianLinkCtr: 1, today: '2026-12-21', mode: 'volume' as const }
+  const r = { spend: 20, purchases: 0, revenue: 0, impressions: 2000, linkClicks: 20, addToCarts: 1, watchSince: null }
+  it('under-spent after its week: unread, not killed', () => {
+    expect(judge({ ...r, launchDate: '2026-12-14' }, bar).verdict).toBe('unread')
+    expect(judge({ ...r, spend: 45, launchDate: '2026-12-14' }, bar).verdict).toBe('unread')
+  })
+  it('still inside its week: pending', () => {
+    expect(judge({ ...r, launchDate: '2026-12-17' }, bar).verdict).toBe('pending')
+  })
+  it('standard mode never calls unread', () => {
+    expect(judge({ ...r, launchDate: '2026-12-14' }, { ...bar, mode: 'standard' }).verdict).toBe('pending')
+  })
+  it('enough spend is judged normally', () => {
+    expect(judge({ ...r, spend: 65, launchDate: '2026-12-14' }, bar).verdict).toBe('kill')
+  })
+  it('weeks with no real read do not count for angles', () => {
+    expect(nextAngleStatus('testing', [{ winners: 0, read: false }])).toBe('testing')
+    expect(nextAngleStatus('testing', [{ winners: 0, read: false }, { winners: 0 }])).toBe('testing')
+    expect(nextAngleStatus('testing', [{ winners: 0 }, { winners: 0 }])).toBe('retired')
+  })
+})

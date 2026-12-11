@@ -11,6 +11,9 @@ ALTER TABLE ad_costs ADD COLUMN IF NOT EXISTS add_to_carts INTEGER;
 CREATE TABLE IF NOT EXISTS creative_settings (
   client_id UUID PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
   enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  -- standard: every ad gets ~2x target CPA. volume: launch ~2x what the
+  -- budget can judge every week and let Meta pick; ignored ads are "unread".
+  test_mode TEXT NOT NULL DEFAULT 'standard' CHECK (test_mode IN ('standard', 'volume')),
   brand_code TEXT, -- used in campaign names: TEST_COLD_<brand_code>
   cold_test_budget NUMERIC(10, 2), -- monthly
   cold_target_cpa NUMERIC(10, 2),
@@ -113,7 +116,9 @@ CREATE TABLE IF NOT EXISTS creative_concepts (
   image_url_916 TEXT, -- 9:16 export
   meta_ad_id TEXT,
   meta_post_id TEXT,
-  result TEXT CHECK (result IN ('winner', 'watch', 'killed', 'rejected_by_meta')),
+  result TEXT CHECK (result IN ('winner', 'watch', 'killed', 'unread', 'rejected_by_meta')),
+  -- Volume mode: an unread ad may be relaunched once, in a later ad set.
+  relaunch_of TEXT,
   result_reason TEXT,
   watch_since DATE,
   graduated_to TEXT,

@@ -33,8 +33,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     const concepts = judgeAll(
       await listConcepts(id),
       {
-        COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas },
-        RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas },
+        COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
+        RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
       todayIn(client.timezone)
     )

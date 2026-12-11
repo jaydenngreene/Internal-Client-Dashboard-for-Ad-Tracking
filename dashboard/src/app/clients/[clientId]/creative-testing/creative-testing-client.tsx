@@ -405,7 +405,7 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
         <Field label="Test budget per day" hint="On top of current spend. Empty: 25% of the last 3 days' Meta spend.">
           <Input inputMode="decimal" value={draft.cold_test_budget as string} onChange={set("cold_test_budget")} placeholder="Kado default" />
         </Field>
-        <Field label="Target CPA" hint="Empty: the client's target, or the 30-day CPA.">
+        <Field label="Target CPA (fallback)" hint="Kado uses the real 30-day CPA once there are 30 days of data. This number is only used before that.">
           <Input inputMode="decimal" value={draft.cold_target_cpa as string} onChange={set("cold_target_cpa")} placeholder="Kado default" />
         </Field>
         <Field label="Target ROAS" hint="A winner hits target CPA or this ROAS, with 2+ purchases.">

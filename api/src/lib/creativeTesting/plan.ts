@@ -145,19 +145,23 @@ export interface ResolvedInputs {
   notes: string[]
 }
 
-// Step 1 inputs: use the actual 30-day CPA when it is higher than the goal and
-// there are 30+ days of data; default the test budget to 25% of total spend.
+// Step 1 inputs (changed 2026-12-11, user preference): the real 30-day CPA
+// wins whenever there are 30+ days of data, higher or lower than the typed
+// target. The typed target is the fallback for newer accounts. The test
+// budget defaults to 25% of total spend.
 export function resolveInputs(i: PlanInputs): ResolvedInputs {
   const notes: string[] = []
-  let targetCpa = i.goalCpa && i.goalCpa > 0 ? i.goalCpa : null
+  const typed = i.goalCpa && i.goalCpa > 0 ? i.goalCpa : null
+  let targetCpa = typed
   if (i.hasThirtyDaysOfData && i.actualCpa30d && i.actualCpa30d > 0) {
-    if (!targetCpa) {
-      targetCpa = i.actualCpa30d
-      notes.push(`No goal CPA set, so this uses the actual 30-day CPA ($${i.actualCpa30d.toFixed(2)}).`)
-    } else if (i.actualCpa30d > targetCpa) {
-      notes.push(`Actual 30-day CPA ($${i.actualCpa30d.toFixed(2)}) is above the goal ($${targetCpa.toFixed(2)}), so the math uses the actual.`)
-      targetCpa = i.actualCpa30d
-    }
+    targetCpa = i.actualCpa30d
+    notes.push(
+      typed && Math.abs(typed - i.actualCpa30d) >= 0.01
+        ? `Uses the real 30-day CPA ($${i.actualCpa30d.toFixed(2)}), not the typed target ($${typed.toFixed(2)}). The typed target is only used without 30 days of data.`
+        : `Uses the real 30-day CPA ($${i.actualCpa30d.toFixed(2)}).`
+    )
+  } else if (typed) {
+    notes.push(`Not 30 days of data yet, so this uses the typed target CPA ($${typed.toFixed(2)}).`)
   }
   let testBudget = i.testBudget && i.testBudget > 0 ? i.testBudget : null
   if (!testBudget && i.dailySpendRecent && i.dailySpendRecent > 0) {

@@ -129,3 +129,55 @@ export function outcomeVerdict(preProfit: number, postProfit: number, preSpend: 
   if (delta < -threshold) return 'hurt'
   return 'neutral'
 }
+
+// ---------- Paired shift inside one ABO campaign (2026-12-11) ----------
+// Ad set A WAS doing well but is slipping (ROAS down, CPA up, last 7 days vs
+// 14), while ad set B in the same campaign is climbing (ROAS holding or up,
+// lower CPA) on LESS spend. Suggest cutting A and raising B, each by up to
+// 20%. Each side is decided on its own, so the team can do just one.
+
+export const PAIR_RULES = {
+  declineRoasDrop: 0.85, // A's 7-day ROAS at most 85% of its 14-day ROAS
+  declineCpaRise: 1.15, // and its 7-day CPA at least 15% above its 14-day CPA (or no sales)
+  riseRoasEdge: 1.25, // B's 7-day ROAS at least 25% above A's
+  minSalesB: 3, // B has real sales behind it (14 days, blended)
+} as const
+
+export interface PairVerdict {
+  fromStep: number
+  toStep: number
+  confidence: 'medium' | 'high'
+  a: { longRoas: number; recentRoas: number; longCpa: number | null; recentCpa: number | null; recentSpend: number }
+  b: { longRoas: number; recentRoas: number; longCpa: number | null; recentCpa: number | null; recentSpend: number }
+}
+
+export function pairVerdict(
+  aLong: EntityPerf, aRecent: EntityPerf, bLong: EntityPerf, bRecent: EntityPerf, target: ClientTarget, gateSpendThreshold: number
+): PairVerdict | null {
+  if (target.targetRoas === null) return null
+  const aL = roasOf(aLong), aR = roasOf(aRecent), bL = roasOf(bLong), bR = roasOf(bRecent)
+  if (aL === null || aR === null || bL === null || bR === null) return null
+  // Enough spend on A for the drop to mean something.
+  if (aLong.spend < minSpend(target, RULES.pauseMinCpaMultiples, gateSpendThreshold)) return null
+  if (salesOf(bLong) < PAIR_RULES.minSalesB || bRecent.spend <= 0) return null
+  const aLc = cpaOf(aLong), aRc = cpaOf(aRecent), bLc = cpaOf(bLong), bRc = cpaOf(bRecent)
+
+  const aSlipping = aR <= aL * PAIR_RULES.declineRoasDrop && (aRc === null || (aLc !== null && aRc >= aLc * PAIR_RULES.declineCpaRise))
+  const bClimbing =
+    bR >= bL &&
+    bR >= aR * PAIR_RULES.riseRoasEdge &&
+    bR >= target.targetRoas * tolerance(target) &&
+    bRc !== null && (aRc === null || bRc < aRc) &&
+    bRecent.spend < aRecent.spend
+  if (!aSlipping || !bClimbing) return null
+
+  const aBelow = aR < target.targetRoas * tolerance(target)
+  const bStrong = bR >= target.targetRoas * RULES.scaleLongMultiple
+  return {
+    fromStep: aBelow ? RULES.reduceStep : RULES.scaleStepMedium,
+    toStep: bStrong ? RULES.scaleStepHigh : RULES.scaleStepMedium,
+    confidence: aBelow && bStrong ? 'high' : 'medium',
+    a: { longRoas: aL, recentRoas: aR, longCpa: aLc, recentCpa: aRc, recentSpend: aRecent.spend },
+    b: { longRoas: bL, recentRoas: bR, longCpa: bLc, recentCpa: bRc, recentSpend: bRecent.spend },
+  }
+}

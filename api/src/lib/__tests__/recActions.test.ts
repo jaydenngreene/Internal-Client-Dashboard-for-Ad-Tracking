@@ -43,3 +43,32 @@ describe('budget raise buttons', () => {
     expect(actions.elements[3].text.text).toBe('Dismiss')
   })
 })
+
+describe('budget cut and paired shift buttons', () => {
+  it('cuts ask "Are you sure you want to take $X a day off <name>?"', () => {
+    const [, actions] = recBlocks({ kind: 'd', id, adName: 'BB4U_Old', why: 'ROAS 1.1x', dailyBudget: 50 }) as any[]
+    expect(actions.elements[0].text.text).toBe('-10% (-$5.00)')
+    expect(actions.elements[2].confirm.text.text).toBe('Are you sure you want to take $10.00 a day off *BB4U_Old*? It goes from $50.00 to $40.00 a day.')
+    expect(actions.elements[2].confirm.confirm.text).toBe('Yes, cut it')
+    expect(decodeRec(actions.elements[1].action_id)).toEqual({ verb: 'cut', kind: 'd', id, pct: 15 })
+  })
+
+  it('a pair gives each ad set its own row, with Keep as is', () => {
+    const blocks = recBlocks({
+      kind: 's', id, adName: 'A / B', why: 'A slipping, B climbing',
+      pair: { campaign: 'NBB_ABO', from: { name: 'A', daily: 40, suggested: 0.2, open: true }, to: { name: 'B', daily: 20, suggested: 0.2, open: true } },
+    }) as any[]
+    expect(blocks.map((b) => b.block_id)).toEqual([`rec:s:${id}`, `rec:s:${id}:from`, `recact:s:${id}:from`, `rec:s:${id}:to`, `recact:s:${id}:to`])
+    const cutA = blocks[2].elements, raiseB = blocks[4].elements
+    expect(cutA[0].confirm.text.text).toContain('take $4.00 a day off *A*')
+    expect(raiseB[2].confirm.text.text).toContain('add $4.00 a day to *B*')
+    expect(decodeRec(cutA[3].action_id)).toEqual({ verb: 'keep', kind: 's', id, side: 'from' })
+    expect(decodeRec(raiseB[0].action_id)).toEqual({ verb: 'raise', kind: 's', id, pct: 10, side: 'to' })
+    // Deciding A only replaces A's row; B's buttons stay.
+    const out = resolvedRecMessage({ blocks }, 's', id, 'A cut 20%', 'from') as any
+    expect(out.blocks.map((b: any) => b.block_id)).toEqual([`rec:s:${id}`, `rec:s:${id}:from`, `rec:s:${id}:to`, `recact:s:${id}:to`])
+    // A side already decided in Kado isn't offered again.
+    const half = recBlocks({ kind: 's', id, adName: '', why: '', pair: { campaign: null, from: { name: 'A', daily: 40, suggested: null, open: false }, to: { name: 'B', daily: 20, suggested: null, open: true } } }) as any[]
+    expect(half).toHaveLength(3)
+  })
+})

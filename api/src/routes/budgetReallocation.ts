@@ -2,12 +2,13 @@ import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { executeReallocation, executeBudgetStep } from '../lib/adBudget'
 import { recordConfirmation } from '../lib/recommendations/outcomes'
+import { decidePairSide, dismissBudget, BUDGET_STEPS } from '../lib/recActions'
 
 interface SuggestionRow {
   id: string
   client_id: string
   platform: string
-  kind: 'shift' | 'increase' | 'decrease'
+  kind: 'shift' | 'increase' | 'decrease' | 'pair'
   level: 'campaign' | 'adset'
   from_campaign_id: string | null
   to_campaign_id: string | null
@@ -18,7 +19,7 @@ interface SuggestionRow {
 
 const NUMERIC_FIELDS = [
   'from_roas', 'to_roas', 'suggested_shift_amount', 'from_spend', 'to_spend', 'current_daily_budget',
-  'suggested_daily_budget', 'step_percent', 'target_roas', 'outcome_pre_profit', 'outcome_post_profit',
+  'suggested_daily_budget', 'step_percent', 'target_roas', 'from_daily_budget', 'to_daily_budget', 'from_step_percent', 'outcome_pre_profit', 'outcome_post_profit',
 ] as const
 
 function parseSuggestion(r: Record<string, unknown>) {
@@ -44,14 +45,36 @@ export async function budgetReallocationRoutes(app: FastifyInstance) {
          FROM budget_reallocation_suggestions b
          LEFT JOIN recommendation_outcomes o ON o.rec_type = 'budget' AND o.rec_id = b.id
          WHERE b.client_id = $1 AND b.status = $2
-         ORDER BY b.kind = 'increase' DESC, b.confidence = 'high' DESC NULLS LAST, b.created_at DESC`,
+         ORDER BY b.kind = 'pair' DESC, b.kind = 'increase' DESC, b.confidence = 'high' DESC NULLS LAST, b.created_at DESC`,
         [req.params.id, status]
       )
       return reply.send(rows.map(parseSuggestion))
     }
   )
 
+  // Paired shift: decide one side (cut ad set A / raise ad set B) by 10, 15 or
+  // 20%, or keep it as is (pct null). Same path as the Slack buttons.
+  app.post<{ Params: { id: string }; Body: { side?: string; pct?: number | null } }>('/budget-reallocations/:id/side', async (req, reply) => {
+    const side = req.body?.side
+    const pct = req.body?.pct ?? null
+    if (side !== 'from' && side !== 'to') return reply.code(400).send({ error: "side must be 'from' or 'to'" })
+    if (pct !== null && !(BUDGET_STEPS as readonly number[]).includes(pct)) return reply.code(400).send({ error: 'pct must be 10, 15, 20 or null (keep)' })
+    const by = (req as unknown as { userId?: string }).userId ?? null
+    const r = await decidePairSide(req.params.id, side, pct, by)
+    const { rows } = await db.query(`SELECT * FROM budget_reallocation_suggestions WHERE id = $1`, [req.params.id])
+    if (!rows[0]) return reply.code(404).send({ error: 'Not found' })
+    if (!r.ok) return reply.code(r.message.startsWith('Already') ? 409 : 502).send({ error: r.message, suggestion: parseSuggestion(rows[0]) })
+    return reply.send(parseSuggestion(rows[0]))
+  })
+
   app.patch<{ Params: { id: string } }>('/budget-reallocations/:id/dismiss', async (req, reply) => {
+    const { rows: kindRows } = await db.query<{ kind: string }>(`SELECT kind FROM budget_reallocation_suggestions WHERE id = $1`, [req.params.id])
+    if (kindRows[0]?.kind === 'pair') {
+      const r = await dismissBudget(req.params.id)
+      if (!r.ok) return reply.code(404).send({ error: 'Not found or not pending' })
+      const { rows: after } = await db.query(`SELECT * FROM budget_reallocation_suggestions WHERE id = $1`, [req.params.id])
+      return reply.send(parseSuggestion(after[0]))
+    }
     const { rows } = await db.query(
       `UPDATE budget_reallocation_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' RETURNING *`,
       [req.params.id]
@@ -67,6 +90,7 @@ export async function budgetReallocationRoutes(app: FastifyInstance) {
     )
     const s = rows[0]
     if (!s) return reply.code(404).send({ error: 'Not found or not pending' })
+    if (s.kind === 'pair') return reply.code(400).send({ error: 'Pair recommendations are decided one side at a time (/side).' })
 
     const fail = async (code: number, message: string) => {
       const { rows: failed } = await db.query(

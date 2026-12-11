@@ -38,7 +38,8 @@ describe('Step 1: volume from budget and CPA (the spec worked examples)', () => 
     expect(r.targetCpa).toBe(36.5)
     expect(r.testBudget).toBe(1117) // $147/day x 30.4 x 25%
     expect(r.notes).toHaveLength(2)
-    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 25, hasThirtyDaysOfData: true, testBudget: 4000, dailySpendRecent: 1 })).toEqual({ targetCpa: 30, testBudget: 4000, notes: [] })
+    // Real 30-day CPA wins even when it's lower than the typed target.
+    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 25, hasThirtyDaysOfData: true, testBudget: 4000, dailySpendRecent: 1 }).targetCpa).toBe(25)
     expect(resolveInputs({ goalCpa: 30, actualCpa30d: 90, hasThirtyDaysOfData: false, testBudget: 4000, dailySpendRecent: 1 }).targetCpa).toBe(30)
   })
 })

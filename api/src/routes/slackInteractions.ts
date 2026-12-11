@@ -143,7 +143,7 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         return reply.send()
       }
       setImmediate(async () => {
-        const r = await applyRec(d).catch((err) => {
+        const r = await applyRec(d, userId).catch((err) => {
           console.error('[slack] recommendation action failed', err)
           return { ok: false as const, message: 'Kado hit an error. Try again, or use Kado.' }
         })
@@ -155,8 +155,12 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
           ? `:no_entry: \`${r.adName}\` *turned off* by <@${userId}> (paused in Meta).`
           : d.verb === 'raise'
             ? `:chart_with_upwards_trend: \`${r.adName}\` budget *raised ${d.pct}%* by <@${userId}> (changed in Meta).`
-            : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
-        const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line) : null
+            : d.verb === 'cut'
+              ? `:chart_with_downwards_trend: \`${r.adName}\` budget *cut ${d.pct}%* by <@${userId}> (changed in Meta).`
+              : d.verb === 'keep'
+                ? `:pushpin: \`${r.adName}\` budget *kept as is* by <@${userId}>.`
+                : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
+        const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line, d.kind === 's' ? d.side : undefined) : null
         if (update) await respond(payload.response_url, update)
       })
       return reply.send()

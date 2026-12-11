@@ -86,6 +86,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/pause-candidates/:id/dismiss': 'media_buyer',
   '/budget-reallocations/:id/confirm': 'media_buyer',
   '/budget-reallocations/:id/dismiss': 'media_buyer',
+  '/budget-reallocations/:id/side': 'media_buyer',
   '/clients/:id/targets': 'media_buyer',
   '/clients/:id/revenue-goal': 'media_buyer',
   '/clients/:id/gcg-start-date': 'admin',

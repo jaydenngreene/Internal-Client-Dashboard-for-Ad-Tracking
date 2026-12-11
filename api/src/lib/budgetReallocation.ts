@@ -12,7 +12,8 @@ import {
   salesOf,
 } from './recommendations/performance'
 import { getClientTarget, ClientTarget, revenueBelowBaseline } from './recommendations/targets'
-import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor } from './recommendations/rules'
+import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor, pairVerdict, PairVerdict } from './recommendations/rules'
+import { cpaOf } from './recommendations/performance'
 
 // Budget recommendations, rebuilt (2026-12-04). The old version only ever
 // compared a client's single best and single worst campaign over 7 days of
@@ -52,6 +53,20 @@ function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | nu
     : `${name} is below target on both windows. Cut its daily budget ${pct}%. ${evidence}${budget}`
 }
 
+const usd = (n: number | null) => (n === null ? 'no sales' : `$${n.toFixed(2)}`)
+
+/** "Ad set A is slipping ... ad set B is climbing ... consider cutting A x% and raising B y%." */
+export function pairReason(a: EntityPerf, b: EntityPerf, v: PairVerdict): string {
+  const an = a.adsetName ?? a.adsetId, bn = b.adsetName ?? b.adsetId
+  return (
+    `${an} is slipping: ROAS ${v.a.longRoas.toFixed(2)}x over ${RULES.longDays} days but ${v.a.recentRoas.toFixed(2)}x the last ${RULES.recentDays}, ` +
+    `CPA ${usd(v.a.longCpa)} to ${usd(v.a.recentCpa)}. ` +
+    `${bn} is climbing: ROAS ${v.b.longRoas.toFixed(2)}x to ${v.b.recentRoas.toFixed(2)}x, CPA ${usd(v.b.longCpa)} to ${usd(v.b.recentCpa)}, ` +
+    `on less spend ($${v.b.recentSpend.toFixed(2)} vs $${v.a.recentSpend.toFixed(2)} the last ${RULES.recentDays} days). ` +
+    `Consider cutting ${an} ${Math.round(v.fromStep * 100)}% and raising ${bn} ${Math.round(v.toStep * 100)}%. Each side can be done on its own.`
+  )
+}
+
 export async function detectReallocationOpportunities(): Promise<number> {
   // Broad UTC window just to find active clients; each client's real windows
   // are computed in its own timezone below.
@@ -89,18 +104,21 @@ export async function detectReallocationOpportunities(): Promise<number> {
     }
 
     const candidates: Array<Candidate & { ownerId: string; parentName: string | null; currentDaily: number | null }> = []
+    const pairs: Array<{ a: EntityPerf; b: EntityPerf; campaignName: string | null; aDaily: number; bDaily: number; v: PairVerdict }> = []
 
     for (const [cKey, camp] of longPerf.campaigns) {
       if (!camp.campaignId) continue
       const campVerdict = judge(camp, recentPerf.campaigns.get(cKey), daysLive.campaigns.get(cKey) ?? 0)
       const setVerdicts: Candidate[] = []
+      const campSets: Array<{ set: EntityPerf; recent: EntityPerf; days: number }> = []
       for (const [sKey, set] of longPerf.adsets) {
         if (set.campaignId !== camp.campaignId || set.platform !== camp.platform || !set.adsetId) continue
         const r = recentPerf.adsets.get(sKey)
+        if (r && r.spend > 0) campSets.push({ set, recent: r, days: daysLive.adsets.get(sKey) ?? 0 })
         const v = judge(set, r, daysLive.adsets.get(sKey) ?? 0)
         if (v && r) setVerdicts.push({ entity: set, recent: r, level: 'adset', verdict: v })
       }
-      if (!campVerdict && setVerdicts.length === 0) continue
+      if (!campVerdict && setVerdicts.length === 0 && campSets.length < 2) continue
 
       const config = configByPlatform.get(camp.platform)
       if (camp.platform !== 'facebook_ads' || !config?.access_token) {
@@ -120,11 +138,31 @@ export async function detectReallocationOpportunities(): Promise<number> {
           }
         } else if (!campBudget.hasLifetimeBudget) {
           // ABO: each ad set owns its own budget.
-          for (const sv of setVerdicts) {
-            const setBudget = await getDailyBudgetBase(clientId, config, sv.entity.adsetId!)
-            if (setBudget.daily === null) continue // lifetime-budget ad set
-            candidates.push({ ...sv, ownerId: sv.entity.adsetId!, parentName: camp.campaignName, currentDaily: setBudget.daily })
+          const budgets = new Map<string, number | null>()
+          const budgetOf = async (id: string) => {
+            if (!budgets.has(id)) budgets.set(id, (await getDailyBudgetBase(clientId, config, id)).daily)
+            return budgets.get(id)!
           }
+          for (const sv of setVerdicts) {
+            const daily = await budgetOf(sv.entity.adsetId!)
+            if (daily === null) continue // lifetime-budget ad set
+            candidates.push({ ...sv, ownerId: sv.entity.adsetId!, parentName: camp.campaignName, currentDaily: daily })
+          }
+          // Slipping ad set A vs climbing ad set B in this campaign: the best pair only.
+          let best: (typeof pairs)[number] | null = null
+          for (const A of campSets) {
+            const gate = evaluateGate(costCtx, 'campaign', A.days, A.set.spend, Math.round(A.set.tracedSales))
+            if (!gate.passed) continue
+            for (const B of campSets) {
+              if (A === B) continue
+              const v = pairVerdict(A.set, A.recent, B.set, B.recent, target, gate.spendThreshold)
+              if (!v || (best && v.b.recentRoas / Math.max(v.a.recentRoas, 0.01) <= best.v.b.recentRoas / Math.max(best.v.a.recentRoas, 0.01))) continue
+              const [aDaily, bDaily] = [await budgetOf(A.set.adsetId!), await budgetOf(B.set.adsetId!)]
+              if (aDaily === null || bDaily === null) continue
+              best = { a: A.set, b: B.set, campaignName: camp.campaignName, aDaily, bDaily, v }
+            }
+          }
+          if (best) pairs.push(best)
         }
       } catch (err) {
         console.warn(`[budget-recs] budget lookup failed for campaign ${camp.campaignId}:`, err instanceof Error ? err.message : err)
@@ -132,7 +170,10 @@ export async function detectReallocationOpportunities(): Promise<number> {
     }
 
     const stillFlagged = new Set<string>()
+    // An ad set in a pair gets its advice from the pair, not a second card.
+    const paired = new Set(pairs.flatMap((pr) => [pr.a.adsetId, pr.b.adsetId]))
     for (const c of candidates) {
+      if (c.level === 'adset' && paired.has(c.ownerId)) continue
       const isIncrease = c.verdict.action === 'increase'
       const fromId = isIncrease ? null : c.ownerId
       const toId = isIncrease ? c.ownerId : null
@@ -186,13 +227,48 @@ export async function detectReallocationOpportunities(): Promise<number> {
       if (rows[0]?.inserted) created++
     }
 
+    for (const pr of pairs) {
+      const fromId = pr.a.adsetId!, toId = pr.b.adsetId!
+      stillFlagged.add(`${pr.a.platform}::pair::${fromId}>${toId}`)
+      const { rows } = await db.query<{ inserted: boolean }>(
+        `INSERT INTO budget_reallocation_suggestions
+           (client_id, platform, kind, level, from_campaign_id, from_campaign_name, from_roas, from_parent_name, from_spend,
+            to_campaign_id, to_campaign_name, to_roas, to_parent_name, to_spend, suggested_shift_amount,
+            from_daily_budget, to_daily_budget, from_step_percent, step_percent,
+            target_roas, target_source, confidence, reasoning, updated_at)
+         VALUES ($1,$2,'pair','adset',$3,$4,$5,$6,$7,$8,$9,$10,$6,$11,0,$12,$13,$14,$15,$16,$17,$18,$19,NOW())
+         ON CONFLICT (client_id, platform, kind, (COALESCE(from_campaign_id, '')), (COALESCE(to_campaign_id, ''))) WHERE status = 'pending'
+         DO UPDATE SET
+           from_roas = EXCLUDED.from_roas, to_roas = EXCLUDED.to_roas, from_spend = EXCLUDED.from_spend, to_spend = EXCLUDED.to_spend,
+           from_daily_budget = EXCLUDED.from_daily_budget, to_daily_budget = EXCLUDED.to_daily_budget,
+           from_step_percent = EXCLUDED.from_step_percent, step_percent = EXCLUDED.step_percent,
+           target_roas = EXCLUDED.target_roas, target_source = EXCLUDED.target_source,
+           confidence = EXCLUDED.confidence, reasoning = EXCLUDED.reasoning, updated_at = NOW()
+         RETURNING (xmax = 0) AS inserted`,
+        [
+          clientId, pr.a.platform, fromId, pr.a.adsetName ?? fromId, pr.v.a.recentRoas, pr.campaignName, pr.v.a.recentSpend,
+          toId, pr.b.adsetName ?? toId, pr.v.b.recentRoas, pr.v.b.recentSpend,
+          pr.aDaily, pr.bDaily, pr.v.fromStep, pr.v.toStep,
+          target.targetRoas, target.source, pr.v.confidence, pairReason(pr.a, pr.b, pr.v),
+        ]
+      )
+      if (rows[0]?.inserted) created++
+    }
+
     // Expire pending rows (including legacy pairwise shifts) that no longer apply.
     const { rows: pending } = await db.query<{ id: string; platform: string; kind: string; from_campaign_id: string | null; to_campaign_id: string | null }>(
       `SELECT id, platform, kind, from_campaign_id, to_campaign_id FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'`,
       [clientId]
     )
     const stale = pending
-      .filter((p) => !stillFlagged.has(`${p.platform}::${p.kind}::${p.kind === 'increase' ? p.to_campaign_id : p.from_campaign_id}`) || p.kind === 'shift')
+      .filter((p) =>
+        p.kind === 'shift' ||
+        !stillFlagged.has(
+          p.kind === 'pair'
+            ? `${p.platform}::pair::${p.from_campaign_id}>${p.to_campaign_id}`
+            : `${p.platform}::${p.kind}::${p.kind === 'increase' ? p.to_campaign_id : p.from_campaign_id}`
+        )
+      )
       .map((p) => p.id)
     if (stale.length > 0) {
       await db.query(

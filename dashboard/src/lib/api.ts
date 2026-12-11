@@ -745,8 +745,14 @@ export interface BudgetReallocationSuggestion extends OutcomeFields {
   id: string;
   client_id: string;
   platform: string;
-  kind: "shift" | "increase" | "decrease";
+  kind: "shift" | "increase" | "decrease" | "pair";
   level: "campaign" | "adset";
+  /** Pairs: each ad set's budget when suggested, Kado's suggested cut, and what was done per side. */
+  from_daily_budget?: number | null;
+  to_daily_budget?: number | null;
+  from_step_percent?: number | null;
+  from_decision?: string | null;
+  to_decision?: string | null;
   from_campaign_id: string | null;
   from_campaign_name: string | null;
   from_roas: number | null;
@@ -2710,4 +2716,17 @@ export function getCreativePlanPreview(clientId: string, daily: string, cpa: str
   if (cpa.trim()) q.set("cpa", cpa.trim());
   const qs = q.toString();
   return fetchJson<CreativePlanPreview>(`/clients/${clientId}/creative-testing/preview${qs ? `?${qs}` : ""}`);
+}
+
+/** Paired shift: cut (from) or raise (to) one ad set by 10, 15 or 20%, or keep it (pct null). */
+export function decideBudgetPairSide(id: string, side: "from" | "to", pct: 10 | 15 | 20 | null): Promise<BudgetReallocationSuggestion> {
+  return apiRequest(`${API_URL}/budget-reallocations/${id}/side`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ side, pct }),
+  }).then(async (res) => {
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
+    return body as BudgetReallocationSuggestion;
+  });
 }

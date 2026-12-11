@@ -10,24 +10,39 @@ import { pauseScope, recordConfirmation } from './recommendations/outcomes'
 // Only admins and media buyers can click them (slackApproval.isApprover).
 
 export const REC_PREFIX = 'rec'
-export type RecKind = 'p' | 'f' | 'b' // pause recommendation, creative fatigue, budget increase
-export type RecVerb = 'off' | 'dismiss' | 'raise'
-/** Budget raises offered in Slack. 20% at most: Meta's learning phase resets on bigger jumps. */
-export const RAISE_STEPS = [10, 15, 20] as const
+// p pause recommendation, f creative fatigue, b budget increase, d budget
+// decrease, s paired shift (cut ad set A, raise ad set B: each side its own call)
+export type RecKind = 'p' | 'f' | 'b' | 'd' | 's'
+export type RecVerb = 'off' | 'dismiss' | 'raise' | 'cut' | 'keep'
+export type Side = 'from' | 'to'
+/** Budget steps offered in Slack. 20% at most: Meta's learning phase resets on bigger jumps. */
+export const BUDGET_STEPS = [10, 15, 20] as const
+export const RAISE_STEPS = BUDGET_STEPS
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isStep = (n: number) => (BUDGET_STEPS as readonly number[]).includes(n)
 
-export interface RecDecision { verb: RecVerb; kind: RecKind; id: string; pct?: number }
+export interface RecDecision { verb: RecVerb; kind: RecKind; id: string; pct?: number; side?: Side }
 
 export function decodeRec(actionId: string): RecDecision | null {
-  const [prefix, verb, kind, id, pct] = actionId.split(':')
+  const [prefix, verb, kind, id, extra] = actionId.split(':')
   if (prefix !== REC_PREFIX || !UUID_RE.test(id ?? '')) return null
-  if (verb === 'raise') {
-    const n = Number(pct)
-    return kind === 'b' && (RAISE_STEPS as readonly number[]).includes(n) ? { verb, kind, id, pct: n } : null
+  const pct = Number(extra)
+  switch (verb) {
+    case 'off':
+      return kind === 'p' || kind === 'f' ? { verb, kind, id } : null
+    case 'dismiss':
+      return ['p', 'f', 'b', 'd'].includes(kind) ? { verb, kind: kind as RecKind, id } : null
+    case 'raise':
+      if (!isStep(pct)) return null
+      return kind === 'b' ? { verb, kind, id, pct } : kind === 's' ? { verb, kind, id, pct, side: 'to' } : null
+    case 'cut':
+      if (!isStep(pct)) return null
+      return kind === 'd' ? { verb, kind, id, pct } : kind === 's' ? { verb, kind, id, pct, side: 'from' } : null
+    case 'keep':
+      return kind === 's' && (extra === 'from' || extra === 'to') ? { verb, kind, id, side: extra } : null
+    default:
+      return null
   }
-  if ((verb !== 'off' && verb !== 'dismiss') || (kind !== 'p' && kind !== 'f' && kind !== 'b')) return null
-  if (kind === 'b' && verb === 'off') return null
-  return { verb, kind, id }
 }
 
 export type RecResult = { ok: true; adName: string; clientId: string } | { ok: false; message: string }
@@ -112,70 +127,150 @@ export async function dismissFatigued(id: string): Promise<RecResult> {
 }
 
 const money = (n: number) => `$${n.toFixed(2)}`
+type Sugg = Record<string, any>
+
+function sideOf(s: Sugg, side: Side): { objectId: string | null; name: string; promised: number | null } {
+  const objectId: string | null = side === 'to' ? s.to_campaign_id : s.from_campaign_id
+  const name: string = (side === 'to' ? s.to_campaign_name : s.from_campaign_name) ?? objectId ?? ''
+  const raw = s.kind === 'pair' ? (side === 'to' ? s.to_daily_budget : s.from_daily_budget) : s.current_daily_budget
+  return { objectId, name, promised: raw === null || raw === undefined ? null : Number(raw) }
+}
 
 /**
- * Raise the budget behind a pending budget-increase recommendation by 10, 15
- * or 20%. The dollar amount in the "Are you sure?" came from the budget when
- * Kado made the recommendation; if someone changed the budget since, Kado
- * stops instead of adding a different amount than the one you said yes to.
+ * Raise (to side) or cut (from side) one budget by pct. The dollars in the
+ * "Are you sure?" came from the budget when Kado made the recommendation; if
+ * someone changed it since, Kado stops (stale: true) instead of changing it by
+ * a different amount than the one you said yes to. Null = done.
  */
-export async function raiseBudget(id: string, pct: number): Promise<RecResult> {
-  if (!(RAISE_STEPS as readonly number[]).includes(pct)) return { ok: false, message: 'Only 10, 15 or 20% raises.' }
-  const { rows: before } = await db.query<{ step_percent: string | null }>(`SELECT step_percent FROM budget_reallocation_suggestions WHERE id = $1`, [id])
-  const { rows } = await db.query(
-    `UPDATE budget_reallocation_suggestions SET status = 'confirmed', step_percent = $2, resolved_at = NOW()
-     WHERE id = $1 AND status = 'pending' AND kind = 'increase' RETURNING *`,
-    [id, pct / 100]
-  )
-  const s = rows[0]
-  if (!s) return { ok: false, message: 'Already handled (applied, dismissed or expired).' }
-  const name = s.to_campaign_name ?? s.to_campaign_id
-  const fail = async (message: string, back = false) => {
-    // back: nothing was changed in Meta, so the recommendation stays open.
-    await db.query(
-      back
-        ? `UPDATE budget_reallocation_suggestions SET status = 'pending', resolved_at = NULL, step_percent = $2 WHERE id = $1`
-        : `UPDATE budget_reallocation_suggestions SET status = 'failed', error = $2, resolved_at = NOW() WHERE id = $1`,
-      back ? [id, before[0]?.step_percent ?? null] : [id, message]
-    )
-    return { ok: false as const, message }
-  }
+async function stepBudget(s: Sugg, side: Side, pct: number): Promise<{ message: string; stale: boolean } | null> {
+  const { objectId, name, promised } = sideOf(s, side)
+  if (!objectId) return { message: 'This recommendation has no campaign or ad set id.', stale: false }
   const config = await metaConfig(s.client_id, s.platform)
-  if (!config) return fail(`No ${s.platform} integration configured for this client`)
+  if (!config) return { message: `No ${s.platform} integration configured for this client`, stale: false }
   try {
-    const promised = s.current_daily_budget === null ? null : Number(s.current_daily_budget)
     if (promised !== null) {
-      const live = await getDailyBudgetBase(s.client_id, config, s.to_campaign_id)
-      if (live.daily === null) return fail(`${name} no longer has a daily budget of its own.`)
+      const live = await getDailyBudgetBase(s.client_id, config, objectId)
+      if (live.daily === null) return { message: `${name} no longer has a daily budget of its own.`, stale: false }
       if (Math.abs(live.daily - promised) > Math.max(1, promised * 0.02)) {
-        return fail(`The budget changed since Kado suggested this (it's ${money(live.daily)}/day now, not ${money(promised)}). Nothing was changed. Check it in Kado.`, true)
+        return { message: `The budget changed since Kado suggested this (it's ${money(live.daily)}/day now, not ${money(promised)}). Nothing was changed. Check it in Kado.`, stale: true }
       }
     }
-    await executeBudgetStep(s.platform, config, s.to_campaign_id, 'increase', pct / 100)
+    await executeBudgetStep(s.platform, config, objectId, side === 'to' ? 'increase' : 'decrease', pct / 100)
+    return null
   } catch (err) {
-    return fail(err instanceof Error ? err.message : String(err))
+    return { message: err instanceof Error ? err.message : String(err), stale: false }
   }
+}
+
+async function recordBudget(s: Sugg, action: 'increase' | 'decrease' | 'shift', scopeIds: string[]) {
   try {
-    await recordConfirmation({
-      clientId: s.client_id, recType: 'budget', recId: s.id, action: 'increase', platform: s.platform, scopeLevel: s.level ?? 'campaign', scopeIds: [s.to_campaign_id],
-    })
+    await recordConfirmation({ clientId: s.client_id, recType: 'budget', recId: s.id, action, platform: s.platform, scopeLevel: s.level ?? 'campaign', scopeIds })
   } catch (err) {
     console.warn('[rec] recording budget outcome scope failed', err)
   }
+}
+
+/** Raise (increase recs) or cut (decrease recs) by 10, 15 or 20%. Claimed first, so a double click changes it once. */
+export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease', pct: number): Promise<RecResult> {
+  if (!isStep(pct)) return { ok: false, message: 'Only 10, 15 or 20% steps.' }
+  const { rows: before } = await db.query<{ step_percent: string | null }>(`SELECT step_percent FROM budget_reallocation_suggestions WHERE id = $1`, [id])
+  const { rows } = await db.query(
+    `UPDATE budget_reallocation_suggestions SET status = 'confirmed', step_percent = $2, resolved_at = NOW()
+     WHERE id = $1 AND status = 'pending' AND kind = $3 RETURNING *`,
+    [id, pct / 100, kind]
+  )
+  const s = rows[0]
+  if (!s) return { ok: false, message: 'Already handled (applied, dismissed or expired).' }
+  const side: Side = kind === 'increase' ? 'to' : 'from'
+  const err = await stepBudget(s, side, pct)
+  if (err) {
+    // stale: nothing was changed in Meta, so the recommendation stays open as it was.
+    await db.query(
+      err.stale
+        ? `UPDATE budget_reallocation_suggestions SET status = 'pending', resolved_at = NULL, step_percent = $2 WHERE id = $1`
+        : `UPDATE budget_reallocation_suggestions SET status = 'failed', error = $2, resolved_at = NOW() WHERE id = $1`,
+      err.stale ? [id, before[0]?.step_percent ?? null] : [id, err.message]
+    )
+    return { ok: false, message: err.message }
+  }
+  const { objectId, name } = sideOf(s, side)
+  await recordBudget(s, kind, [objectId!])
   return { ok: true, adName: name, clientId: s.client_id }
 }
 
-export async function dismissBudget(id: string): Promise<RecResult> {
+export const raiseBudget = (id: string, pct: number) => stepSingleBudget(id, 'increase', pct)
+
+/**
+ * One side of a paired shift: cut ad set A (from) or raise ad set B (to) by
+ * pct, or keep it as is (pct null). The other side stays open for its own
+ * call; the recommendation closes once both sides are decided.
+ */
+export async function decidePairSide(id: string, side: Side, pct: number | null, by: string | null = null): Promise<RecResult & { closed?: boolean }> {
+  if (pct !== null && !isStep(pct)) return { ok: false, message: 'Only 10, 15 or 20% steps.' }
+  const col = side === 'from' ? 'from' : 'to' // literal, safe to interpolate
   const { rows } = await db.query(
-    `UPDATE budget_reallocation_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' RETURNING *`,
+    `UPDATE budget_reallocation_suggestions SET ${col}_decision = 'working'
+     WHERE id = $1 AND status = 'pending' AND kind = 'pair' AND ${col}_decision IS NULL RETURNING *`,
+    [id]
+  )
+  const s = rows[0]
+  if (!s) return { ok: false, message: 'Already decided (or the recommendation expired).' }
+  const { name } = sideOf(s, side)
+  if (pct !== null) {
+    const err = await stepBudget(s, side, pct)
+    if (err) {
+      // Meta wasn't changed: this side goes back to open.
+      await db.query(`UPDATE budget_reallocation_suggestions SET ${col}_decision = NULL, error = $2 WHERE id = $1`, [id, err.message])
+      return { ok: false, message: err.message }
+    }
+  }
+  const decision = pct === null ? 'kept' : `${side === 'to' ? '+' : '-'}${pct}%`
+  await db.query(`UPDATE budget_reallocation_suggestions SET ${col}_decision = $2, ${col}_decided_by = $3, updated_at = NOW() WHERE id = $1`, [id, decision, by])
+  const closed = await closePairIfDecided(id)
+  return { ok: true, adName: name, clientId: s.client_id, closed }
+}
+
+async function closePairIfDecided(id: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `UPDATE budget_reallocation_suggestions
+       SET status = CASE WHEN from_decision = 'kept' AND to_decision = 'kept' THEN 'dismissed' ELSE 'confirmed' END, resolved_at = NOW()
+     WHERE id = $1 AND status = 'pending' AND kind = 'pair'
+       AND from_decision IS NOT NULL AND from_decision <> 'working' AND to_decision IS NOT NULL AND to_decision <> 'working'
+     RETURNING *`,
+    [id]
+  )
+  const s = rows[0]
+  if (!s) return false
+  const cutA = s.from_decision !== 'kept', raiseB = s.to_decision !== 'kept'
+  if (cutA || raiseB) {
+    await recordBudget(s, cutA && raiseB ? 'shift' : raiseB ? 'increase' : 'decrease', [...(cutA ? [s.from_campaign_id] : []), ...(raiseB ? [s.to_campaign_id] : [])])
+  }
+  return true
+}
+
+export async function dismissBudget(id: string): Promise<RecResult> {
+  // A pair with one side already done: the open side is kept, the done side stands.
+  const { rows: pair } = await db.query(
+    `UPDATE budget_reallocation_suggestions SET from_decision = COALESCE(from_decision, 'kept'), to_decision = COALESCE(to_decision, 'kept')
+     WHERE id = $1 AND status = 'pending' AND kind = 'pair' AND from_decision IS DISTINCT FROM 'working' AND to_decision IS DISTINCT FROM 'working' RETURNING *`,
+    [id]
+  )
+  if (pair[0]) {
+    await closePairIfDecided(id)
+    return { ok: true, adName: `${pair[0].from_campaign_name} / ${pair[0].to_campaign_name}`, clientId: pair[0].client_id }
+  }
+  const { rows } = await db.query(
+    `UPDATE budget_reallocation_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' AND kind <> 'pair' RETURNING *`,
     [id]
   )
   if (!rows[0]) return { ok: false, message: 'Already handled.' }
   return { ok: true, adName: rows[0].to_campaign_name ?? rows[0].from_campaign_name ?? '', clientId: rows[0].client_id }
 }
 
-export function applyRec(d: RecDecision): Promise<RecResult> {
-  if (d.kind === 'b') return d.verb === 'raise' ? raiseBudget(d.id, d.pct!) : dismissBudget(d.id)
+export function applyRec(d: RecDecision, by: string | null = null): Promise<RecResult> {
+  if (d.kind === 's') return decidePairSide(d.id, d.side!, d.verb === 'keep' ? null : d.pct!, by)
+  if (d.kind === 'b') return d.verb === 'raise' ? stepSingleBudget(d.id, 'increase', d.pct!) : dismissBudget(d.id)
+  if (d.kind === 'd') return d.verb === 'cut' ? stepSingleBudget(d.id, 'decrease', d.pct!) : dismissBudget(d.id)
   if (d.kind === 'p') return d.verb === 'off' ? turnOffPauseCandidate(d.id) : dismissPauseCandidate(d.id)
   return d.verb === 'off' ? turnOffFatigued(d.id) : dismissFatigued(d.id)
 }
@@ -191,52 +286,86 @@ export interface RecItem {
   id: string
   adName: string
   why: string
-  /** Budget raises: today's daily budget, for the dollar amounts on the buttons. */
+  /** Budget recs: today's daily budget, for the dollar amounts on the buttons. */
   dailyBudget?: number | null
+  /** Paired shift: ad set A (cut) and ad set B (raise); a side already decided in Kado is left out. */
+  pair?: {
+    campaign: string | null
+    from: { name: string; daily: number | null; suggested: number | null; open: boolean }
+    to: { name: string; daily: number | null; suggested: number | null; open: boolean }
+  }
 }
 
-/** Budget increase: +10%, +15%, +20% (each asks "Are you sure you want to add $X to <name>?") and Dismiss. */
+/** -10/-15/-20% or +10/+15/+20% with the dollars; each asks "Are you sure you want to ...?" Yes / No. */
+function stepButtons(kind: RecKind, id: string, side: Side, name: string, daily: number | null): unknown[] {
+  const up = side === 'to'
+  const sign = up ? '+' : '-'
+  return BUDGET_STEPS.map((pct) => {
+    const amt = daily !== null ? Math.round(daily * pct) / 100 : null
+    const ask =
+      amt === null
+        ? `Are you sure you want to ${up ? 'raise' : 'cut'} *${esc(name)}* by ${pct}%?`
+        : up
+          ? `Are you sure you want to add ${money(amt)} a day to *${esc(name)}*? It goes from ${money(daily!)} to ${money(daily! + amt)} a day.`
+          : `Are you sure you want to take ${money(amt)} a day off *${esc(name)}*? It goes from ${money(daily!)} to ${money(daily! - amt)} a day.`
+    return {
+      type: 'button',
+      ...(up ? { style: 'primary' } : {}),
+      action_id: `${REC_PREFIX}:${up ? 'raise' : 'cut'}:${kind}:${id}:${pct}`,
+      value: id,
+      text: plain(amt !== null ? `${sign}${pct}% (${sign}${money(amt)})` : `${sign}${pct}%`),
+      confirm: {
+        title: plain(up ? 'Raise this budget?' : 'Cut this budget?'),
+        text: { type: 'mrkdwn', text: cut(ask, 300) },
+        confirm: plain(up ? 'Yes, raise it' : 'Yes, cut it'),
+        deny: plain('No'),
+      },
+    }
+  })
+}
+
+/** Budget increase / decrease: three steps (each with "Are you sure?") and Dismiss. */
 function budgetBlocks(r: RecItem): unknown[] {
   const b = r.dailyBudget ?? null
+  const up = r.kind === 'b'
   return [
-    { type: 'section', block_id: `rec:b:${r.id}`, text: { type: 'mrkdwn', text: cut(`*Raise budget?* \`${esc(r.adName)}\`${b !== null ? ` (${money(b)}/day now)` : ''}\n${esc(r.why)}`, 2900) } },
+    { type: 'section', block_id: `rec:${r.kind}:${r.id}`, text: { type: 'mrkdwn', text: cut(`*${up ? 'Raise' : 'Cut'} budget?* \`${esc(r.adName)}\`${b !== null ? ` (${money(b)}/day now)` : ''}\n${esc(r.why)}`, 2900) } },
     {
       type: 'actions',
-      block_id: `recact:b:${r.id}`,
-      elements: [
-        ...RAISE_STEPS.map((pct) => {
-          const add = b !== null ? Math.round(b * pct) / 100 : null
-          return {
-            type: 'button',
-            style: 'primary',
-            action_id: `${REC_PREFIX}:raise:b:${r.id}:${pct}`,
-            value: r.id,
-            text: plain(add !== null ? `+${pct}% (+${money(add)})` : `+${pct}%`),
-            confirm: {
-              title: plain('Raise this budget?'),
-              text: {
-                type: 'mrkdwn',
-                text: cut(
-                  add !== null
-                    ? `Are you sure you want to add ${money(add)} a day to *${esc(r.adName)}*? It goes from ${money(b!)} to ${money(b! + add)} a day.`
-                    : `Are you sure you want to raise *${esc(r.adName)}* by ${pct}%?`,
-                  300
-                ),
-              },
-              confirm: plain('Yes, raise it'),
-              deny: plain('No'),
-            },
-          }
-        }),
-        { type: 'button', action_id: `${REC_PREFIX}:dismiss:b:${r.id}`, value: r.id, text: plain('Dismiss') },
-      ],
+      block_id: `recact:${r.kind}:${r.id}`,
+      elements: [...stepButtons(r.kind, r.id, up ? 'to' : 'from', r.adName, b), { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') }],
     },
+  ]
+}
+
+/** Paired shift: the why, then each ad set on its own row: three steps and "Keep as is". */
+function pairBlocks(r: RecItem): unknown[] {
+  const p = r.pair!
+  const pctText = (n: number | null) => (n === null ? '' : ` Kado suggests ${Math.round(n * 100)}%.`)
+  const side = (sd: Side) => {
+    const x = sd === 'from' ? p.from : p.to
+    if (!x.open) return []
+    const label = sd === 'from' ? ':small_red_triangle_down: *Cut*' : ':small_red_triangle: *Raise*'
+    return [
+      { type: 'section', block_id: `rec:s:${r.id}:${sd}`, text: { type: 'mrkdwn', text: cut(`${label} \`${esc(x.name)}\`${x.daily !== null ? ` (${money(x.daily)}/day now)` : ''}.${pctText(x.suggested)}`, 2900) } },
+      {
+        type: 'actions',
+        block_id: `recact:s:${r.id}:${sd}`,
+        elements: [...stepButtons('s', r.id, sd, x.name, x.daily), { type: 'button', action_id: `${REC_PREFIX}:keep:s:${r.id}:${sd}`, value: r.id, text: plain('Keep as is') }],
+      },
+    ]
+  }
+  return [
+    { type: 'section', block_id: `rec:s:${r.id}`, text: { type: 'mrkdwn', text: cut(`*Shift budget between ad sets?*${p.campaign ? ` in \`${esc(p.campaign)}\`` : ''}\n${esc(r.why)}`, 2900) } },
+    ...side('from'),
+    ...side('to'),
   ]
 }
 
 /** One recommendation: what and why, then Turn off (with "Are you sure?") and Dismiss. */
 export function recBlocks(r: RecItem): unknown[] {
-  if (r.kind === 'b') return budgetBlocks(r)
+  if (r.kind === 'b' || r.kind === 'd') return budgetBlocks(r)
+  if (r.kind === 's') return pairBlocks(r)
   const label = r.kind === 'p' ? 'Pause?' : 'Tired creative'
   return [
     { type: 'section', block_id: `rec:${r.kind}:${r.id}`, text: { type: 'mrkdwn', text: cut(`*${label}* \`${esc(r.adName)}\`\n${esc(r.why)}`, 2900) } },
@@ -278,18 +407,30 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
      ORDER BY decline_pct DESC LIMIT $2`,
     [clientId, limit]
   )
-  const { rows: b } = await db.query<{ id: string; name: string | null; to_campaign_id: string; reasoning: string; current_daily_budget: string | null }>(
-    `SELECT id, to_campaign_name AS name, to_campaign_id, reasoning, current_daily_budget FROM budget_reallocation_suggestions
-     WHERE client_id = $1 AND status = 'pending' AND kind = 'increase' AND platform = 'facebook_ads' AND to_campaign_id IS NOT NULL
-       AND COALESCE(to_parent_name, to_campaign_name, '') !~* '^TEST_'
-     ORDER BY confidence = 'high' DESC NULLS LAST, created_at DESC LIMIT $2`,
+  const { rows: b } = await db.query(
+    `SELECT * FROM budget_reallocation_suggestions
+     WHERE client_id = $1 AND status = 'pending' AND kind IN ('increase', 'decrease', 'pair') AND platform = 'facebook_ads'
+       AND COALESCE(to_parent_name, from_parent_name, to_campaign_name, from_campaign_name, '') !~* '^TEST_'
+     ORDER BY kind = 'pair' DESC, kind = 'increase' DESC, confidence = 'high' DESC NULLS LAST, created_at DESC LIMIT $2`,
     [clientId, limit]
   )
+  const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
   return [
-    ...b.map((r) => ({
-      kind: 'b' as const, id: r.id, adName: r.name ?? r.to_campaign_id, why: r.reasoning,
-      dailyBudget: r.current_daily_budget === null ? null : Number(r.current_daily_budget),
-    })),
+    ...b.map((r): RecItem => {
+      if (r.kind === 'pair') {
+        const f = sideOf(r, 'from'), t = sideOf(r, 'to')
+        return {
+          kind: 's', id: r.id, adName: `${f.name} / ${t.name}`, why: r.reasoning,
+          pair: {
+            campaign: r.from_parent_name ?? r.to_parent_name ?? null,
+            from: { name: f.name, daily: f.promised, suggested: n(r.from_step_percent), open: r.from_decision === null },
+            to: { name: t.name, daily: t.promised, suggested: n(r.step_percent), open: r.to_decision === null },
+          },
+        }
+      }
+      const sd = sideOf(r, r.kind === 'increase' ? 'to' : 'from')
+      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised }
+    }),
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
     ...f.map((r) => ({
       kind: 'f' as const, id: r.id, adName: r.ad_name ?? r.ad_id,
@@ -303,12 +444,14 @@ export function resolvedRecMessage(
   message: { text?: string; blocks?: { block_id?: string }[]; attachments?: unknown[] },
   kind: RecKind,
   id: string,
-  line: string
+  line: string,
+  side?: Side
 ): Record<string, unknown> | null {
+  const key = side ? `${kind}:${id}:${side}` : `${kind}:${id}`
   const blocks = message.blocks ?? []
-  if (!blocks.some((b) => b.block_id === `rec:${kind}:${id}`)) return null
+  if (!blocks.some((b) => b.block_id === `rec:${key}`)) return null
   const next = blocks
-    .filter((b) => b.block_id !== `recact:${kind}:${id}`)
-    .map((b) => (b.block_id === `rec:${kind}:${id}` ? { type: 'section', block_id: b.block_id, text: { type: 'mrkdwn', text: line } } : b))
+    .filter((b) => b.block_id !== `recact:${key}`)
+    .map((b) => (b.block_id === `rec:${key}` ? { type: 'section', block_id: b.block_id, text: { type: 'mrkdwn', text: line } } : b))
   return { replace_original: true, text: message.text ?? '', blocks: next, ...(message.attachments ? { attachments: message.attachments } : {}) }
 }

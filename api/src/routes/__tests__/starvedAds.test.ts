@@ -24,3 +24,21 @@ describe('starved ads', () => {
     expect(out[0]).toMatchObject({ adset: 'Set 1', spend7d: 1.5, adsetSpend7d: 181.5, takingSpend: { name: 'Winner', spend: 180 }, liveSince: '2026-11-20' })
   })
 })
+
+import { adsetRows } from '../agents'
+
+describe('ad set totals', () => {
+  it('sums ads by ad set and attaches Meta budget and learning', () => {
+    const ad = (adId: string, adsetId: string, spend: number, rev: number, sales: number) =>
+      [adId, { adId, adName: adId, adsetId, adsetName: `Set ${adsetId}`, campaignId: 'c1', campaignName: 'Camp', platform: 'facebook_ads', spend, blendedRevenue: rev, blendedSales: sales }]
+    const week = { ads: new Map([ad('a', 's1', 100, 300, 3), ad('b', 's1', 50, 0, 0), ad('c', 's2', 20, 10, 1)]) } as never
+    const rows = adsetRows(
+      week,
+      [{ campaignId: 'c1', campaign: 'Camp', budgetLevel: 'adset', dailyBudget: null }],
+      [{ adsetId: 's1', adset: 'Set s1', campaignId: 'c1', dailyBudget: 24, created: '2026-11-25', lastBigEdit: '2026-12-08', learning: 'limited' }]
+    )
+    expect(rows[0]).toMatchObject({ adsetId: 's1', spend: 150, revenue: 300, purchases: 3, roas: 2, costPerPurchase: 50, ads: ['a', 'b'], live: true, budgetLevel: 'adset', dailyBudget: 24, learning: 'limited', lastBigEdit: '2026-12-08' })
+    expect(rows[1]).toMatchObject({ adsetId: 's2', live: false, learning: null })
+    expect(adsetRows(week, null, null)[0]).toMatchObject({ live: null, budgetLevel: null })
+  })
+})

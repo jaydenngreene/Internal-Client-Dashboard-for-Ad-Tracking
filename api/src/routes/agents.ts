@@ -4,7 +4,7 @@ import { db } from '../db'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
-import { fetchFacebookActiveAds, fetchFacebookCampaignBudgets, CampaignBudget } from '../jobs/adCosts/facebook'
+import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudgets, CampaignBudget, FacebookAdset } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
@@ -165,6 +165,60 @@ export async function campaignBudgets(clientId: string): Promise<CampaignBudget[
   return out
 }
 
+export async function metaAdsets(clientId: string): Promise<FacebookAdset[]> {
+  const { rows } = await db.query<{ config: Record<string, string> }>(
+    `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
+    [clientId]
+  )
+  const out: FacebookAdset[] = []
+  for (const r of rows) {
+    if (!r.config?.access_token || !r.config?.ad_account_id) continue
+    out.push(...(await fetchFacebookAdsets(r.config.access_token, r.config.ad_account_id)))
+  }
+  return out
+}
+
+// Ad sets over the 7 days (2026-12-10): totals from the same per-ad numbers
+// as last7Days, so a whole losing ad set can be flagged once, plus Meta's
+// budget and learning phase where Meta could be reached.
+export function adsetRows(weekPerf: WindowPerf, campaigns: CampaignBudget[] | null, adsets: FacebookAdset[] | null) {
+  const groups = new Map<string, { adsetId: string; adset: string | null; campaign: string | null; campaignId: string | null; platform: string; spend: number; revenue: number; purchases: number; ads: string[] }>()
+  for (const e of weekPerf.ads.values()) {
+    if (!e.adsetId || (e.spend <= 0 && revenueOf(e) <= 0)) continue
+    const g = groups.get(e.adsetId) ?? { adsetId: e.adsetId, adset: e.adsetName, campaign: e.campaignName, campaignId: e.campaignId, platform: e.platform, spend: 0, revenue: 0, purchases: 0, ads: [] }
+    g.spend += e.spend
+    g.revenue += revenueOf(e)
+    g.purchases += salesOf(e)
+    g.ads.push(e.adName ?? e.adId ?? '(unnamed ad)')
+    groups.set(e.adsetId, g)
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.spend - a.spend)
+    .map((g) => {
+      const meta = adsets?.find((x) => x.adsetId === g.adsetId) ?? null
+      const camp = campaigns?.find((c) => c.campaignId === g.campaignId) ?? null
+      return {
+        adsetId: g.adsetId,
+        adset: g.adset,
+        campaign: g.campaign,
+        campaignId: g.campaignId,
+        platform: g.platform,
+        spend: round(g.spend),
+        revenue: round(g.revenue),
+        purchases: round(g.purchases, 1),
+        roas: g.spend > 0 ? round(g.revenue / g.spend) : null,
+        costPerPurchase: g.purchases > 0 ? round(g.spend / g.purchases) : null,
+        ads: g.ads,
+        live: adsets ? meta !== null : null,
+        budgetLevel: camp?.budgetLevel ?? null,
+        dailyBudget: camp?.budgetLevel === 'campaign' ? camp.dailyBudget : meta?.dailyBudget ?? null,
+        learning: meta?.learning ?? null,
+        created: meta?.created ?? null,
+        lastBigEdit: meta?.lastBigEdit ?? null,
+      }
+    })
+}
+
 export async function agentRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAgentKey)
 
@@ -240,6 +294,13 @@ export async function agentRoutes(app: FastifyInstance) {
     } catch (err) {
       budgetsError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
     }
+    let metaSets: FacebookAdset[] | null = null
+    let metaSetsError: string | null = null
+    try {
+      metaSets = await metaAdsets(id)
+    } catch (err) {
+      metaSetsError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
+    }
 
     const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
       current: p.current,
@@ -266,6 +327,10 @@ export async function agentRoutes(app: FastifyInstance) {
       // campaignBudgetsError) when Meta couldn't be reached.
       campaignBudgets: budgets,
       ...(budgetsError ? { campaignBudgetsError: budgetsError } : {}),
+      // Ad sets over the 7 days with totals, and Meta's budget and learning
+      // phase (null fields when Meta couldn't be reached; see adsetsMetaError).
+      adsets7d: adsetRows(weekPerf, budgets, metaSets),
+      ...(metaSetsError ? { adsetsMetaError: metaSetsError } : {}),
       // Live ads the ad set isn't spending on. Null (with starvedAdsError) when
       // Meta couldn't be reached.
       starvedAds: starved,

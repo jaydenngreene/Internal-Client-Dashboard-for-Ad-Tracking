@@ -558,3 +558,59 @@ export async function fetchFacebookCampaignBudgets(accessToken: string, adAccoun
   }
   return out
 }
+
+// Active ad sets with their budget and Meta's learning phase (2026-12-10).
+// learning: 'learning' (still in the learning phase), 'done' (exited it),
+// 'limited' (Meta's "Learning limited"), or null when Meta doesn't say.
+// lastBigEdit is Meta's last significant edit, which restarts learning.
+export type FacebookAdset = {
+  adsetId: string
+  adset: string
+  campaignId: string | null
+  dailyBudget: number | null
+  created: string | null
+  lastBigEdit: string | null
+  learning: 'learning' | 'done' | 'limited' | null
+}
+const etDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d)
+export async function fetchFacebookAdsets(accessToken: string, adAccountId: string): Promise<FacebookAdset[]> {
+  const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
+  const out: FacebookAdset[] = []
+  let url: string | null =
+    `https://graph.facebook.com/${GRAPH_VERSION}/${account}/adsets` +
+    `?fields=${encodeURIComponent('id,name,campaign_id,daily_budget,created_time,learning_stage_info')}` +
+    `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}` +
+    `&limit=200&access_token=${encodeURIComponent(accessToken)}`
+  for (let page = 0; url && page < 5; page++) {
+    const res: Response = await fetch(url)
+    const body = (await res.json()) as {
+      data?: {
+        id: string
+        name?: string
+        campaign_id?: string
+        daily_budget?: string
+        created_time?: string
+        learning_stage_info?: { status?: string; last_sig_edit_ts?: number }
+      }[]
+      paging?: { next?: string }
+      error?: { message?: string }
+    }
+    if (!res.ok || body.error) throw new Error(`Facebook ad sets request failed: ${body.error?.message ?? res.statusText}`)
+    for (const s of body.data ?? []) {
+      const status = s.learning_stage_info?.status
+      const edit = s.learning_stage_info?.last_sig_edit_ts
+      const daily = Number(s.daily_budget) || 0
+      out.push({
+        adsetId: s.id,
+        adset: s.name ?? s.id,
+        campaignId: s.campaign_id ?? null,
+        dailyBudget: daily > 0 ? daily / 100 : null,
+        created: s.created_time ? etDate(new Date(s.created_time)) : null,
+        lastBigEdit: edit ? etDate(new Date(edit * 1000)) : null,
+        learning: status === 'LEARNING' ? 'learning' : status === 'SUCCESS' ? 'done' : status === 'FAIL' ? 'limited' : null,
+      })
+    }
+    url = body.paging?.next ?? null
+  }
+  return out
+}

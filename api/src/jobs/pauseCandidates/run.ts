@@ -49,6 +49,8 @@ export async function detectPauseCandidates(): Promise<number> {
     const stillFlagged = new Set<string>()
     for (const [key, ad] of longPerf.ads) {
       if (!ad.adId) continue // can't pause what we can't address
+      // Creative test ads are judged by the creative testing rules (lib/creativeTesting/results.ts), not here.
+      if (/^TEST_/i.test(ad.campaignName ?? '')) continue
       const r = recentPerf.ads.get(key)
       if (!r) continue
       const gate = evaluateGate(costCtx, 'creative', daysLive.ads.get(key) ?? 0, ad.spend, Math.round(ad.tracedSales))

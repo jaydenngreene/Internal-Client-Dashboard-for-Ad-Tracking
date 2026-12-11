@@ -6,6 +6,7 @@ import {
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
 } from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
+import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage, verifyAdText } from '../lib/creativeTesting/productImages'
@@ -63,8 +64,14 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       angles,
       adsets,
       concepts,
+      // With vs without each design element (domain, Black owned, catalog claim, CTA...), over ads with a final result.
+      elementStats: elementStats(
+        concepts
+          .filter((c) => c.result === 'winner' || c.result === 'killed' || c.graduated_at)
+          .map((c) => ({ elements: (c.elements as string[]) ?? [], spend: c.spend, purchases: c.purchases, winner: c.result === 'winner' }))
+      ),
       topSellers: sellers,
-      vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS },
+      vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS, elements: ELEMENTS },
     })
   })
 
@@ -165,8 +172,6 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     Params: { id: string; conceptId: string }
     Body: {
       feed_scene_url?: string; story_scene_url?: string; product_image_urls?: string[]; cutout_urls?: string[]
-      /** Every line of text Nano Banana was asked to put on the ad, besides the headline (tagline, CTA line). */
-      extra_text?: string[]
       /** 'scene' (default): Nano Banana wrote the words. 'kado': Kado sets the headline in type. */
       text_mode?: 'scene' | 'kado'
       text_hex?: string; band_hex?: string | null
@@ -174,8 +179,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     }
   }>('/clients/:id/creative/concepts/:conceptId/images', async (req, reply) => {
     const b = req.body ?? {}
-    const { rows } = await db.query<{ id: string; on_image_headline: string; products: { handle: string }[]; status: string }>(
-      `SELECT c.id, c.on_image_headline, c.products, s.status FROM creative_concepts c JOIN creative_adsets s ON s.id = c.adset_id
+    const { rows } = await db.query<{ id: string; on_image_headline: string; on_image_extra: string[]; products: { handle: string }[]; status: string }>(
+      `SELECT c.id, c.on_image_headline, c.on_image_extra, c.products, s.status FROM creative_concepts c JOIN creative_adsets s ON s.id = c.adset_id
        WHERE c.client_id = $1 AND lower(c.concept_id) = lower($2)`,
       [req.params.id, req.params.conceptId]
     )
@@ -187,6 +192,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     const hex = /^#[0-9a-fA-F]{6}$/
     const textMode = b.text_mode === 'kado' ? 'kado' : 'scene'
     if (textMode === 'kado' && (!b.text_hex || !hex.test(b.text_hex))) errors.push('text_hex: headline color like #EFE8DC (needed when Kado sets the headline)')
+    if (textMode === 'kado' && concept.on_image_extra?.length) errors.push(`text_mode "kado" only sets the headline, but this ad also has ${concept.on_image_extra.map((l) => `"${l}"`).join(', ')}: have Nano Banana write the ad instead`)
     if (textMode === 'scene' && (!b.feed_product_box || !b.story_product_box)) errors.push('feed_product_box and story_product_box: where the empty product space is in each generated ad (fractions x, y, w, h)')
     if (b.band_hex && !hex.test(b.band_hex)) errors.push('band_hex: like #0B1D4F, or leave it out')
     const sources = Array.isArray(b.product_image_urls) ? b.product_image_urls : []
@@ -222,7 +228,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         }
       }
       if (textMode === 'scene') {
-        const expected = [concept.on_image_headline, ...(Array.isArray(b.extra_text) ? b.extra_text.map(String) : [])]
+        // The approved words only: the headline plus the extra lines approved with the copy.
+        const expected = [concept.on_image_headline, ...(concept.on_image_extra ?? [])]
         for (const [p, u] of [['feed', b.feed_scene_url!], ['story', b.story_scene_url!]] as const) {
           const v = await verifyAdText(u, expected)
           for (const problem of v.problems) errors.push(`${p} ad text: ${problem}. Regenerate it.`)

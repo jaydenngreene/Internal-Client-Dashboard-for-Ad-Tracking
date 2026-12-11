@@ -3,6 +3,7 @@ import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
+import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -129,6 +130,26 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       if (result.ok && d.kind === 'approve') {
         setImmediate(() => buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err)))
       }
+      return reply.send()
+    }
+
+    // Graduate a creative test winner into SCALE (lib/creativeTesting/results.ts).
+    if ((payload.actions[0].action_id ?? '').startsWith(`${GRAD_PREFIX}:`)) {
+      const conceptId = decodeGraduate(payload.actions[0].action_id ?? '')
+      if (!conceptId) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can graduate winners.' })
+        return reply.send()
+      }
+      // Meta calls take a few seconds; Slack wants an answer within 3.
+      setImmediate(async () => {
+        const result = await graduate(conceptId, userId).catch((err) => {
+          console.error('[creative] graduate failed', err)
+          return { ok: false as const, message: 'Kado hit an error graduating that. Try again, or tell #dev-internal.' }
+        })
+        if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
+        else if (payload.message) await respond(payload.response_url, graduatedMessage(payload.message, result.summary))
+      })
       return reply.send()
     }
 

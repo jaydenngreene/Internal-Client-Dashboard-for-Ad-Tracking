@@ -91,3 +91,37 @@ describe('Kado background removal and the words Nano Banana wrote', () => {
     expect((await sharp(out).metadata()).width).toBe(1080)
   }, 30000)
 })
+
+describe('design elements tested as variables', () => {
+  it('checks each element is really on the ad', async () => {
+    const { checkElements, checkElementVariety, elementStats } = await import('../creativeTesting/elements')
+    const url = 'https://www.shopblackb4u.com/products/swac-jacket'
+    expect(checkElements(['domain', 'cta_button'], ['shopblackb4u.com', 'Shop Now'], url)).toEqual([])
+    expect(checkElements(['domain'], ['Shop Now'], url).join(' ')).toMatch(/shopblackb4u\.com/)
+    expect(checkElements(['black_owned'], ['Family owned'], url).join(' ')).toMatch(/Black owned/)
+    expect(checkElements(['catalog_claim'], ['Lots of jackets'], url).join(' ')).toMatch(/number/)
+    expect(checkElements(['sparkles'], [], url).join(' ')).toMatch(/unknown element/)
+    expect(checkElements([], ['Shop Now'], url).join(' ')).toMatch(/elements is empty/)
+    expect(checkElementVariety([['domain'], ['domain'], ['domain']])).toMatch(/same design elements/)
+    expect(checkElementVariety([['domain'], [], ['black_owned']])).toBeNull()
+    const s = elementStats([
+      { elements: ['domain'], spend: 50, purchases: 3, winner: true },
+      { elements: [], spend: 50, purchases: 1, winner: false },
+    ])
+    expect(s.find((x) => x.element === 'domain')).toMatchObject({ with: { ads: 1, winners: 1, cpa: 16.67 }, without: { ads: 1, cpa: 50 } })
+  })
+})
+
+describe('winners and graduation', () => {
+  it('winner post has a Graduate button only approvers can use, and SCALE is CBO', async () => {
+    const r = await import('../creativeTesting/results')
+    const id = '576afce7-a30a-4685-9339-8150338c4b3b'
+    const blocks = r.winnerBlocks({ id, client_id: 'c', concept_id: 'T_26W49_COLD_A1_01_Big_Headline_Bold_Claim', client_name: 'NBB', on_image_headline: 'Rep It', image_url: null, result_reason: '4 purchases', adset_name: 'T_26W49', daily_budget: '22.21' }) as any[]
+    const btn = blocks.find((b) => b.type === 'actions').elements[0]
+    expect(r.decodeGraduate(btn.action_id)).toBe(id)
+    expect(r.decodeGraduate('cta:approve:' + id)).toBeNull()
+    expect(r.scaleCampaignParams('SCALE_COLD_NBB', 22.21)).toMatchObject({ daily_budget: 2221, bid_strategy: 'LOWEST_COST_WITHOUT_CAP', objective: 'OUTCOME_SALES' })
+    const after = r.graduatedMessage({ text: 't', blocks }, 'done') as any
+    expect(after.blocks.some((b: any) => b.type === 'actions')).toBe(false)
+  })
+})

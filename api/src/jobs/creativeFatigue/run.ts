@@ -263,6 +263,8 @@ export async function detectCreativeFatigue(): Promise<number> {
     // a verdict yet (too new, too little spend) never gets flagged — no matter
     // how sharp the trend looks on paper.
     if (!gate.passed) continue
+    // Creative test ads run a week and are judged by the creative testing rules.
+    if (/^TEST_/i.test(rs.campaign_name ?? '')) continue
 
     const metricsTriggered = Object.fromEntries(
       trends.map((t) => [

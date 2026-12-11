@@ -20,6 +20,8 @@ export interface ApprovalAd {
   format: string
   hook_type: string
   on_image_headline: string
+  on_image_extra?: string[]
+  elements?: string[]
   primary_text: string
   ad_headline: string
   ad_description: string
@@ -105,7 +107,8 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
         type: 'mrkdwn',
         text: cut(
           `*Ad ${i + 1}: ${esc(ad.concept_id)}*\n` +
-            `On image: *${esc(ad.on_image_headline)}*\n` +
+            `On image: *${esc(ad.on_image_headline)}*${ad.on_image_extra?.length ? ` + ${ad.on_image_extra.map((l) => `"${esc(l)}"`).join(', ')}` : ''}\n` +
+            (ad.elements?.length ? `Testing: ${ad.elements.join(', ').replace(/_/g, ' ')}\n` : '') +
             `Primary text: ${esc(ad.primary_text)}\n` +
             `Headline: *${esc(ad.ad_headline)}* · Description: ${esc(ad.ad_description)}\n` +
             `Products: ${esc(products)} · <${ad.landing_url}|Landing page>` +
@@ -263,7 +266,7 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
     `SELECT s.id, s.client_id, cl.name AS client_name, s.name, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
             s.daily_budget::float AS daily_budget, s.redo_round, s.status,
             COALESCE(json_agg(json_build_object(
-              'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline,
+              'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline, 'on_image_extra', c.on_image_extra, 'elements', c.elements,
               'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
               'landing_url', c.landing_url, 'products', c.products, 'compliance', c.compliance, 'compliance_note', c.compliance_note,
               'image_url', c.image_url, 'image_url_916', c.image_url_916, 'relaunch_of', c.relaunch_of

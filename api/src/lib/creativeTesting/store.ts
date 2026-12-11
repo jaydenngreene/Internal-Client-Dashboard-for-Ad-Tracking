@@ -1,3 +1,4 @@
+import { checkElements, checkElementVariety } from './elements'
 import { db } from '../../db'
 import { getClientTarget } from '../recommendations/targets'
 import { runShopifyQL, shopifyAuth } from '../../jobs/shopifyAnalytics/run'
@@ -167,6 +168,9 @@ export interface ConceptRow {
   result: 'winner' | 'watch' | 'killed' | 'unread' | 'rejected_by_meta' | null
   watch_since: string | null
   launch_date?: string | null
+  elements?: string[]
+  graduated_at?: string | null
+  id?: string
   [k: string]: unknown
 }
 
@@ -281,6 +285,10 @@ export interface BatchAdInput {
   compliance_note?: string | null
   /** Volume mode: the concept_id of an unread ad being relaunched (once). */
   relaunch_of?: string | null
+  /** Every other line of text on the ad (tagline, domain, "Shop Now", "Black owned", catalog claim), exactly as written. */
+  on_image_extra?: string[]
+  /** Which design elements this ad carries (elements.ts): the variables being tested. */
+  elements?: string[]
 }
 export interface BatchAdsetInput {
   slot: number
@@ -400,6 +408,7 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
 
     const shapes: ConceptShape[] = []
     const checked: CheckedAd[] = []
+    const elementSets: string[][] = []
     ;(set.ads ?? []).forEach((ad, i) => {
       const at = `${where} ad ${i + 1}`
       if (!(ad?.format in FORMATS)) { errors.push(`${at}: unknown format "${ad?.format}".`); return }
@@ -418,6 +427,12 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       if (!['pass', 'revised', 'needs_client_approval'].includes(ad.compliance)) errors.push(`${at}: compliance must be pass, revised or needs_client_approval.`)
       if (ad.compliance === 'revised' && !ad.compliance_note) errors.push(`${at}: say what changed in compliance_note.`)
       if (ad.compliance === 'needs_client_approval') warnings.push(`${at}: needs client approval before launch.`)
+      const extra = Array.isArray(ad.on_image_extra) ? ad.on_image_extra.map((l) => String(l).trim()).filter(Boolean) : []
+      if (ad.on_image_extra !== undefined && !Array.isArray(ad.on_image_extra)) errors.push(`${at}: on_image_extra must be a list of lines.`)
+      if (extra.length > 4) errors.push(`${at}: ${extra.length} extra lines on the image; 4 at most besides the headline.`)
+      for (const l of extra) if (words(l) > 8) errors.push(`${at}: on-image line "${l}" is ${words(l)} words; 8 at most.`)
+      for (const e of checkElements(ad.elements, extra, ad.landing_url ?? '')) errors.push(`${at}: ${e}.`)
+      elementSets.push(Array.isArray(ad.elements) ? ad.elements.map(String) : [])
 
       const conceptId = testAdName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, n: i + 1, format: ad.format, hook: ad.hook })
       if (!isValidName(conceptId)) errors.push(`${at}: built an invalid name ${conceptId}.`)
@@ -447,6 +462,8 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       checked.push({ ...ad, concept_id: conceptId, closest })
     })
     for (const e of checkInsideAdset(shapes)) errors.push(`${where}: ${e}`)
+    const sameElements = checkElementVariety(elementSets)
+    if (sameElements) warnings.push(`${where}: ${sameElements}.`)
 
     out.push({
       name: testAdsetName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, angle: angle?.name ?? String(set.angle ?? '') }),
@@ -481,14 +498,16 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
       await db.query(
         `INSERT INTO creative_concepts (client_id, concept_id, adset_id, launch_date, audience, angle_id, ica_segment, awareness, concept,
            format, hook_type, on_image_headline, primary_text, ad_headline, ad_description, presentation, background_hex, scene,
-           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note, relaunch_of)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note, relaunch_of, on_image_extra, elements)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
         [
           clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
           ad.format, ad.hook, ad.on_image_headline.trim(), ad.primary_text.trim(), ad.ad_headline.trim(), ad.ad_description.trim(),
           ad.presentation, ad.background_hex ?? null, ad.scene ?? null, ad.offer_framing ?? 'none', JSON.stringify(ad.products),
           ad.landing_url, ad.closest?.conceptId ?? null, ad.closest?.differs ?? null, ad.compliance, ad.compliance_note ?? null,
           ad.relaunch_of ?? null,
+          (ad.on_image_extra ?? []).map((l) => String(l).trim()).filter(Boolean),
+          [...new Set((ad.elements ?? []).map(String))],
         ]
       )
     }

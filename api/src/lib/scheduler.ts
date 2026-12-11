@@ -1,4 +1,5 @@
 import cron from 'node-cron'
+import { judgeAllClients } from './creativeTesting/results'
 import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
@@ -63,6 +64,14 @@ export function startScheduledJobs(): void {
   // that didn't (a deploy mid-build, a Meta outage). Every 15 minutes.
   cron.schedule('*/15 * * * *', () => {
     runAndRecord('creative_build', buildApproved)
+  })
+
+  // Creative test results: judge every live test ad on Meta's numbers, pause
+  // killed/unread ones, end finished ad sets, update angle statuses and post
+  // winners with a Graduate button. 11:30 UTC = 6:30 AM ET in winter, 7:30 AM
+  // ET in summer, after the 06:00 UTC ad cost sync has pulled yesterday.
+  cron.schedule('30 11 * * *', () => {
+    runAndRecord('creative_results', judgeAllClients)
   })
 
   cron.schedule('20 * * * *', () => {

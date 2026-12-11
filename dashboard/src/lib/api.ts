@@ -2730,3 +2730,33 @@ export function decideBudgetPairSide(id: string, side: "from" | "to", pct: 10 | 
     return body as BudgetReallocationSuggestion;
   });
 }
+
+export interface SetupItem {
+  key: string;
+  group: "Kickoff" | "Access" | "Kado" | "Agents";
+  label: string;
+  kind: "auto" | "manual";
+  fix: string;
+  owner?: string;
+  canSkip?: boolean;
+  health?: boolean;
+  status: "done" | "todo" | "not_needed" | "not_yet";
+  detail: string | null;
+  doneBy: string | null;
+  doneAt: string | null;
+  checkedAt: string | null;
+}
+export interface ClientSetup {
+  items: SetupItem[];
+  left: number;
+  total: number;
+}
+export function getClientSetup(clientId: string): Promise<ClientSetup> {
+  return fetchJson<ClientSetup>(`/clients/${clientId}/setup`);
+}
+export function recheckClientSetup(clientId: string): Promise<ClientSetup> {
+  return sendJson<ClientSetup>(`/clients/${clientId}/setup/recheck`, "POST", {});
+}
+export function setClientSetupItem(clientId: string, key: string, status: "done" | "not_needed" | "todo"): Promise<ClientSetup> {
+  return sendJson<ClientSetup>(`/clients/${clientId}/setup/items/${key}`, "PATCH", { status });
+}

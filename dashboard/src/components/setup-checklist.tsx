@@ -1,0 +1,152 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ClipboardCheck, X } from "lucide-react";
+import { getClientSetup, recheckClientSetup, setClientSetupItem, type ClientSetup, type SetupItem } from "@/lib/api";
+import { useCanEdit } from "@/lib/use-can-edit";
+import { Button } from "@/components/ui/button";
+
+const GROUPS: SetupItem["group"][] = ["Kickoff", "Access", "Kado", "Agents"];
+const GROUP_LABEL: Record<SetupItem["group"], string> = {
+  Kickoff: "Kickoff",
+  Access: "Access from the client",
+  Kado: "Kado connections (checked automatically)",
+  Agents: "Overnight agents",
+};
+
+/**
+ * "Setup: N left" to-do on every client page (2026-12-11). Stays until every
+ * item is done or marked not needed. Kado ticks connection items itself;
+ * people tick the rest (media buyers, admins and the owner).
+ */
+export function SetupChecklist({ clientId }: { clientId: string }) {
+  const qc = useQueryClient();
+  const canEdit = useCanEdit(clientId);
+  const [open, setOpen] = useState(false);
+  const key = ["client-setup", clientId];
+  const { data } = useQuery({ queryKey: key, queryFn: () => getClientSetup(clientId) });
+  const onData = (d: ClientSetup) => qc.setQueryData(key, d);
+  const recheck = useMutation({ mutationFn: () => recheckClientSetup(clientId), onSuccess: onData });
+  const tick = useMutation({
+    mutationFn: ({ item, status }: { item: string; status: "done" | "not_needed" | "todo" }) => setClientSetupItem(clientId, item, status),
+    onSuccess: onData,
+  });
+
+  if (!data || data.left === 0) return null;
+  const done = data.total - data.left;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full border bg-background px-4 py-2 text-sm font-medium shadow-lg hover:bg-muted"
+      >
+        <ClipboardCheck className="h-4 w-4" />
+        Setup: {data.left} left
+        <span className="text-xs text-muted-foreground">
+          ({done}/{data.total})
+        </span>
+      </button>
+
+      {open && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={() => setOpen(false)}>
+          <aside
+            className="flex h-full w-full max-w-md flex-col overflow-y-auto bg-background p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Client setup checklist"
+          >
+            <div className="mb-1 flex items-start justify-between gap-2">
+              <div>
+                <p className="text-lg font-semibold">Client setup</p>
+                <p className="text-sm text-muted-foreground">
+                  {data.left} of {data.total} left. This stays until everything is done.
+                </p>
+              </div>
+              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded p-1 hover:bg-muted">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mb-4 h-2 overflow-hidden rounded-full bg-muted">
+              <div className="h-full bg-status-good" style={{ width: `${Math.round((done / Math.max(1, data.total)) * 100)}%` }} />
+            </div>
+
+            {GROUPS.map((g) => {
+              const items = data.items.filter((i) => i.group === g);
+              return (
+                <section key={g} className="mb-4">
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{GROUP_LABEL[g]}</p>
+                  <ul className="flex flex-col gap-2">
+                    {items.map((i) => (
+                      <li key={i.key} className="rounded-md border px-3 py-2 text-sm">
+                        <div className="flex items-start gap-2">
+                          {i.kind === "manual" ? (
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              checked={i.status === "done"}
+                              disabled={!canEdit || tick.isPending || i.status === "not_needed"}
+                              onChange={(e) => tick.mutate({ item: i.key, status: e.target.checked ? "done" : "todo" })}
+                              aria-label={i.label}
+                            />
+                          ) : (
+                            <span
+                              className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                                i.status === "done" ? "bg-status-good" : i.status === "not_yet" ? "bg-muted-foreground/40" : "bg-status-critical"
+                              }`}
+                              aria-hidden
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className={i.status === "done" || i.status === "not_needed" ? "text-muted-foreground line-through" : ""}>{i.label}</p>
+                            {i.kind === "auto" && i.detail && (
+                              <p className="text-xs text-muted-foreground">
+                                {i.status === "not_yet" ? "Doesn't apply yet: " : ""}
+                                {i.detail}
+                              </p>
+                            )}
+                            {i.status === "todo" && (
+                              <p className="text-xs text-muted-foreground">
+                                {i.fix}
+                                {i.owner ? ` Needs ${i.owner}.` : ""}
+                              </p>
+                            )}
+                            {i.doneBy && (
+                              <p className="text-xs text-muted-foreground">
+                                {i.status === "not_needed" ? "Marked not needed" : "Done"} by {i.doneBy}
+                              </p>
+                            )}
+                          </div>
+                          {i.kind === "manual" && i.canSkip && canEdit && i.status !== "done" && (
+                            <button
+                              type="button"
+                              className="shrink-0 text-xs text-muted-foreground underline"
+                              disabled={tick.isPending}
+                              onClick={() => tick.mutate({ item: i.key, status: i.status === "not_needed" ? "todo" : "not_needed" })}
+                            >
+                              {i.status === "not_needed" ? "Undo" : "Not needed"}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+
+            {canEdit && (
+              <Button variant="outline" size="sm" onClick={() => recheck.mutate()} disabled={recheck.isPending}>
+                {recheck.isPending ? "Checking connections…" : "Recheck connections now"}
+              </Button>
+            )}
+            {(tick.isError || recheck.isError) && (
+              <p className="mt-2 text-xs text-destructive">{((tick.error ?? recheck.error) as Error).message}</p>
+            )}
+          </aside>
+        </div>
+      )}
+    </>
+  );
+}

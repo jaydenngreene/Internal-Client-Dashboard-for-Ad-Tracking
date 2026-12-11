@@ -81,6 +81,8 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/clients/:id/creative-tags/generate': 'media_buyer',
   '/creative-fatigue/:id/dismiss': 'media_buyer',
   '/clients/:id/report-schedule': 'media_buyer',
+  '/clients/:id/setup/recheck': 'media_buyer',
+  '/clients/:id/setup/items/:key': 'media_buyer',
 
   // Media buying: acts on ad accounts, targets, goals, costs, tests, leads
   '/pause-candidates/:id/confirm': 'media_buyer',

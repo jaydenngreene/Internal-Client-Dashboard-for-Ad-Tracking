@@ -33,6 +33,7 @@ import { shopifyAppRoutes } from './routes/shopifyApp'
 import { remarketingRoutes } from './routes/remarketing'
 import { pauseCandidateRoutes } from './routes/pauseCandidates'
 import { creativeTestingRoutes } from './routes/creativeTesting'
+import { clientSetupRoutes } from './routes/clientSetup'
 import { publicShareRoutes } from './routes/publicShare'
 import { incrementalityRoutes } from './routes/incrementality'
 import { creativeFatigueRoutes } from './routes/creativeFatigue'
@@ -225,6 +226,7 @@ app.register(
     instance.register(remarketingRoutes)
     instance.register(pauseCandidateRoutes)
     instance.register(creativeTestingRoutes)
+    instance.register(clientSetupRoutes)
     instance.register(incrementalityRoutes)
     instance.register(creativeFatigueRoutes)
     instance.register(trackingHealthRoutes)

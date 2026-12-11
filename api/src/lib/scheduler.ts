@@ -3,6 +3,7 @@ import { judgeAllClients } from './creativeTesting/results'
 import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
+import { runHealthChecks } from './clientSetup'
 import { db } from '../db'
 import { runAdCostSync } from '../jobs/adCosts/run'
 import { refreshCustomerLtv } from '../jobs/ltv/run'
@@ -70,6 +71,12 @@ export function startScheduledJobs(): void {
   // killed/unread ones, end finished ad sets, update angle statuses and post
   // winners with a Graduate button. 11:30 UTC = 6:30 AM ET in winter, 7:30 AM
   // ET in summer, after the 06:00 UTC ad cost sync has pulled yesterday.
+  // Connection health, every morning at 8:15 AM ET: posts breaks and fixes to
+  // each client's internal team channel.
+  cron.schedule('15 8 * * *', () => {
+    runAndRecord('client_health', runHealthChecks)
+  }, { timezone: 'America/New_York' })
+
   cron.schedule('30 11 * * *', () => {
     runAndRecord('creative_results', judgeAllClients)
   })

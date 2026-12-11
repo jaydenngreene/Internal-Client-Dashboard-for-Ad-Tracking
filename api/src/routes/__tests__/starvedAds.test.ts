@@ -30,7 +30,7 @@ import { adsetRows } from '../agents'
 describe('ad set totals', () => {
   it('sums ads by ad set and attaches Meta budget and learning', () => {
     const ad = (adId: string, adsetId: string, spend: number, rev: number, sales: number) =>
-      [adId, { adId, adName: adId, adsetId, adsetName: `Set ${adsetId}`, campaignId: 'c1', campaignName: 'Camp', platform: 'facebook_ads', spend, blendedRevenue: rev, blendedSales: sales }]
+      [adId, { adId, adName: adId, adsetId, adsetName: `Set ${adsetId}`, campaignId: 'c1', campaignName: 'Camp', platform: 'facebook_ads', spend, blendedRevenue: rev, blendedSales: sales }] as [string, unknown]
     const week = { ads: new Map([ad('a', 's1', 100, 300, 3), ad('b', 's1', 50, 0, 0), ad('c', 's2', 20, 10, 1)]) } as never
     const rows = adsetRows(
       week,

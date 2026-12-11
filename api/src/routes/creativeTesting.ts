@@ -4,6 +4,7 @@ import { todayIn } from '../lib/recommendations/performance'
 import { getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed } from '../lib/creativeTesting/store'
 import { elementStats } from '../lib/creativeTesting/elements'
 import { checkUrlTags } from '../lib/creativeTesting/metaBuilder'
+import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -61,6 +62,35 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
           .filter((c) => c.result === 'winner' || c.result === 'killed' || c.graduated_at)
           .map((c) => ({ elements: c.elements ?? [], spend: c.spend, purchases: c.purchases, winner: c.result === 'winner' }))
       ),
+    })
+  })
+
+  // Live preview for the settings page: what a daily test budget (and CPA)
+  // buys, in both modes, before saving. Same math as the real plan (getPlan).
+  app.get<{ Params: { id: string }; Querystring: { daily?: string; cpa?: string } }>('/clients/:id/creative-testing/preview', async (req, reply) => {
+    const id = req.params.id
+    const s = await getSettings(id)
+    const daily = req.query.daily ? num(req.query.daily, 0, 1e5) : null
+    const cpa = req.query.cpa ? num(req.query.cpa, 0.5, 10000) : null
+    if (daily === 'bad' || cpa === 'bad') return reply.code(400).send({ error: 'daily and cpa must be numbers' })
+    const over = { ...s, cold_test_budget: daily === null ? null : Math.round(daily * DAYS_PER_MONTH * 100) / 100, cold_target_cpa: cpa ?? s.cold_target_cpa }
+    const standard = await getPlan(id, { ...over, test_mode: 'standard' }, 'COLD')
+    const volume = await getPlan(id, { ...over, test_mode: 'volume' }, 'COLD')
+    const { rows } = await db.query<{ d3: string }>(
+      `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 3), 0) / 3 AS d3
+       FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,
+      [id]
+    )
+    const testBudget = standard.inputs.testBudget
+    return reply.send({
+      metaDailySpend: Math.round(Number(rows[0]?.d3 ?? 0) * 100) / 100,
+      testDaily: testBudget === null ? null : Math.round((testBudget / DAYS_PER_MONTH) * 100) / 100,
+      testMonthly: testBudget,
+      usingDefault: daily === null,
+      targetCpa: standard.inputs.targetCpa,
+      notes: standard.inputs.notes,
+      standard: standard.plan,
+      volume: volume.plan,
     })
   })
 

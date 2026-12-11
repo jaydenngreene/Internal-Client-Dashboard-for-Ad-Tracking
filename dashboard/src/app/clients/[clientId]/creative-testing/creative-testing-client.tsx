@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getCreativeTesting,
+  getCreativePlanPreview,
   updateCreativeTestingSettings,
   CreativeTestAd,
   CreativeTestingData,
@@ -256,7 +257,8 @@ const toDraft = (s: CreativeTestingSettings): Draft => ({
   auto_pause_kills: s.auto_pause_kills,
   test_mode: s.test_mode,
   brand_code: s.brand_code ?? "",
-  cold_test_budget: s.cold_test_budget?.toString() ?? "",
+  // Entered per day; Kado stores the month (x 30.4 days).
+  cold_test_budget: s.cold_test_budget === null ? "" : String(Math.round((s.cold_test_budget / DAYS_PER_MONTH) * 100) / 100),
   cold_target_cpa: s.cold_target_cpa?.toString() ?? "",
   target_roas: s.target_roas?.toString() ?? "",
   pixel_id: s.pixel_id ?? "",
@@ -275,6 +277,79 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
+const DAYS_PER_MONTH = 30.4;
+
+/** What the typed daily budget buys, updated as you type, before saving. */
+function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; daily: string; cpa: string; mode: "standard" | "volume"; saved: boolean }) {
+  const [q, setQ] = useState({ daily, cpa });
+  // Wait for typing to pause before asking Kado.
+  useEffect(() => {
+    const t = setTimeout(() => setQ({ daily, cpa }), 400);
+    return () => clearTimeout(t);
+  }, [daily, cpa]);
+  const { data: p, isFetching } = useQuery({
+    queryKey: ["creative-plan-preview", clientId, q.daily, q.cpa],
+    queryFn: () => getCreativePlanPreview(clientId, q.daily, q.cpa),
+    placeholderData: (prev) => prev,
+  });
+  if (!p) return <Skeleton className="h-32 w-full" />;
+  const chosen = mode === "volume" ? p.volume : p.standard;
+  const other = mode === "volume" ? p.standard : p.volume;
+  const cadence = (plan: NonNullable<typeof p.standard>, m: "standard" | "volume") => {
+    if (plan.weekly) {
+      const perWeek = plan.weekly.total;
+      return `Every week: ${plan.weekly.slots} angles x ${plan.weekly.adsPerAdset} ads = ${perWeek} new ads a week (about ${Math.round(perWeek * 4.33)} a month)${plan.adsetDailyBudget ? `, ${formatCurrency(plan.adsetDailyBudget)}/day per ad set` : ""}.${m === "volume" ? " Meta picks which ads get the spend; ads it skips are unread, not losers." : ""}`;
+    }
+    if (plan.tooLow) {
+      return `Every 2 weeks: 2 angles x 3 ads = 6 new ads (about 13 a month). Weekly testing needs ${formatCurrency(plan.tooLow.budgetFor2x3Weekly / DAYS_PER_MONTH)}/day.`;
+    }
+    return "";
+  };
+  const extraPct = p.metaDailySpend > 0 && p.testDaily ? Math.round((p.testDaily / p.metaDailySpend) * 100) : null;
+  return (
+    <Card className="px-4 py-3">
+      <CardContent className={`flex flex-col gap-1.5 px-0 text-sm ${isFetching ? "opacity-70" : ""}`}>
+        <p className="font-medium">{saved ? "Plan" : "Plan with these numbers (not saved yet)"}</p>
+        {p.testDaily === null || !chosen ? (
+          <p className="text-muted-foreground">No plan yet: needs a target CPA and some Meta spend.</p>
+        ) : (
+          <>
+            <p>
+              <span className="font-semibold">{formatCurrency(p.testDaily)}/day</span> test budget ={" "}
+              <span className="font-semibold">{formatCurrency(p.testMonthly ?? 0)}/mo</span>
+              {p.usingDefault ? " (Kado default: 25% of current spend)" : ""}.
+              {extraPct !== null && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  That&apos;s {extraPct}% on top of the {formatCurrency(p.metaDailySpend)}/day Meta spends now ({formatCurrency(p.metaDailySpend + p.testDaily)}/day total).
+                </span>
+              )}
+            </p>
+            <p>
+              Each ad needs {formatCurrency(chosen.spendPerAd)} to be judged (2x the {formatCurrency(p.targetCpa ?? 0)} target CPA), so{" "}
+              <span className="font-semibold">{chosen.adsPerMonth} ads a month</span> can be fully judged
+              {mode === "volume" ? `; volume mode launches about ${chosen.launchPerMonth}` : ""}.
+            </p>
+            <p className="font-medium">
+              {mode === "volume" ? "Volume" : "Standard"}: {cadence(chosen, mode)}
+            </p>
+            {other && (
+              <p className="text-xs text-muted-foreground">
+                {mode === "volume" ? "Standard" : "Volume"} would be: {cadence(other, mode === "volume" ? "standard" : "volume")}
+              </p>
+            )}
+          </>
+        )}
+        {p.notes.map((n) => (
+          <p key={n} className="text-xs text-muted-foreground">
+            {n}
+          </p>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTestingData }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Draft>(() => toDraft(data.settings));
@@ -282,43 +357,23 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
     mutationFn: () => {
       const body: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(draft)) body[k] = typeof v === "string" ? v.trim() : v;
+      const daily = String(draft.cold_test_budget).trim();
+      body.cold_test_budget = daily === "" ? "" : String(Math.round(Number(daily) * DAYS_PER_MONTH * 100) / 100);
       return updateCreativeTestingSettings(clientId, body as Partial<CreativeTestingSettings>);
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["creative-testing", clientId] }),
   });
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft((d) => ({ ...d, [k]: e.target.value }));
-  const p = data.plan;
 
   return (
     <div className="flex max-w-2xl flex-col gap-5">
-      <Card className="px-4 py-3">
-        <CardContent className="flex flex-col gap-1 px-0 text-sm">
-          <p className="font-medium">This month&apos;s plan</p>
-          {p.plan ? (
-            <>
-              <p>
-                Test budget {formatCurrency(p.plan.testBudget as number)}/mo at target CPA {formatCurrency(p.plan.targetCpa as number)}:{" "}
-                {p.plan.adsPerMonth} ads judged a month ({formatCurrency(p.plan.spendPerAd)} each)
-                {p.plan.mode === "volume" ? `, ${p.plan.launchPerMonth} launched (volume mode)` : ""}.
-              </p>
-              <p className="text-muted-foreground">
-                {p.plan.weekly
-                  ? `Weekly: ${p.plan.weekly.slots} angles x ${p.plan.weekly.adsPerAdset} ads${p.plan.adsetDailyBudget ? `, ${formatCurrency(p.plan.adsetDailyBudget)}/day per ad set` : ""}.`
-                  : p.plan.tooLow
-                    ? `Too low for weekly tests: 2 angles x 3 ads every two weeks. Weekly needs ${formatCurrency(p.plan.tooLow.budgetFor2x3Weekly)}/mo.`
-                    : ""}
-              </p>
-            </>
-          ) : (
-            <p className="text-muted-foreground">No plan yet: needs a target CPA and some Meta spend.</p>
-          )}
-          {(p.inputs.notes ?? []).map((n) => (
-            <p key={n} className="text-xs text-muted-foreground">
-              {n}
-            </p>
-          ))}
-        </CardContent>
-      </Card>
+      <PlanPreview
+        clientId={clientId}
+        daily={String(draft.cold_test_budget)}
+        cpa={String(draft.cold_target_cpa)}
+        mode={draft.test_mode as "standard" | "volume"}
+        saved={String(draft.cold_test_budget) === toDraft(data.settings).cold_test_budget && String(draft.cold_target_cpa) === toDraft(data.settings).cold_target_cpa}
+      />
 
       <div className="flex flex-wrap gap-6">
         <label className="flex items-center gap-2 text-sm">
@@ -347,7 +402,7 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
       </Field>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Monthly test budget" hint="Empty: 25% of the last 3 days' Meta spend rate.">
+        <Field label="Test budget per day" hint="On top of current spend. Empty: 25% of the last 3 days' Meta spend.">
           <Input inputMode="decimal" value={draft.cold_test_budget as string} onChange={set("cold_test_budget")} placeholder="Kado default" />
         </Field>
         <Field label="Target CPA" hint="Empty: the client's target, or the 30-day CPA.">

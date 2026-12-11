@@ -27,3 +27,19 @@ describe('Turn off / Dismiss in Slack', () => {
     expect(resolvedRecMessage({ blocks: [{ block_id: 'x' }] }, 'f', id, 'y')).toBeNull()
   })
 })
+
+describe('budget raise buttons', () => {
+  it('offers +10/15/20% with the dollars, each asking "Are you sure you want to add $X to <name>?"', () => {
+    const [section, actions] = recBlocks({ kind: 'b', id, adName: 'NBB_Main', why: 'ROAS 4.1x', dailyBudget: 100 }) as any[]
+    expect(section.text.text).toContain('$100.00/day now')
+    const raises = actions.elements.slice(0, 3)
+    expect(raises.map((b: any) => b.text.text)).toEqual(['+10% (+$10.00)', '+15% (+$15.00)', '+20% (+$20.00)'])
+    expect(raises[1].confirm.text.text).toBe('Are you sure you want to add $15.00 a day to *NBB_Main*? It goes from $100.00 to $115.00 a day.')
+    expect(raises[1].confirm.confirm.text).toBe('Yes, raise it')
+    expect(raises[1].confirm.deny.text).toBe('No')
+    expect(decodeRec(raises[2].action_id)).toEqual({ verb: 'raise', kind: 'b', id, pct: 20 })
+    expect(decodeRec(`rec:raise:b:${id}:30`)).toBeNull() // never more than 20%
+    expect(decodeRec(`rec:off:b:${id}`)).toBeNull()
+    expect(actions.elements[3].text.text).toBe('Dismiss')
+  })
+})

@@ -139,7 +139,7 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       const d = decodeRec(payload.actions[0].action_id ?? '')
       if (!d) return reply.send()
       if (!(await isApprover(userId))) {
-        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can turn ads off or dismiss recommendations.' })
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can turn ads off, change budgets or dismiss recommendations.' })
         return reply.send()
       }
       setImmediate(async () => {
@@ -153,7 +153,9 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         }
         const line = d.verb === 'off'
           ? `:no_entry: \`${r.adName}\` *turned off* by <@${userId}> (paused in Meta).`
-          : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
+          : d.verb === 'raise'
+            ? `:chart_with_upwards_trend: \`${r.adName}\` budget *raised ${d.pct}%* by <@${userId}> (changed in Meta).`
+            : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
         const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line) : null
         if (update) await respond(payload.response_url, update)
       })

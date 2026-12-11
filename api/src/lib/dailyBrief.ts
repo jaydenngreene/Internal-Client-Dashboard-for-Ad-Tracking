@@ -342,7 +342,7 @@ export async function buildDailyBrief(
     blocks.push(divider)
     blocks.push(section('*:hourglass_flowing_sand: Your call* (admins and media buyers)'))
     for (const r of recItems) blocks.push(...recBlocks(r))
-    text.push('Your call', ...recItems.map((r) => `- ${r.kind === 'p' ? 'Pause?' : 'Tired creative'} ${r.adName}: ${r.why}`), '')
+    text.push('Your call', ...recItems.map((r) => `- ${r.kind === 'p' ? 'Pause?' : r.kind === 'b' ? 'Raise budget?' : 'Tired creative'} ${r.adName}: ${r.why}`), '')
   }
   blocks.push(divider)
   blocks.push(context(footer))

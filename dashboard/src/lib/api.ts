@@ -2692,3 +2692,22 @@ export function getCreativeTesting(clientId: string): Promise<CreativeTestingDat
 export function updateCreativeTestingSettings(clientId: string, body: Partial<CreativeTestingSettings>): Promise<{ ok: true }> {
   return sendJson(`/clients/${clientId}/creative-testing/settings`, "PATCH", body);
 }
+
+export interface CreativePlanPreview {
+  metaDailySpend: number;
+  testDaily: number | null;
+  testMonthly: number | null;
+  usingDefault: boolean;
+  targetCpa: number | null;
+  notes: string[];
+  standard: NonNullable<CreativeTestingData["plan"]["plan"]> | null;
+  volume: NonNullable<CreativeTestingData["plan"]["plan"]> | null;
+}
+
+export function getCreativePlanPreview(clientId: string, daily: string, cpa: string): Promise<CreativePlanPreview> {
+  const q = new URLSearchParams();
+  if (daily.trim()) q.set("daily", daily.trim());
+  if (cpa.trim()) q.set("cpa", cpa.trim());
+  const qs = q.toString();
+  return fetchJson<CreativePlanPreview>(`/clients/${clientId}/creative-testing/preview${qs ? `?${qs}` : ""}`);
+}

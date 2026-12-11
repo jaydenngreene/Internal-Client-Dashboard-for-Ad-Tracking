@@ -3,7 +3,7 @@ import { getClientTarget } from '../recommendations/targets'
 import { runShopifyQL, shopifyAuth } from '../../jobs/shopifyAnalytics/run'
 import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs } from './plan'
 import { Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isValidName, testAdName, testAdsetName, weekCode } from './naming'
-import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
+import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, differingDimensions, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
 import { judge, linkCtr, median, Decision } from './decisions'
 import { adsetDailyBudget } from './plan'
 
@@ -70,8 +70,9 @@ export interface PlanView {
 // Step 1 for one audience group, from settings with Kado's fallbacks.
 export async function getPlan(clientId: string, s: CreativeSettings, group: 'COLD' | 'RT'): Promise<PlanView> {
   const target = await getClientTarget(clientId)
-  const { rows } = await db.query<{ spend30: string; purchases30: string; first: string | null }>(
+  const { rows } = await db.query<{ spend30: string; spend3: string; purchases30: string; first: string | null }>(
     `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS spend30,
+            COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 3), 0) AS spend3,
             COALESCE(SUM(platform_purchases) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS purchases30,
             MIN(date) FILTER (WHERE spend > 0)::text AS first
      FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,
@@ -87,7 +88,7 @@ export async function getPlan(clientId: string, s: CreativeSettings, group: 'COL
     actualCpa30d: group === 'COLD' && purchases30 > 0 ? spend30 / purchases30 : null,
     hasThirtyDaysOfData: hasThirty,
     testBudget: group === 'COLD' ? s.cold_test_budget : s.rt_test_budget,
-    totalSpend30d: group === 'COLD' ? spend30 : null,
+    dailySpendRecent: group === 'COLD' ? Number(r?.spend3 ?? 0) / 3 : null,
   })
   const plan = inputs.targetCpa && inputs.testBudget ? monthlyPlan(inputs.testBudget, inputs.targetCpa) : null
   return { audience: group, inputs, plan }
@@ -449,4 +450,102 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
     }
   }
   return { adsetIds: ids }
+}
+
+// ---------- Rejected ad sets are redone, never scrapped (Jayden, 2026-12-11) ----------
+
+export const REDO_FLAG_AFTER = 2 // flag the slot to the team after this many rejected rounds
+
+/**
+ * A team member rejected an ad set in Slack. It stays in the log as rejected
+ * (renamed with _X<round> so the slot's names are free for the redo) and the
+ * slot is owed a redo before launch.
+ */
+export async function rejectAdset(clientId: string, adsetId: string, note: string | null, by: string | null): Promise<void> {
+  const { rows } = await db.query<{ name: string; redo_round: number; status: string }>(
+    `SELECT name, redo_round, status FROM creative_adsets WHERE id = $1 AND client_id = $2`,
+    [adsetId, clientId]
+  )
+  const set = rows[0]
+  if (!set) throw new Error('ad set not found')
+  if (set.status !== 'pending_approval') throw new Error(`ad set is ${set.status}, not waiting for approval`)
+  const suffix = `_X${Number(set.redo_round) + 1}`
+  await db.query(
+    `UPDATE creative_adsets SET status = 'rejected', name = name || $3, reject_note = $4, decided_by = $5, decided_at = NOW()
+     WHERE id = $1 AND client_id = $2`,
+    [adsetId, clientId, suffix, note, by]
+  )
+  await db.query(`UPDATE creative_concepts SET concept_id = concept_id || $3 WHERE adset_id = $1 AND client_id = $2`, [adsetId, clientId, suffix])
+}
+
+/** Rejected ad sets that don't have a redo yet: the agent must redo each one. */
+export async function listRedosOwed(clientId: string) {
+  const { rows } = await db.query(
+    `SELECT s.id, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.reject_note, s.redo_round,
+            COALESCE(json_agg(json_build_object(
+              'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'presentation', c.presentation,
+              'scene', c.scene, 'offer_framing', c.offer_framing, 'on_image_headline', c.on_image_headline, 'concept', c.concept
+            )) FILTER (WHERE c.id IS NOT NULL), '[]') AS rejected_ads
+     FROM creative_adsets s
+     LEFT JOIN creative_angles a ON a.id = s.angle_id
+     LEFT JOIN creative_concepts c ON c.adset_id = s.id
+     WHERE s.client_id = $1 AND s.status = 'rejected'
+       AND NOT EXISTS (SELECT 1 FROM creative_adsets r WHERE r.redo_of = s.id)
+     GROUP BY s.id, a.name ORDER BY s.launch_date, s.slot`,
+    [clientId]
+  )
+  return rows.map((r) => ({ ...r, flag_to_team: Number(r.redo_round) + 1 >= REDO_FLAG_AFTER }))
+}
+
+export interface RedoInput {
+  /** Defaults to the rejected ad set's angle. Change it only if the note says the angle was the problem. */
+  angle?: string
+  ads: BatchAdInput[]
+}
+
+/**
+ * Checks a redo: the same slot, launch date and audience, the same number of
+ * ads, every batch check, and each new ad must differ on 2+ of format, hook,
+ * visual world and offer from every ad the team rejected.
+ */
+export async function checkRedo(clientId: string, rejectedId: string, r: RedoInput): Promise<BatchCheck & { batch: BatchInput | null }> {
+  const owed = (await listRedosOwed(clientId)).find((x) => x.id === rejectedId)
+  if (!owed) {
+    return { ok: false, errors: ['That ad set is not waiting for a redo (not rejected, or already redone).'], warnings: [], adsets: [], plan: null as unknown as PlanView, batch: null }
+  }
+  const rejected = owed.rejected_ads as { concept_id: string; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string }[]
+  const batch: BatchInput = {
+    launch_date: owed.launch_date,
+    audience: owed.audience,
+    adsets: [{ slot: owed.slot, angle: r?.angle ?? owed.angle, ads: r?.ads ?? [] }],
+  }
+  const checked = await checkBatch(clientId, batch)
+  if ((r?.ads?.length ?? 0) !== rejected.length) {
+    checked.errors.push(`The redo needs ${rejected.length} ads, the same as the rejected ad set, so weekly volume stays on plan.`)
+  }
+  const shapes = (r?.ads ?? []).map((ad, i) => ({ ad, i }))
+  for (const { ad, i } of shapes) {
+    for (const old of rejected) {
+      const diff = differingDimensions(
+        { conceptId: 'new', audience: owed.audience, angle: '', format: ad.format, hook: ad.hook, presentation: ad.presentation, scene: ad.scene ?? null, offer: ad.offer_framing ?? 'none', products: [] },
+        { conceptId: old.concept_id, audience: owed.audience, angle: '', format: old.format, hook: old.hook_type, presentation: old.presentation, scene: old.scene, offer: old.offer_framing, products: [] }
+      )
+      if (diff.length < 2) {
+        checked.errors.push(`Redo ad ${i + 1} is too close to rejected ad ${old.concept_id} (differs only on ${diff.join(', ') || 'nothing'}). The team rejected it${owed.reject_note ? `: "${owed.reject_note}"` : ''}.`)
+      }
+    }
+  }
+  if (owed.flag_to_team) checked.warnings.push(`This slot has been rejected ${Number(owed.redo_round) + 1} times. Flag it to the team in the post.`)
+  return { ...checked, ok: checked.errors.length === 0, batch }
+}
+
+export async function saveRedo(clientId: string, rejectedId: string, checked: BatchCheck & { batch: BatchInput | null }): Promise<{ adsetId: string }> {
+  if (!checked.ok || !checked.batch) throw new Error('redo has errors')
+  const { adsetIds } = await saveBatch(clientId, checked.batch, checked)
+  await db.query(
+    `UPDATE creative_adsets SET redo_of = $2, redo_round = (SELECT redo_round + 1 FROM creative_adsets WHERE id = $2)
+     WHERE id = $1 AND client_id = $3`,
+    [adsetIds[0], rejectedId, clientId]
+  )
+  return { adsetId: adsetIds[0] }
 }

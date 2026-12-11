@@ -33,13 +33,13 @@ describe('Step 1: volume from budget and CPA (the spec worked examples)', () => 
     expect(weeklyPlan(9)).toEqual({ slots: 3, adsPerAdset: 3, total: 9 })
   })
 
-  it('uses actual 30-day CPA when higher, and 25% of spend when no test budget', () => {
-    const r = resolveInputs({ goalCpa: 30, actualCpa30d: 36.5, hasThirtyDaysOfData: true, testBudget: null, totalSpend30d: 10000 })
+  it('uses actual 30-day CPA when higher, and 25% of the current 3-day spend rate when no test budget', () => {
+    const r = resolveInputs({ goalCpa: 30, actualCpa30d: 36.5, hasThirtyDaysOfData: true, testBudget: null, dailySpendRecent: 147 })
     expect(r.targetCpa).toBe(36.5)
-    expect(r.testBudget).toBe(2500)
+    expect(r.testBudget).toBe(1117) // $147/day x 30.4 x 25%
     expect(r.notes).toHaveLength(2)
-    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 25, hasThirtyDaysOfData: true, testBudget: 4000, totalSpend30d: 1 })).toEqual({ targetCpa: 30, testBudget: 4000, notes: [] })
-    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 90, hasThirtyDaysOfData: false, testBudget: 4000, totalSpend30d: 1 }).targetCpa).toBe(30)
+    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 25, hasThirtyDaysOfData: true, testBudget: 4000, dailySpendRecent: 1 })).toEqual({ targetCpa: 30, testBudget: 4000, notes: [] })
+    expect(resolveInputs({ goalCpa: 30, actualCpa30d: 90, hasThirtyDaysOfData: false, testBudget: 4000, dailySpendRecent: 1 }).targetCpa).toBe(30)
   })
 })
 

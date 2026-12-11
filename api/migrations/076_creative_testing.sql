@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS creative_adsets (
   decided_by TEXT, -- Slack user id
   decided_at TIMESTAMPTZ,
   reject_note TEXT,
+  -- A rejected ad set is never scrapped: the agent redoes it for the same
+  -- slot and launch date, so weekly volume stays what the plan says.
+  redo_of UUID REFERENCES creative_adsets(id),
+  redo_round SMALLINT NOT NULL DEFAULT 0,
   error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (client_id, name)

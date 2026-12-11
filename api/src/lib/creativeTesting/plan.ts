@@ -10,6 +10,7 @@ export const MAX_SLOTS = 4
 export const MAX_SLOTS_HIGH_VOLUME = 6 // above 20 ads a week
 export const MIN_WEEKLY_CAPACITY = MIN_SLOTS * MIN_ADS_PER_ADSET // 6
 export const DEFAULT_TEST_SHARE = 0.25 // of total spend, when no test budget is set
+export const DAYS_PER_MONTH = 30.4
 
 export interface WeeklyPlan {
   slots: number
@@ -81,8 +82,12 @@ export interface PlanInputs {
   hasThirtyDaysOfData: boolean
   /** Test budget from settings, if set. */
   testBudget: number | null
-  /** Total ad spend over the last 30 days, for the 25% default. */
-  totalSpend30d: number | null
+  /**
+   * Current daily spend rate (average of the last 3 complete days), for the 25%
+   * default. 3 days, not 30, so a client that just scaled spend up or down
+   * gets a test budget that matches what it spends now.
+   */
+  dailySpendRecent: number | null
 }
 
 export interface ResolvedInputs {
@@ -107,9 +112,12 @@ export function resolveInputs(i: PlanInputs): ResolvedInputs {
     }
   }
   let testBudget = i.testBudget && i.testBudget > 0 ? i.testBudget : null
-  if (!testBudget && i.totalSpend30d && i.totalSpend30d > 0) {
-    testBudget = Math.round(i.totalSpend30d * DEFAULT_TEST_SHARE)
-    notes.push(`No test budget set, so this assumes 25% of the last 30 days' ad spend ($${Math.round(i.totalSpend30d)}).`)
+  if (!testBudget && i.dailySpendRecent && i.dailySpendRecent > 0) {
+    const monthly = i.dailySpendRecent * DAYS_PER_MONTH
+    testBudget = Math.round(monthly * DEFAULT_TEST_SHARE)
+    notes.push(
+      `No test budget set, so this assumes 25% of the current spend rate: $${Math.round(i.dailySpendRecent)}/day over the last 3 days, about $${Math.round(monthly)}/month.`
+    )
   }
   if (!targetCpa) notes.push('No target CPA: set one in Kado (Creative testing settings).')
   if (!testBudget) notes.push('No test budget and no spend history: set one in Kado (Creative testing settings).')

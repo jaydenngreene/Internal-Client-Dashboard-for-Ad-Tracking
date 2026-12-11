@@ -1,7 +1,10 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
-import { AngleInput, BatchInput, checkBatch, getPlan, getSettings, judgeAll, listAngles, listConcepts, saveBatch, topSellers, upsertAngles, validateAngle } from '../lib/creativeTesting/store'
+import {
+  AngleInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed, RedoInput,
+  saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
+} from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 
@@ -50,6 +53,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     return reply.send({
       settings,
       plan: { cold, retargeting: rt },
+      // Rejected ad sets the agent must redo before launch. Never skip one.
+      redosOwed: await listRedosOwed(id),
       angles,
       adsets,
       concepts,
@@ -88,4 +93,22 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: (err as Error).message })
     }
   })
+
+  // Redo a rejected ad set: same slot, launch date and number of ads, and
+  // clearly different from what the team rejected. ?dryRun=1 saves nothing.
+  app.post<{ Params: { id: string; adsetId: string }; Querystring: { dryRun?: string }; Body: RedoInput }>(
+    '/clients/:id/creative/adsets/:adsetId/redo',
+    async (req, reply) => {
+      if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+      const checked = await checkRedo(req.params.id, req.params.adsetId, req.body)
+      if (!checked.ok) return reply.code(422).send(checked)
+      if (req.query.dryRun === '1') return reply.send({ ...checked, saved: false })
+      try {
+        const saved = await saveRedo(req.params.id, req.params.adsetId, checked)
+        return reply.send({ ...checked, saved: true, adsetId: saved.adsetId })
+      } catch (err) {
+        return reply.code(409).send({ error: (err as Error).message })
+      }
+    }
+  )
 }

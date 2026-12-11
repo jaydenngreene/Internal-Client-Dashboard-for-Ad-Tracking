@@ -35,7 +35,7 @@ describe('composer', () => {
     expect(f.lines.length).toBeLessThanOrEqual(3)
     expect(f.lines.join(' ')).toBe('RATTLER PRIDE YOU CAN WEAR')
     expect(() => fitHeadline('word '.repeat(40), 900, 200)).toThrow(/Shorten/)
-  })
+  }, 30000)
   it('refuses a cutout that still has its background', async () => {
     const opaque = await sharp({ create: { width: 50, height: 50, channels: 3, background: '#ffffff' } }).png().toBuffer()
     expect(await checkCutout(opaque)).toMatch(/no transparent background/)

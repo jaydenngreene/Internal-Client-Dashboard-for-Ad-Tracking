@@ -1,11 +1,6 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
-import { pauseAd } from '../lib/adPause'
-import { recordConfirmation, pauseScope } from '../lib/recommendations/outcomes'
-
-interface PlatformConfigRow {
-  config: Record<string, string>
-}
+import { dismissPauseCandidate, turnOffPauseCandidate } from '../lib/recActions'
 
 // node-pg returns NUMERIC columns as strings, not numbers - the frontend calls
 // .toFixed()/does arithmetic directly on daily_spend/daily_revenue/baseline_roas
@@ -49,68 +44,18 @@ export async function pauseCandidateRoutes(app: FastifyInstance) {
   })
 
   app.patch<{ Params: { id: string } }>('/pause-candidates/:id/dismiss', async (req, reply) => {
-    const { rows } = await db.query(
-      `UPDATE pause_candidates SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' RETURNING *`,
-      [req.params.id]
-    )
-    if (rows.length === 0) return reply.code(404).send({ error: 'Not found or not pending' })
-    return reply.send(normalizePauseCandidate(rows[0]))
+    const r = await dismissPauseCandidate(req.params.id)
+    if (!r.ok || !r.row) return reply.code(404).send({ error: 'Not found or not pending' })
+    return reply.send(normalizePauseCandidate(r.row))
   })
 
-  // The one endpoint that actually writes back to an ad platform. Looks up the
-  // client's integration config for whatever platform the candidate is on, calls
-  // pauseAd() (Facebook-only for now, see lib/adPause.ts), and records the outcome
-  // either way — a failure marks the candidate 'failed' with the real error message
-  // rather than leaving it stuck pending forever.
+  // The one endpoint that actually writes back to an ad platform (lib/recActions.ts,
+  // shared with the Turn off button in Slack). A failure marks the candidate
+  // 'failed' with the real error message rather than leaving it stuck pending.
   app.post<{ Params: { id: string } }>('/pause-candidates/:id/confirm', async (req, reply) => {
-    const { rows } = await db.query(`SELECT * FROM pause_candidates WHERE id = $1 AND status = 'pending'`, [
-      req.params.id,
-    ])
-    const candidate = rows[0]
-    if (!candidate) return reply.code(404).send({ error: 'Not found or not pending' })
-
-    const { rows: integrationRows } = await db.query<PlatformConfigRow>(
-      `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = $2`,
-      [candidate.client_id, candidate.platform]
-    )
-    const config = integrationRows[0]?.config
-    if (!config) {
-      const { rows: failed } = await db.query(
-        `UPDATE pause_candidates SET status = 'failed', error = $2, resolved_at = NOW() WHERE id = $1 RETURNING *`,
-        [candidate.id, `No ${candidate.platform} integration configured for this client`]
-      )
-      return reply.code(400).send(normalizePauseCandidate(failed[0]))
-    }
-
-    try {
-      await pauseAd(candidate.platform, config, candidate.ad_id)
-      const { rows: confirmed } = await db.query(
-        `UPDATE pause_candidates SET status = 'confirmed', resolved_at = NOW() WHERE id = $1 RETURNING *`,
-        [candidate.id]
-      )
-      // Outcome tracking is best-effort: never fail a pause that already happened.
-      try {
-        const scope = await pauseScope(candidate.client_id, candidate.platform, candidate.ad_id)
-        await recordConfirmation({
-          clientId: candidate.client_id,
-          recType: 'pause',
-          recId: candidate.id,
-          action: 'pause',
-          platform: candidate.platform,
-          scopeLevel: scope.level,
-          scopeIds: scope.ids,
-        })
-      } catch (err) {
-        req.log.warn({ err }, 'recording pause outcome scope failed')
-      }
-      return reply.send(normalizePauseCandidate(confirmed[0]))
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      const { rows: failed } = await db.query(
-        `UPDATE pause_candidates SET status = 'failed', error = $2, resolved_at = NOW() WHERE id = $1 RETURNING *`,
-        [candidate.id, message]
-      )
-      return reply.code(502).send(normalizePauseCandidate(failed[0]))
-    }
+    const r = await turnOffPauseCandidate(req.params.id)
+    if (r.ok) return reply.send(normalizePauseCandidate(r.row!))
+    if (!r.row) return reply.code(404).send({ error: 'Not found or not pending' })
+    return reply.code(/integration configured/.test(r.message) ? 400 : 502).send(normalizePauseCandidate(r.row))
   })
 }

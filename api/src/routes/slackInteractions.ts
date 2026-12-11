@@ -3,6 +3,7 @@ import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
+import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
@@ -130,6 +131,32 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       if (result.ok && d.kind === 'approve') {
         setImmediate(() => buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err)))
       }
+      return reply.send()
+    }
+
+    // Kado recommendations from the brief: Turn off (Slack asks "Are you sure?" first) or Dismiss.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${REC_PREFIX}:`)) {
+      const d = decodeRec(payload.actions[0].action_id ?? '')
+      if (!d) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can turn ads off or dismiss recommendations.' })
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await applyRec(d).catch((err) => {
+          console.error('[slack] recommendation action failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Try again, or use Kado.' }
+        })
+        if (!r.ok) {
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: `Couldn't do that: ${r.message}` })
+          return
+        }
+        const line = d.verb === 'off'
+          ? `:no_entry: \`${r.adName}\` *turned off* by <@${userId}> (paused in Meta).`
+          : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
+        const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line) : null
+        if (update) await respond(payload.response_url, update)
+      })
       return reply.send()
     }
 

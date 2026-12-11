@@ -4,6 +4,7 @@ import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
 import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
+import { listRecItems, recBlocks } from './recActions'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
@@ -335,6 +336,14 @@ export async function buildDailyBrief(
   const footer = [waiting.length ? `:hourglass_flowing_sand: Waiting in Kado: ${waiting.join(' · ')}` : 'Nothing waiting in Kado', link]
     .filter(Boolean)
     .join('   ·   ')
+  // Each pause recommendation and tired creative, with Turn off (asks first) and Dismiss.
+  const recItems = await listRecItems(clientId)
+  if (recItems.length) {
+    blocks.push(divider)
+    blocks.push(section('*:hourglass_flowing_sand: Your call* (admins and media buyers)'))
+    for (const r of recItems) blocks.push(...recBlocks(r))
+    text.push('Your call', ...recItems.map((r) => `- ${r.kind === 'p' ? 'Pause?' : 'Tired creative'} ${r.adName}: ${r.why}`), '')
+  }
   blocks.push(divider)
   blocks.push(context(footer))
   text.push(waiting.length ? `Waiting in Kado: ${waiting.join(', ')}` : 'Nothing waiting in Kado')

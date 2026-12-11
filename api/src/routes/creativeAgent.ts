@@ -8,6 +8,10 @@ import {
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
+import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage } from '../lib/creativeTesting/productImages'
+import { Box, checkCutout, compose, metadataProblems, Placement } from '../lib/creativeTesting/composer'
+import { checkImageSize } from '../lib/creativeTesting/imageChecks'
+import sharp from 'sharp'
 
 // Creative testing agent API (2026-12-11), under /api/v1/agents (same agent
 // key, registered from agentRoutes). The creative strategist agent reads the
@@ -138,4 +142,101 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       }
     }
   )
+
+  // Step A: which of a product page's photos can go in an ad (front,
+  // product only, no person), in page order, plus the one to use.
+  app.get<{ Params: { id: string }; Querystring: { url?: string } }>('/clients/:id/creative/product-images', async (req, reply) => {
+    if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+    if (!req.query.url || !parseProductUrl(req.query.url)) return reply.code(400).send({ error: 'url: a product page link (/products/<handle>)' })
+    try {
+      const r = await checkProductImages(req.query.url)
+      return reply.send({ ...r, use: pickProductImage(r.checks)?.image_url ?? null })
+    } catch (err) {
+      return reply.code(502).send({ error: (err as Error).message })
+    }
+  })
+
+  // Step B: the finished 4:5 and 9:16 images for one ad. The agent sends
+  // Higgsfield's scenes (no product, no words), the approved product photo(s)
+  // and their background-removed cutouts. Kado checks everything, places the
+  // real product, sets the headline in type, strips all metadata and stores
+  // the images at public links on the concept.
+  app.post<{
+    Params: { id: string; conceptId: string }
+    Body: {
+      feed_scene_url?: string; story_scene_url?: string; product_image_urls?: string[]; cutout_urls?: string[]
+      text_hex?: string; band_hex?: string | null
+      feed_product_box?: Box; story_product_box?: Box; feed_text_box?: Box; story_text_box?: Box
+    }
+  }>('/clients/:id/creative/concepts/:conceptId/images', async (req, reply) => {
+    const b = req.body ?? {}
+    const { rows } = await db.query<{ id: string; on_image_headline: string; products: { handle: string }[]; status: string }>(
+      `SELECT c.id, c.on_image_headline, c.products, s.status FROM creative_concepts c JOIN creative_adsets s ON s.id = c.adset_id
+       WHERE c.client_id = $1 AND lower(c.concept_id) = lower($2)`,
+      [req.params.id, req.params.conceptId]
+    )
+    const concept = rows[0]
+    if (!concept) return reply.code(404).send({ error: 'Concept not found for this client' })
+    if (concept.status !== 'pending_approval') return reply.code(409).send({ error: `Its ad set is ${concept.status}; images can only change before approval.` })
+
+    const errors: string[] = []
+    const hex = /^#[0-9a-fA-F]{6}$/
+    if (!b.text_hex || !hex.test(b.text_hex)) errors.push('text_hex: headline color like #EFE8DC')
+    if (b.band_hex && !hex.test(b.band_hex)) errors.push('band_hex: like #0B1D4F, or leave it out')
+    const sources = Array.isArray(b.product_image_urls) ? b.product_image_urls : []
+    const cutUrls = Array.isArray(b.cutout_urls) ? b.cutout_urls : []
+    if (!sources.length || sources.length !== cutUrls.length) errors.push('product_image_urls and cutout_urls: one cutout per product photo')
+    if (sources.length > 4) errors.push('4 products at most in one image')
+    const handles = new Set((concept.products ?? []).map((p) => p.handle))
+    for (const u of sources) {
+      if (!(await isApprovedProductImage(u))) errors.push(`${u}: not an approved product photo (check it with GET product-images first: front, product only, no person)`)
+      const { rows: h } = await db.query<{ product_handle: string }>(`SELECT product_handle FROM product_image_checks WHERE image_url = $1`, [u])
+      if (h[0] && !handles.has(h[0].product_handle)) errors.push(`${u}: is ${h[0].product_handle}, which isn't one of this ad's products`)
+    }
+    for (const u of [b.feed_scene_url, b.story_scene_url, ...cutUrls]) if (!u || !/^https:\/\//.test(u)) errors.push(`${u ?? 'missing url'}: needs an https link`)
+    if (errors.length) return reply.code(422).send({ errors })
+
+    const get = async (u: string) => {
+      const r = await fetch(u)
+      if (!r.ok) throw new Error(`Couldn't download ${u} (${r.status})`)
+      const buf = Buffer.from(await r.arrayBuffer())
+      if (buf.length > 30 * 1024 * 1024) throw new Error(`${u} is over 30 MB`)
+      return buf
+    }
+    try {
+      const [feedScene, storyScene] = [await get(b.feed_scene_url!), await get(b.story_scene_url!)]
+      const cutouts = [] as Buffer[]
+      for (const u of cutUrls) cutouts.push(await get(u))
+      for (const [p, buf] of [['feed', feedScene], ['story', storyScene]] as const) {
+        const m = await sharp(buf).metadata()
+        const problem = checkImageSize(m.width ?? 0, m.height ?? 0, p)
+        if (problem) errors.push(`${p} scene: ${problem}`)
+      }
+      for (const [i, c] of cutouts.entries()) {
+        const problem = await checkCutout(c)
+        if (problem) errors.push(`cutout ${i + 1}: ${problem}`)
+      }
+      if (errors.length) return reply.code(422).send({ errors })
+
+      const out: Record<Placement, string> = { feed: '', story: '' }
+      for (const p of ['feed', 'story'] as const) {
+        const img = await compose({
+          placement: p, scene: p === 'feed' ? feedScene : storyScene, cutouts, headline: concept.on_image_headline,
+          textHex: b.text_hex!, bandHex: b.band_hex ?? null,
+          productBox: p === 'feed' ? b.feed_product_box : b.story_product_box, textBox: p === 'feed' ? b.feed_text_box : b.story_text_box,
+        })
+        const meta = await metadataProblems(img)
+        if (meta.length) return reply.code(500).send({ error: `The ${p} image still had ${meta.join(', ')}; not saved.` })
+        const { rows: saved } = await db.query<{ id: string }>(`INSERT INTO uploaded_images (content_type, data) VALUES ('image/jpeg', $1) RETURNING id`, [img])
+        out[p] = `${process.env.API_URL ?? `${req.protocol}://${req.headers.host}`}/uploads/${saved[0].id}`
+      }
+      await db.query(
+        `UPDATE creative_concepts SET image_url = $2, image_url_916 = $3, product_image_urls = $4 WHERE id = $1`,
+        [concept.id, out.feed, out.story, sources]
+      )
+      return reply.send({ image_url: out.feed, image_url_916: out.story, metadata: 'none' })
+    } catch (err) {
+      return reply.code(422).send({ errors: [(err as Error).message] })
+    }
+  })
 }

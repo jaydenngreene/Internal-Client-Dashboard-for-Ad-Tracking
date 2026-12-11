@@ -1,7 +1,8 @@
 import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
-import { addDays, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
+import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
+import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
 
@@ -96,6 +97,31 @@ const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn
 const divider = { type: 'divider' }
 
 // ---------- build ----------
+
+// Ads chart: tag Meta ads that are off now (2026-12-11). The chart covers the
+// last 7 days, so an ad turned off a few days ago still shows its spend there;
+// the tag says it is already off. Null liveIds (Meta unreachable) tags nothing.
+export function chartAdName(name: string, platform: string, adId: string | null, liveIds: Set<string> | null): string {
+  if (!liveIds || !adId || normPlatform(platform) !== 'facebook' || liveIds.has(adId)) return name
+  return `[OFF] ${name}`
+}
+
+async function liveMetaAdIds(clientId: string): Promise<Set<string> | null> {
+  try {
+    const { rows } = await db.query<{ config: Record<string, string> }>(
+      `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
+      [clientId]
+    )
+    const ids = new Set<string>()
+    for (const r of rows) {
+      if (!r.config?.access_token || !r.config?.ad_account_id) continue
+      for (const a of await fetchFacebookActiveAds(r.config.access_token, r.config.ad_account_id)) ids.add(a.adId)
+    }
+    return ids
+  } catch {
+    return null
+  }
+}
 
 export async function buildDailyBrief(
   clientId: string,
@@ -258,10 +284,11 @@ export async function buildDailyBrief(
     blocks.push(section(`*:dart: Ads to look at*\n${ads.map((a) => `• \`${esc(a.name.trim())}\` · ${esc(a.note.trim())}`).join('\n')}`))
     text.push('Ads to look at', ...ads.map((a) => `- ${a.name}: ${a.note}`), '')
   }
+  const liveIds = await liveMetaAdIds(clientId)
   const adRows = [...perf.ads.values()].map((e) => {
     const revenue = revenueOf(e)
     return {
-      name: e.adName ?? e.adId ?? '(unnamed ad)',
+      name: chartAdName(e.adName ?? e.adId ?? '(unnamed ad)', e.platform, e.adId, liveIds),
       spend: e.spend,
       roas: roasOf(e),
       profit: computeTrueProfit(client, revenue, e.spend, Math.round(salesOf(e))).trueProfit,

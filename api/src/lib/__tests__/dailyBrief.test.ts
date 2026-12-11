@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
 
-import { arrow, esc, money, validateBriefInput } from '../dailyBrief'
+import { arrow, chartAdName, esc, money, validateBriefInput } from '../dailyBrief'
 
 describe('daily brief helpers', () => {
   it('arrows: up, down, flat, and nothing when there is no comparison', () => {
@@ -32,5 +32,14 @@ describe('daily brief helpers', () => {
     expect(validateBriefInput({ todo: Array.from({ length: 20 }, () => ({ who: 'a', text: 'b' })) })).toBeNull()
     expect(validateBriefInput({ ads: [{ name: 'x', note: 'y'.repeat(301) }] })).not.toBeNull()
     expect(validateBriefInput({ headline: 'h'.repeat(201) })).not.toBeNull()
+  })
+
+  it('tags Meta ads that are off now in the ads chart', () => {
+    const live = new Set(['111'])
+    expect(chartAdName('VSU_UGC', 'facebook_ads', '222', live)).toBe('[OFF] VSU_UGC')
+    expect(chartAdName('Retargeting_Static', 'facebook', '111', live)).toBe('Retargeting_Static')
+    expect(chartAdName('VSU_UGC', 'facebook_ads', '222', null)).toBe('VSU_UGC')
+    expect(chartAdName('Search_Brand', 'google_ads', '333', live)).toBe('Search_Brand')
+    expect(chartAdName('No_Id', 'facebook_ads', null, live)).toBe('No_Id')
   })
 })

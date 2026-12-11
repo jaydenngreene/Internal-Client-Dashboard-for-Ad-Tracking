@@ -328,7 +328,19 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   if (!plan.plan) return fail(`No plan: ${plan.inputs.notes.join(' ')}`)
   const p = plan.plan
   const weekly = p.weekly ?? p.tooLow!.biweekly
-  if (!p.weekly) warnings.push(`Budget is too low for weekly testing: this batch should run every two weeks (or raise the test budget to $${p.tooLow!.budgetFor2x3Weekly}).`)
+  if (!p.weekly) {
+    // Too low for weekly testing (Step 1): 2 angles x 3 ads every two weeks,
+    // enforced here so no one has to remember the cadence. A redo shares its
+    // batch's launch date, so the same date never counts as too soon.
+    warnings.push(`Budget is too low for weekly testing, so this client tests 2 angles x 3 ads every two weeks. Weekly needs a test budget of $${p.tooLow!.budgetFor2x3Weekly}/month.`)
+    const { rows: recent } = await db.query<{ launch_date: string }>(
+      `SELECT DISTINCT launch_date::text AS launch_date FROM creative_adsets
+       WHERE client_id = $1 AND kind = 'test' AND status <> 'rejected' AND audience = $2
+         AND launch_date <> $3::date AND ABS(launch_date - $3::date) < 14`,
+      [clientId, b.audience, b.launch_date]
+    )
+    if (recent.length) errors.push(`This client tests every two weeks, and a batch already launches ${recent[0].launch_date}. The next batch can launch 14 days after it.`)
+  }
 
   const totalAds = b.adsets.reduce((n, a) => n + (a.ads?.length ?? 0), 0)
   const capacity = Math.max(p.weeklyCapacity, weekly.total)

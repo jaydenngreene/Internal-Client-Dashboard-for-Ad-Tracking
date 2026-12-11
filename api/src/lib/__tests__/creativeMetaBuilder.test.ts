@@ -33,7 +33,10 @@ describe('Meta builder', () => {
   it('creative: the link tags on every ad, enhancements off, story image on stories and reels', () => {
     const c = creativeParams(ctx, { name: 'n', primaryText: 'p', headline: 'h', description: 'd', link: 'https://x.com/', feedHash: 'F', storyHash: 'S' }) as any
     expect(c.url_tags).toBe(STANDARD_URL_TAGS)
-    expect(c.degrees_of_freedom_spec.creative_features_spec.standard_enhancements.enroll_status).toBe('OPT_OUT')
+    const feats = c.degrees_of_freedom_spec.creative_features_spec
+    expect(feats.standard_enhancements).toBeUndefined()
+    expect(feats.image_touchups).toEqual({ enroll_status: 'OPT_OUT' })
+    expect(Object.values(feats).every((v: any) => v.enroll_status === 'OPT_OUT')).toBe(true)
     const story = c.asset_feed_spec.asset_customization_rules.find((r: any) => r.image_label.name === 'kado_story')
     expect(story.customization_spec.instagram_positions).toEqual(['story', 'reels'])
     expect(c.asset_feed_spec.bodies).toHaveLength(1)

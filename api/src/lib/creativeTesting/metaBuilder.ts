@@ -149,6 +149,21 @@ export function adsetParams(ctx: BuildContext, a: { name: string; campaignId: st
   }
 }
 
+/**
+ * Advantage+ creative enhancements, each turned off by name. Meta retired the
+ * single standard_enhancements switch (v22+, enforced on v21 too as of
+ * 2026-12-11); every name here was accepted by Meta in a validate-only check
+ * that day. If Meta adds a new one it defaults per account, so check this list
+ * when Meta announces new enhancements.
+ */
+export const CREATIVE_FEATURES_OFF = [
+  'image_touchups', 'image_brightness_and_contrast', 'image_templates', 'image_uncrop', 'image_animation', 'image_background_gen',
+  'adapt_to_placement', 'add_text_overlay', 'text_optimizations', 'text_translation', 'description_automation', 'enhance_cta',
+  'inline_comment', 'reveal_details_over_time', 'show_summary', 'show_destination_blurbs', 'media_type_automation', 'multi_photo_to_video',
+  'site_extensions', 'product_extensions', 'product_metadata_automation', 'standard_enhancements_catalog', 'profile_card',
+  'local_store_extension', 'creative_stickers', 'video_auto_crop', 'hide_price',
+] as const
+
 export interface CreativeInput {
   name: string
   primaryText: string
@@ -196,7 +211,7 @@ export function creativeParams(ctx: BuildContext, c: CreativeInput): Params {
       ],
     },
     // One primary text / headline / description, exactly as approved: no Advantage+ creative changes.
-    degrees_of_freedom_spec: { creative_features_spec: { standard_enhancements: { enroll_status: 'OPT_OUT' } } },
+    degrees_of_freedom_spec: { creative_features_spec: Object.fromEntries(CREATIVE_FEATURES_OFF.map((f) => [f, { enroll_status: 'OPT_OUT' }])) },
     url_tags: ctx.urlTags,
   }
 }

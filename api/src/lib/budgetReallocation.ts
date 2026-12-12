@@ -15,7 +15,8 @@ import {
 } from './recommendations/performance'
 import { getClientTarget, ClientTarget, revenueBelowBaseline } from './recommendations/targets'
 import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor, pairVerdict, PairVerdict } from './recommendations/rules'
-import { cpaOf } from './recommendations/performance'
+import { cpaOf, roasOf } from './recommendations/performance'
+import { raiseReason, RaiseEvidence } from './recommendations/raiseCard'
 
 // Budget recommendations, rebuilt (2026-12-04). The old version only ever
 // compared a client's single best and single worst campaign over 7 days of
@@ -39,7 +40,7 @@ interface Candidate {
   verdict: BudgetVerdict
 }
 
-function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null): string {
+function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null, raise?: Omit<RaiseEvidence, 'name'>): string {
   const name = c.level === 'campaign' ? c.entity.campaignName ?? c.entity.campaignId : c.entity.adsetName ?? c.entity.adsetId
   const pct = Math.round(c.verdict.step * 100)
   const evidence =
@@ -50,6 +51,7 @@ function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | nu
     revenueBelowBaseline(target) && target.revenuePace30d !== null && target.baselineMonthlyRevenue !== null
       ? ` Revenue is pacing $${Math.round(target.revenuePace30d).toLocaleString('en-US')}/mo vs. a $${Math.round(target.baselineMonthlyRevenue).toLocaleString('en-US')} baseline; scaling winners helps close that gap.`
       : ''
+  if (c.verdict.action === 'increase' && raise) return raiseReason({ name: name ?? '', ...raise }, c.verdict, target, currentDaily) + (pace ? `\n•${pace}` : '')
   return c.verdict.action === 'increase'
     ? `${name} is beating target with steady CPA. Raise its daily budget ${pct}%. ${evidence}${budget}${pace}`
     : `${name} is below target on both windows. Cut its daily budget ${pct}%. ${evidence}${budget}`
@@ -80,9 +82,11 @@ export async function detectReallocationOpportunities(): Promise<number> {
     const tz = await getClientTimezone(clientId)
     const long = clientWindow(RULES.longDays, tz)
     const recent = clientWindow(RULES.recentDays, tz)
-    const [longPerf, recentPerf, target, costCtx, daysLive, integrations] = await Promise.all([
+    const last3 = clientWindow(RULES.paceDays, tz)
+    const [longPerf, recentPerf, last3Perf, target, costCtx, daysLive, integrations] = await Promise.all([
       getWindowPerformance(clientId, long.from, long.to),
       getWindowPerformance(clientId, recent.from, recent.to),
+      getWindowPerformance(clientId, last3.from, last3.to),
       getClientTarget(clientId),
       getCostContext(clientId),
       getDaysLiveMaps(clientId),
@@ -96,11 +100,11 @@ export async function detectReallocationOpportunities(): Promise<number> {
     const handled = await handledBudgetIds(clientId) // changed or answered this week: leave it alone
     const configByPlatform = new Map(integrations.rows.map((r) => [r.platform, r.config]))
 
-    const judge = (e: EntityPerf, r: EntityPerf | undefined, days: number): BudgetVerdict | null => {
+    const judge = (e: EntityPerf, r: EntityPerf | undefined, l3: EntityPerf | undefined, days: number): BudgetVerdict | null => {
       if (!r || r.spend <= 0) return null
       const gate = evaluateGate(costCtx, 'campaign', days, e.spend, Math.round(e.tracedSales))
       if (!gate.passed) return null
-      const v = budgetVerdict(e, r, target, gate.spendThreshold)
+      const v = budgetVerdict(e, r, target, gate.spendThreshold, l3)
       // Revenue floor: no cuts on anything still making money while revenue
       // is pacing below the brand's baseline (rules.ts).
       if (v?.action === 'decrease' && holdForRevenueFloor(v.longRoas, target)) return null
@@ -113,7 +117,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
     for (const [cKey, camp] of longPerf.campaigns) {
       if (!camp.campaignId) continue
       if (isOff(live, 'campaigns', camp.platform, camp.campaignId)) continue // nothing running in it
-      const campVerdict = judge(camp, recentPerf.campaigns.get(cKey), daysLive.campaigns.get(cKey) ?? 0)
+      const campVerdict = judge(camp, recentPerf.campaigns.get(cKey), last3Perf.campaigns.get(cKey), daysLive.campaigns.get(cKey) ?? 0)
       const setVerdicts: Candidate[] = []
       const campSets: Array<{ set: EntityPerf; recent: EntityPerf; days: number }> = []
       for (const [sKey, set] of longPerf.adsets) {
@@ -121,7 +125,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
         if (isOff(live, 'adsets', set.platform, set.adsetId)) continue
         const r = recentPerf.adsets.get(sKey)
         if (r && r.spend > 0) campSets.push({ set, recent: r, days: daysLive.adsets.get(sKey) ?? 0 })
-        const v = judge(set, r, daysLive.adsets.get(sKey) ?? 0)
+        const v = judge(set, r, last3Perf.adsets.get(sKey), daysLive.adsets.get(sKey) ?? 0)
         if (v && r) setVerdicts.push({ entity: set, recent: r, level: 'adset', verdict: v })
       }
       if (!campVerdict && setVerdicts.length === 0 && campSets.length < 2) continue
@@ -161,7 +165,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
             if (!gate.passed) continue
             for (const B of campSets) {
               if (A === B) continue
-              const v = pairVerdict(A.set, A.recent, B.set, B.recent, target, gate.spendThreshold)
+              const v = pairVerdict(A.set, A.recent, B.set, B.recent, target, gate.spendThreshold, last3Perf.adsets.get(B.set.key))
               if (!v || (best && v.b.recentRoas / Math.max(v.a.recentRoas, 0.01) <= best.v.b.recentRoas / Math.max(best.v.a.recentRoas, 0.01))) continue
               const [aDaily, bDaily] = [await budgetOf(A.set.adsetId!), await budgetOf(B.set.adsetId!)]
               if (aDaily === null || bDaily === null) continue
@@ -172,6 +176,29 @@ export async function detectReallocationOpportunities(): Promise<number> {
         }
       } catch (err) {
         console.warn(`[budget-recs] budget lookup failed for campaign ${camp.campaignId}:`, err instanceof Error ? err.message : err)
+      }
+    }
+
+    // Ads with an open tired-creative flag, for the raise cards.
+    const { rows: tiredRows } = await db.query<{ ad_id: string }>(
+      `SELECT ad_id FROM creative_fatigue_signals WHERE client_id = $1 AND status = 'active'`,
+      [clientId]
+    )
+    const tired = new Set(tiredRows.map((t) => t.ad_id))
+    const evidenceFor = (c: Candidate): Omit<RaiseEvidence, 'name'> => {
+      const mine = [...recentPerf.ads.entries()].filter(([, a]) =>
+        a.platform === c.entity.platform && a.spend > 0 && !isOff(live, 'ads', a.platform, a.adId) &&
+        (c.level === 'adset' ? a.adsetId === c.entity.adsetId : a.campaignId === c.entity.campaignId)
+      )
+      return {
+        long: c.entity,
+        recent: c.recent,
+        last3: (c.level === 'adset' ? last3Perf.adsets : last3Perf.campaigns).get(c.entity.key) ?? null,
+        ads: mine.map(([k, a]) => {
+          const l = last3Perf.ads.get(k)
+          return { name: a.adName ?? a.adId ?? 'unnamed ad', spend: a.spend, roas7: roasOf(a), roas3: l ? roasOf(l) : null, spend3: l?.spend ?? 0 }
+        }),
+        tired: mine.filter(([, a]) => a.adId && tired.has(a.adId)).map(([, a]) => a.adName ?? a.adId!),
       }
     }
 
@@ -228,7 +255,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
           target.targetRoas,
           target.source,
           c.verdict.confidence,
-          reasonFor(c, target, c.currentDaily),
+          reasonFor(c, target, c.currentDaily, isIncrease ? evidenceFor(c) : undefined),
         ]
       )
       if (rows[0]?.inserted) created++

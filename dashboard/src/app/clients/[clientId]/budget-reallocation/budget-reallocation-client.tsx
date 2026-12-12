@@ -119,7 +119,7 @@ function PairCard({ item, clientId }: { item: BudgetReallocationSuggestion; clie
             <ConfidenceBadge confidence={item.confidence} />
           </div>
         </div>
-        <p className="text-sm text-foreground/90">{item.reasoning}</p>
+        <p className="whitespace-pre-line text-sm text-foreground/90">{item.reasoning}</p>
         <PairSide item={item} side="from" clientId={clientId} />
         <PairSide item={item} side="to" clientId={clientId} />
         <RecommendationOutcome
@@ -188,7 +188,7 @@ function SuggestionCard({ item, clientId }: { item: BudgetReallocationSuggestion
           </div>
         </div>
 
-        <p className="text-sm text-foreground/90">{item.reasoning}</p>
+        <p className="whitespace-pre-line text-sm text-foreground/90">{item.reasoning}</p>
 
         {!isShift && (
           <div className="grid grid-cols-3 gap-2 text-xs">

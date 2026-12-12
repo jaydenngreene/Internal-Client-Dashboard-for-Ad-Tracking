@@ -35,6 +35,15 @@ export const RULES = {
   scaleStepHigh: 0.2,
   scaleStepMedium: 0.15,
   reduceStep: 0.2,
+  // 3-day brake on raises (2026-12-12, Jayden). 14 and 7 days decide whether
+  // it's a winner; the last 3 only decide whether now is a bad time to add
+  // money. 3 days is a handful of sales, so it never cuts or pauses anything:
+  // under target = a small raise, under half of target = wait and look again
+  // tomorrow. Ignored until it has spent this many target-CPAs in the 3 days.
+  paceDays: 3,
+  paceMinCpaMultiples: 3,
+  paceWaitBelow: 0.5,
+  scaleStepSlow: 0.1,
   // Keep bar (2026-12-12, same for every client): 2.50x or better over the last
   // 7 days is making money, so it's never paused or cut, even when the client's
   // own target is far higher. The morning brief reads this number from Kado
@@ -80,12 +89,26 @@ export function shouldPause(long: EntityPerf, recent: EntityPerf, target: Client
   return { confidence: high ? 'high' : 'medium', longRoas, recentRoas }
 }
 
+/** on = at target, slow = under it, wait = under half of it, unknown = too little spend to say. */
+export type Pace = 'on' | 'slow' | 'wait' | 'unknown'
+
+export function raisePace(last3: EntityPerf | null | undefined, target: ClientTarget, gateSpendThreshold: number): Pace {
+  if (!last3 || target.targetRoas === null) return 'unknown'
+  if (last3.spend <= 0 || last3.spend < minSpend(target, RULES.paceMinCpaMultiples, gateSpendThreshold)) return 'unknown'
+  const roas = roasOf(last3) ?? 0
+  if (roas >= target.targetRoas) return 'on'
+  return roas < target.targetRoas * RULES.paceWaitBelow ? 'wait' : 'slow'
+}
+
 export interface BudgetVerdict extends Verdict {
   action: 'increase' | 'decrease'
   step: number // fraction of current daily budget, e.g. 0.2
+  pace?: Pace // raises only: how the last 3 days look
 }
 
-export function budgetVerdict(long: EntityPerf, recent: EntityPerf, target: ClientTarget, gateSpendThreshold: number): BudgetVerdict | null {
+export function budgetVerdict(
+  long: EntityPerf, recent: EntityPerf, target: ClientTarget, gateSpendThreshold: number, last3?: EntityPerf | null
+): BudgetVerdict | null {
   if (target.targetRoas === null) return null
   const longRoas = roasOf(long)
   const recentRoas = roasOf(recent)
@@ -101,8 +124,11 @@ export function budgetVerdict(long: EntityPerf, recent: EntityPerf, target: Clie
     const longCpa = cpaOf(long)
     const recentCpa = cpaOf(recent)
     if (longCpa !== null && recentCpa !== null && recentCpa > longCpa * RULES.scaleMaxCpaDrift) return null
+    const pace = raisePace(last3, target, gateSpendThreshold)
+    if (pace === 'wait') return null
+    if (pace === 'slow') return { action: 'increase', step: RULES.scaleStepSlow, confidence: 'medium', longRoas, recentRoas, pace }
     const high = longRoas >= target.targetRoas * 1.5 && salesOf(long) >= 10
-    return { action: 'increase', step: high ? RULES.scaleStepHigh : RULES.scaleStepMedium, confidence: high ? 'high' : 'medium', longRoas, recentRoas }
+    return { action: 'increase', step: high ? RULES.scaleStepHigh : RULES.scaleStepMedium, confidence: high ? 'high' : 'medium', longRoas, recentRoas, pace }
   }
 
   // Cut back.
@@ -165,7 +191,8 @@ export interface PairVerdict {
 }
 
 export function pairVerdict(
-  aLong: EntityPerf, aRecent: EntityPerf, bLong: EntityPerf, bRecent: EntityPerf, target: ClientTarget, gateSpendThreshold: number
+  aLong: EntityPerf, aRecent: EntityPerf, bLong: EntityPerf, bRecent: EntityPerf, target: ClientTarget, gateSpendThreshold: number,
+  bLast3?: EntityPerf | null
 ): PairVerdict | null {
   if (target.targetRoas === null) return null
   const aL = roasOf(aLong), aR = roasOf(aRecent), bL = roasOf(bLong), bR = roasOf(bRecent)
@@ -183,12 +210,14 @@ export function pairVerdict(
     bRc !== null && (aRc === null || bRc < aRc) &&
     bRecent.spend < aRecent.spend
   if (!aSlipping || !bClimbing) return null
+  const pace = raisePace(bLast3, target, gateSpendThreshold)
+  if (pace === 'wait') return null
 
   const aBelow = aR < target.targetRoas * tolerance(target)
   const bStrong = bR >= target.targetRoas * RULES.scaleLongMultiple
   return {
     fromStep: aBelow ? RULES.reduceStep : RULES.scaleStepMedium,
-    toStep: bStrong ? RULES.scaleStepHigh : RULES.scaleStepMedium,
+    toStep: pace === 'slow' ? RULES.scaleStepSlow : bStrong ? RULES.scaleStepHigh : RULES.scaleStepMedium,
     confidence: aBelow && bStrong ? 'high' : 'medium',
     a: { longRoas: aL, recentRoas: aR, longCpa: aLc, recentCpa: aRc, recentSpend: aRecent.spend },
     b: { longRoas: bL, recentRoas: bR, longCpa: bLc, recentCpa: bRc, recentSpend: bRecent.spend },

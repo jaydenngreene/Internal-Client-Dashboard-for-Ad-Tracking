@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildEntities, applyBlend, SpendRow, RevenueRow, EntityPerf, roasOf } from '../performance'
 import { breakEvenRoas, resolveTarget, ClientTarget, HistoryWindow, pickBaseline, revenueBelowBaseline } from '../targets'
-import { shouldPause, budgetVerdict, isKeeper, outcomeVerdict, holdForRevenueFloor } from '../rules'
+import { shouldPause, budgetVerdict, isKeeper, raisePace, outcomeVerdict, holdForRevenueFloor } from '../rules'
 
 const spend = (o: Partial<SpendRow>): SpendRow => ({
   platform: 'facebook_ads',
@@ -201,6 +201,31 @@ describe('budgetVerdict', () => {
   })
   it('cuts a loser with enough spend', () => {
     expect(budgetVerdict(entity(500, 400, 5), entity(250, 180, 2), target, 90)?.action).toBe('decrease')
+  })
+})
+
+describe('3-day brake on raises', () => {
+  // Target 2x / $30 CPA. A clear winner: 3.2x over 14 days, 3x over 7.
+  const win = (last3?: EntityPerf) => budgetVerdict(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90, last3)
+  it('full raise when the last 3 days are on target', () => {
+    expect(win(entity(200, 500, 7))).toMatchObject({ action: 'increase', step: 0.2, pace: 'on' })
+  })
+  it('10% only when they slowed but are at least half of target', () => {
+    expect(win(entity(200, 300, 4))).toMatchObject({ action: 'increase', step: 0.1, pace: 'slow' })
+    expect(win(entity(200, 200, 3))?.pace).toBe('slow') // exactly half
+  })
+  it('waits on a winner with no sales in 3 days, and never turns that into a cut or pause', () => {
+    const dead = entity(200, 0, 0)
+    expect(win(dead)).toBeNull()
+    expect(raisePace(dead, target, 90)).toBe('wait')
+    expect(shouldPause(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90)).toBeNull()
+  })
+  it('ignores the 3 days when they have too little spend to judge', () => {
+    expect(win(entity(80, 0, 0))).toMatchObject({ step: 0.2, pace: 'unknown' }) // under 3 x $30
+    expect(win()).toMatchObject({ step: 0.2, pace: 'unknown' })
+  })
+  it('does not make a raise out of 3 hot days', () => {
+    expect(budgetVerdict(entity(1000, 2100, 20), entity(500, 1050, 10), target, 90, entity(200, 1500, 9))).toBeNull()
   })
 })
 

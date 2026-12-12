@@ -49,6 +49,13 @@ describe('budget raise buttons', () => {
   })
 })
 
+describe('a slowed-down winner', () => {
+  it('only offers +10%', () => {
+    const [, actions] = recBlocks({ kind: 'b', id, adName: 'Winter_Creatives', why: 'w', dailyBudget: 24, step: 0.1 }) as any[]
+    expect(actions.elements.map((b: any) => b.text.text)).toEqual(['+10% (+$2.40)', 'Dismiss'])
+  })
+})
+
 describe('budget cut and paired shift buttons', () => {
   it('cuts ask "Are you sure you want to take $X a day off <name>?"', () => {
     const [, actions] = recBlocks({ kind: 'd', id, adName: 'BB4U_Old', why: 'ROAS 1.1x', dailyBudget: 50 }) as any[]

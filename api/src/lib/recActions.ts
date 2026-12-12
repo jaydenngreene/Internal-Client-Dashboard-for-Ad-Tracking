@@ -302,6 +302,8 @@ export interface RecItem {
   keep?: boolean
   /** Budget recs: today's daily budget, for the dollar amounts on the buttons. */
   dailyBudget?: number | null
+  /** Budget raises: the step Kado suggests. At 10% (the last 3 days slowed down) it's the only one offered. */
+  step?: number | null
   /** Paired shift: ad set A (cut) and ad set B (raise); a side already decided in Kado is left out. */
   pair?: {
     campaign: string | null
@@ -311,10 +313,11 @@ export interface RecItem {
 }
 
 /** -10/-15/-20% or +10/+15/+20% with the dollars; each asks "Are you sure you want to ...?" Yes / No. */
-function stepButtons(kind: RecKind, id: string, side: Side, name: string, daily: number | null): unknown[] {
+function stepButtons(kind: RecKind, id: string, side: Side, name: string, daily: number | null, suggested: number | null = null): unknown[] {
   const up = side === 'to'
   const sign = up ? '+' : '-'
-  return BUDGET_STEPS.map((pct) => {
+  const steps = up && suggested !== null && suggested <= 0.1 ? BUDGET_STEPS.slice(0, 1) : BUDGET_STEPS
+  return steps.map((pct) => {
     const amt = daily !== null ? Math.round(daily * pct) / 100 : null
     const ask =
       amt === null
@@ -347,7 +350,7 @@ function budgetBlocks(r: RecItem): unknown[] {
     {
       type: 'actions',
       block_id: `recact:${r.kind}:${r.id}`,
-      elements: [...stepButtons(r.kind, r.id, up ? 'to' : 'from', r.adName, b), { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') }],
+      elements: [...stepButtons(r.kind, r.id, up ? 'to' : 'from', r.adName, b, r.step ?? null), { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') }],
     },
   ]
 }
@@ -365,7 +368,7 @@ function pairBlocks(r: RecItem): unknown[] {
       {
         type: 'actions',
         block_id: `recact:s:${r.id}:${sd}`,
-        elements: [...stepButtons('s', r.id, sd, x.name, x.daily), { type: 'button', action_id: `${REC_PREFIX}:keep:s:${r.id}:${sd}`, value: r.id, text: plain('Keep as is') }],
+        elements: [...stepButtons('s', r.id, sd, x.name, x.daily, x.suggested), { type: 'button', action_id: `${REC_PREFIX}:keep:s:${r.id}:${sd}`, value: r.id, text: plain('Keep as is') }],
       },
     ]
   }
@@ -447,7 +450,7 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
         }
       }
       const sd = sideOf(r, r.kind === 'increase' ? 'to' : 'from')
-      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised }
+      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised, step: n(r.step_percent) }
     }),
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
     ...f.map((r) => {

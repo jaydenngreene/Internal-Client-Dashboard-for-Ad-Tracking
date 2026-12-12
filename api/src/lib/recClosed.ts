@@ -2,7 +2,8 @@ import { db } from '../db'
 import { getDailyBudgetBase } from './adBudget'
 import { budgetMoved } from './handled'
 import { getLiveMeta, isOff } from './liveAds'
-import { isKeeper, RULES } from './recommendations/rules'
+import { clientWindow, getClientTimezone, getWindowPerformance, roasOf } from './recommendations/performance'
+import { isKeeper, raisePace, RULES } from './recommendations/rules'
 import { getClientTarget } from './recommendations/targets'
 import type { RecKind } from './recActions'
 
@@ -57,6 +58,16 @@ export async function explainClosed(kind: RecKind, id: string): Promise<string> 
       const was = Number(r.current_daily_budget)
       if (now !== null && budgetMoved(was, now)) {
         return `${closed}: the budget is $${now.toFixed(2)}/day now, not the $${was.toFixed(2)} it was based on. Nothing was changed this time.`
+      }
+    }
+
+    if (kind === 'b') {
+      const target = await getClientTarget(r.client_id)
+      const w = clientWindow(RULES.paceDays, await getClientTimezone(r.client_id))
+      const perf = await getWindowPerformance(r.client_id, w.from, w.to)
+      const e = [...(r.level === 'adset' ? perf.adsets : perf.campaigns).values()].find((x) => (r.level === 'adset' ? x.adsetId : x.campaignId) === ids[0])
+      if (e && raisePace(e, target, Infinity) === 'wait') {
+        return `${closed}: the last 3 days dropped to ${(roasOf(e) ?? 0).toFixed(2)}x ROAS, under half of target, so it's waiting before adding money. Leave it on; the raise comes back if it recovers. Nothing was changed.`
       }
     }
 

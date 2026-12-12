@@ -100,7 +100,7 @@ async function save(id: string, fields: Record<string, unknown>) {
   await db.query(`UPDATE ica_runs SET ${[...sets, 'updated_at = NOW()'].join(', ')} WHERE id = $1`, [id, ...vals])
 }
 
-function formUrl(token: string): string {
+export function formUrl(token: string): string {
   return `${process.env.DASHBOARD_URL ?? 'http://localhost:3000'}/ica/${token}`
 }
 

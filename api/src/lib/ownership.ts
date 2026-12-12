@@ -116,6 +116,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/creative-testing/preview': 'client',
   '/clients/:id/setup': 'client',
   '/clients/:id/setup/recheck': 'client',
+  '/clients/:id/slack-channels': 'client',
   '/clients/:id/setup/items/:key': 'client',
   '/clients/:id/incrementality-tests': 'client',
   '/clients/:id/creative-fatigue': 'client',

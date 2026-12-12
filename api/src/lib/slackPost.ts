@@ -17,7 +17,28 @@ export const SLACK_COLORS = {
 } as const
 // Client-facing messages are never colored (see slackUpdates.ts).
 
+/**
+ * POST a message to a Slack webhook URL, or (2026-12-11) to a channel by id
+ * when the "url" is `slack-channel:<id>` (channels Kado built itself: Slack
+ * apps can't create webhooks, so those are posted with Kado's bot).
+ */
+export async function slackSend(url: string, body: Record<string, unknown>): Promise<Response> {
+  if (url.startsWith('slack-channel:')) {
+    const token = process.env.KADO_SLACK_BOT_TOKEN
+    if (!token) return new Response('KADO_SLACK_BOT_TOKEN not set', { status: 500 })
+    const res = await fetch('https://slack.com/api/chat.postMessage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ unfurl_links: false, unfurl_media: false, ...body, channel: url.slice('slack-channel:'.length) }),
+    })
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    return j.ok ? new Response('ok', { status: 200 }) : new Response(j.error ?? `HTTP ${res.status}`, { status: 400 })
+  }
+  return send(url, body)
+}
+
 async function send(url: string, body: Record<string, unknown>): Promise<Response> {
+  if (url.startsWith('slack-channel:')) return slackSend(url, body)
   return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

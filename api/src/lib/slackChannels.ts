@@ -1,0 +1,172 @@
+import { db } from '../db'
+
+// Client Slack channels, built by Kado (2026-12-11). Every client gets:
+//   gcg-<brand>     private, GCG team only: briefs, alerts, approvals
+//   client-<brand>  private, shared with the client (added as a guest by hand;
+//                   Slack has no API for guest invites on Pro)
+// New clients get them when they're added to Kado; existing clients through
+// the backfill. If a channel with that name already exists (the GCG Ops bot
+// on the website makes the same two at "Contract Signed"), Kado reuses it
+// instead of making a "-2" copy; Kado must be in it (/invite @Kado) to see a
+// private channel someone else made. Kado posts by channel id with its bot
+// (Slack apps can't create webhooks), see slackPost.ts.
+//
+// Kado app scopes needed: channels:read, groups:read, channels:manage,
+// groups:write, channels:join, chat:write, pins:write, users:read,
+// users:read.email.
+
+export const SLACK_CHANNEL_PREFIX = 'slack-channel:'
+
+export class SlackError extends Error {
+  constructor(public method: string, public slackError: string) {
+    super(`Slack ${method} failed: ${slackError}`)
+  }
+}
+
+export async function slackCall(method: string, params: Record<string, unknown>, form = false): Promise<Record<string, any>> {
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token) throw new SlackError(method, 'KADO_SLACK_BOT_TOKEN not set')
+  const res = form
+    ? await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params as Record<string, string>)}`, { headers: { Authorization: `Bearer ${token}` } })
+    : await fetch(`https://slack.com/api/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(params),
+      })
+  const json = (await res.json().catch(() => ({}))) as Record<string, any>
+  if (!json.ok) throw new SlackError(method, json.error ?? `HTTP ${res.status}`)
+  return json
+}
+
+/** "Nothing But Buckets" -> "nothing-but-buckets" (Slack: lowercase, max 80, no spaces/periods). */
+export function brandSlug(name: string): string {
+  return name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70) || 'client'
+}
+
+interface Channel { id: string; name: string; is_private: boolean; is_member: boolean }
+
+async function allChannels(): Promise<Channel[]> {
+  const out: Channel[] = []
+  let cursor = ''
+  for (let i = 0; i < 20; i++) {
+    const r = await slackCall('conversations.list', { types: 'public_channel,private_channel', exclude_archived: 'true', limit: '1000', ...(cursor ? { cursor } : {}) }, true)
+    out.push(...(r.channels as Channel[]))
+    cursor = (r.response_metadata?.next_cursor ?? '').trim()
+    if (!cursor) break
+  }
+  return out
+}
+
+export type EnsureResult =
+  | { status: 'created' | 'found'; id: string; name: string }
+  | { status: 'webhook'; name: string } // already posting there through a webhook: left alone
+  | { status: 'needs_invite'; name: string } // exists (private, made by someone else) and Kado isn't in it
+
+/** Find a channel by exact name, or create it. Never makes "-2" copies. */
+export async function ensureChannel(name: string, isPrivate: boolean, known?: Channel[]): Promise<EnsureResult> {
+  const list = known ?? (await allChannels())
+  // Exact name first, then the same letters ignoring hyphens ("dwappeal" = "dw-appeal").
+  const norm = (n: string) => n.replace(/[^a-z0-9]/g, '')
+  const hit = list.find((c) => c.name === name) ?? list.find((c) => norm(c.name) === norm(name))
+  if (hit) {
+    if (!hit.is_member && !hit.is_private) await slackCall('conversations.join', { channel: hit.id })
+    return { status: 'found', id: hit.id, name: hit.name }
+  }
+  try {
+    const r = await slackCall('conversations.create', { name, is_private: isPrivate })
+    return { status: 'created', id: r.channel.id, name }
+  } catch (err) {
+    // A private channel Kado can't see already has this name.
+    if (err instanceof SlackError && err.slackError === 'name_taken') return { status: 'needs_invite', name }
+    throw err
+  }
+}
+
+/** Workspace owners/admins (always in client channels) and other bots worth inviting (GCG Ops). */
+async function teamAndBots(): Promise<{ admins: string[]; gcgOpsBot: string | null }> {
+  const admins: string[] = []
+  let gcgOpsBot: string | null = null
+  let cursor = ''
+  for (let i = 0; i < 10; i++) {
+    const r = await slackCall('users.list', { limit: '200', ...(cursor ? { cursor } : {}) }, true)
+    for (const u of r.members as { id: string; is_owner?: boolean; is_admin?: boolean; is_bot?: boolean; deleted?: boolean; real_name?: string; name?: string; profile?: { real_name?: string } }[]) {
+      if (u.deleted) continue
+      if (u.is_bot && /gcg ops/i.test(u.real_name ?? u.profile?.real_name ?? u.name ?? '')) gcgOpsBot = u.id
+      else if (!u.is_bot && (u.is_owner || u.is_admin) && u.id !== 'USLACKBOT') admins.push(u.id)
+    }
+    cursor = (r.response_metadata?.next_cursor ?? '').trim()
+    if (!cursor) break
+  }
+  return { admins, gcgOpsBot }
+}
+
+/** Slack ids of the Kado people assigned to this client (by their login email). */
+async function assignedSlackIds(clientId: string): Promise<string[]> {
+  const { rows } = await db.query<{ email: string }>(
+    `SELECT DISTINCT u.email FROM users u
+     WHERE u.email IS NOT NULL AND (
+       u.id IN (SELECT user_id FROM client_collaborators WHERE client_id = $1)
+       OR u.id IN (SELECT tm.user_id FROM team_members tm JOIN clients c ON c.owner_user_id = tm.owner_user_id WHERE c.id = $1 AND tm.all_clients)
+       OR u.id = (SELECT owner_user_id FROM clients WHERE id = $1))`,
+    [clientId]
+  )
+  const ids: string[] = []
+  for (const r of rows) {
+    try {
+      const u = await slackCall('users.lookupByEmail', { email: r.email }, true)
+      if (u.user?.id) ids.push(u.user.id)
+    } catch {
+      // not in Slack (yet)
+    }
+  }
+  return ids
+}
+
+async function invite(channel: string, users: string[]) {
+  const unique = [...new Set(users)].filter(Boolean)
+  if (!unique.length) return
+  try {
+    await slackCall('conversations.invite', { channel, users: unique.join(',') })
+  } catch (err) {
+    // already_in_channel for some is fine; others are reported but don't stop setup
+    if (!(err instanceof SlackError && ['already_in_channel', 'cant_invite_self'].includes(err.slackError))) console.warn('[slack-channels] invite', err)
+  }
+}
+
+export interface ClientChannelsResult {
+  team: EnsureResult
+  client: EnsureResult
+  notes: string[]
+}
+
+/** Make sure both channels exist, the right people are in them, and Kado posts there. */
+export async function ensureClientChannels(clientId: string): Promise<ClientChannelsResult> {
+  const { rows } = await db.query<{ name: string; slug: string | null; team_hook: string | null; client_hook: string | null }>(
+    `SELECT c.name, ci.config->>'slack_slug' AS slug, NULLIF(TRIM(ci.config->>'slack_webhook_url'), '') AS team_hook,
+            NULLIF(TRIM(ci.config->>'slack_client_webhook_url'), '') AS client_hook FROM clients c LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts' WHERE c.id = $1`,
+    [clientId]
+  )
+  if (!rows[0]) throw new Error('client not found')
+  const slug = rows[0].slug || brandSlug(rows[0].name)
+  const list = await allChannels()
+  // A side that already posts through a webhook has its channel: never make another.
+  const team: EnsureResult = rows[0].team_hook ? { status: 'webhook', name: `gcg-${slug}` } : await ensureChannel(`gcg-${slug}`, true, list)
+  const client: EnsureResult = rows[0].client_hook ? { status: 'webhook', name: `client-${slug}` } : await ensureChannel(`client-${slug}`, true, list)
+  const notes: string[] = []
+  const { admins, gcgOpsBot } = await teamAndBots()
+  const assigned = await assignedSlackIds(clientId)
+  if (team.status === 'created' || team.status === 'found') await invite(team.id, [...admins, ...assigned, ...(gcgOpsBot ? [gcgOpsBot] : [])])
+  if (client.status === 'created' || client.status === 'found') await invite(client.id, [...admins, ...(gcgOpsBot ? [gcgOpsBot] : [])])
+  for (const r of [team, client]) if (r.status === 'needs_invite') notes.push(`#${r.name} already exists but Kado isn't in it: type /invite @Kado in that channel, then run setup again.`)
+
+  // Save channel ids for posting (webhooks, if set, keep working and win).
+  const patch: Record<string, string> = { slack_slug: slug }
+  if (team.status === 'created' || team.status === 'found') patch.slack_team_channel_id = team.id
+  if (client.status === 'created' || client.status === 'found') patch.slack_client_channel_id = client.id
+  await db.query(
+    `INSERT INTO client_integrations (client_id, platform, config) VALUES ($1, 'alerts', $2::jsonb)
+     ON CONFLICT (client_id, platform) DO UPDATE SET config = client_integrations.config || EXCLUDED.config`,
+    [clientId, JSON.stringify(patch)]
+  )
+  return { team, client, notes }
+}

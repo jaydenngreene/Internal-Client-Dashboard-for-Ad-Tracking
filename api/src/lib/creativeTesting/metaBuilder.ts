@@ -1,3 +1,4 @@
+import { slackSend } from '../slackPost'
 import { db } from '../../db'
 import { addTodo, openTodoBlock } from '../briefTodos'
 import { SLACK_COLORS } from '../slackPost'
@@ -408,7 +409,7 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) return
   const send = (body: Record<string, unknown>) =>
-    fetch(cfg.teamUrl!, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unfurl_links: false, unfurl_media: false, ...body }) })
+    slackSend(cfg.teamUrl!, body)
 
   if (r.status === 'live') {
     const text = `:rocket: *Built in Meta: ${esc(a.name)}* (${a.client_name})\n${r.built.length} ads · $${(a.daily_budget ?? 0).toFixed(2)}/day · starts ${dayLabel(a.launch_date)} 12AM ET · tracking checked on every ad`

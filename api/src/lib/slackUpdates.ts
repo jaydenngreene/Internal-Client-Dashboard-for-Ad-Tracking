@@ -30,8 +30,9 @@ export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
   const c = rows[0]?.config ?? {}
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
   return {
-    teamUrl: str(c.slack_webhook_url),
-    clientUrl: str(c.slack_client_webhook_url),
+    // A webhook if one is set, otherwise the channel Kado built (posted by id, slackPost.ts).
+    teamUrl: str(c.slack_webhook_url) ?? (str(c.slack_team_channel_id) ? `slack-channel:${str(c.slack_team_channel_id)}` : null),
+    clientUrl: str(c.slack_client_webhook_url) ?? (str(c.slack_client_channel_id) ? `slack-channel:${str(c.slack_client_channel_id)}` : null),
     clientAutoSend: c.client_auto_send === true || c.client_auto_send === 'true',
   }
 }

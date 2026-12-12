@@ -1,3 +1,4 @@
+import { slackSend } from '../slackPost'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -225,15 +226,10 @@ export async function postWinners(clientId: string): Promise<number> {
     const w = await loadWinner(r.id)
     if (!w) continue
     const fallback = `Winner: ${w.concept_id}`
-    const res = await fetch(cfg.teamUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      // Buttons sit in top-level blocks (Slack sends them back on click); the green bar is a small attachment, like the approval posts.
-      body: JSON.stringify({
+    const res = await slackSend(cfg.teamUrl, {
         text: fallback, unfurl_links: false, unfurl_media: false, blocks: winnerBlocks(w),
         attachments: [{ color: SLACK_COLORS.win, fallback, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test winner · graduate to scale' }] }] }],
-      }),
-    })
+      })
     if (res.ok) {
       await db.query(`UPDATE creative_concepts SET winner_posted_at = NOW() WHERE id = $1`, [r.id])
       n++

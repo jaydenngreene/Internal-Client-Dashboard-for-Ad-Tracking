@@ -227,7 +227,7 @@ export async function agentRoutes(app: FastifyInstance) {
   app.get('/clients', async (_req, reply) => {
     const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean }>(
       `SELECT c.id, c.name, c.timezone,
-              NULLIF(TRIM(ci.config->>'slack_webhook_url'), '') IS NOT NULL AS has_team_channel
+              COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel
        FROM clients c
        LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
        ORDER BY c.name`
@@ -376,7 +376,7 @@ export async function agentRoutes(app: FastifyInstance) {
                                                             'message', message, 'created_at', created_at) ORDER BY created_at DESC), '[]'::json)
                    FROM tracking_health_signals t
                    WHERE t.client_id = c.id AND t.status = 'active' AND t.created_at > NOW() - INTERVAL '7 days') AS tracking_problems,
-                NULLIF(TRIM(ci.config->>'slack_webhook_url'), '') IS NOT NULL AS has_team_channel
+                COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel
          FROM clients c
          LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
          ORDER BY c.name`
@@ -391,7 +391,7 @@ export async function agentRoutes(app: FastifyInstance) {
     const v = validatePost(req.body)
     if (!v.ok) return reply.code(400).send({ error: v.error })
     const { teamUrl } = await getSlackConfig(req.params.id)
-    if (!teamUrl) return reply.code(409).send({ error: 'No team channel webhook set for this client' })
+    if (!teamUrl) return reply.code(409).send({ error: 'No team Slack channel set for this client' })
     await postColored(teamUrl, { color: v.color, title: v.title || undefined, body: v.body })
     return reply.send({ posted: 'team' })
   })
@@ -412,7 +412,7 @@ export async function agentRoutes(app: FastifyInstance) {
       }
       // Check the channel before saving any to-dos, so a 409 leaves nothing behind.
       const { teamUrl } = await getSlackConfig(req.params.id)
-      if (!teamUrl) return reply.code(409).send({ error: 'No team channel webhook set for this client' })
+      if (!teamUrl) return reply.code(409).send({ error: 'No team Slack channel set for this client' })
       const brief = await buildDailyBrief(req.params.id, req.body, { persist: true })
       if (!brief) return reply.code(404).send({ error: 'Client not found' })
       await postColored(teamUrl, {

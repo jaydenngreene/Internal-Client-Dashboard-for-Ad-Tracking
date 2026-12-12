@@ -1,3 +1,4 @@
+import { slackSend } from '../slackPost'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -291,17 +292,13 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
   for (const id of adsetIds) {
     const a = await loadApprovalAdset(id)
     if (!a || a.client_id !== clientId || a.status !== 'pending_approval') continue
-    const res = await fetch(cfg.teamUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const res = await slackSend(cfg.teamUrl, {
         unfurl_links: false,
         unfurl_media: false,
         text: `Creative test for approval: ${a.name}`,
         blocks: approvalBlocks(a),
         attachments: [{ color: SLACK_COLORS.creative, fallback: 'Creative test approval', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test · approve or reject' }] }] }],
-      }),
-    })
+      })
     if (!res.ok) throw new Error(`Slack approval post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
     posted++
   }

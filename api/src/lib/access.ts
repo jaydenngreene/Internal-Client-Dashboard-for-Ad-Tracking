@@ -82,6 +82,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/creative-fatigue/:id/dismiss': 'media_buyer',
   '/clients/:id/report-schedule': 'media_buyer',
   '/clients/:id/setup/recheck': 'media_buyer',
+  '/clients/:id/slack-channels': 'admin',
   '/clients/:id/setup/items/:key': 'media_buyer',
 
   // Media buying: acts on ad accounts, targets, goals, costs, tests, leads

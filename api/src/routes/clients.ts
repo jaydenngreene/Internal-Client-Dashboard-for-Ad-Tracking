@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { ensureClientChannels } from '../lib/slackChannels'
 import { db } from '../db'
 import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
@@ -102,6 +103,12 @@ export async function clientRoutes(app: FastifyInstance) {
       `INSERT INTO clients (name, pixel_key, timezone, niche, owner_user_id, attribution_model) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
       [name, pixelKey, timezone, niche, agency.ownerUserId, attributionModel]
     )
+    // 2026-12-11: build the client's Slack channels (gcg-<brand>, client-<brand>) in the background.
+    setImmediate(() => {
+      ensureClientChannels(rows[0].id)
+        .then((r) => req.log.info({ team: r.team.status, client: r.client.status, notes: r.notes }, 'slack channels set up'))
+        .catch((err) => req.log.warn({ err }, 'slack channel setup failed'))
+    })
     return reply.code(201).send(rows[0])
   })
 

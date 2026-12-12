@@ -27,6 +27,7 @@ import { reportRoutes } from './routes/reports'
 import { agentRoutes } from './routes/agents'
 import { slackInteractionRoutes } from './routes/slackInteractions'
 import { slackEventRoutes } from './routes/slackEvents'
+import { slackCommandRoutes } from './routes/slackCommands'
 import { campaignDetailRoutes } from './routes/campaignDetail'
 import { dniRoutes } from './routes/dni'
 import { callRoutes } from './routes/calls'
@@ -187,6 +188,8 @@ app.register(shopifyAppRoutes)
 // Slack clicks on morning-brief to-dos; verified by Slack signature.
 app.register(slackInteractionRoutes)
 app.register(slackEventRoutes)
+// /kado-ad slash command (video ads from Slack); verified by Slack signature.
+app.register(slackCommandRoutes)
 
 // Dashboard-called routes (login/register, the public share report) — kept on
 // the origin-restricted policy, unchanged from before this split.

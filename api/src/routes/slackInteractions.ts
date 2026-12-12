@@ -7,6 +7,8 @@ import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recA
 import { slackActor } from '../lib/budgetChanges'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
+import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
+import { openVideoAdForm, refreshVideoAdForm, submitVideoAd } from '../lib/videoAds/flow'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -40,7 +42,9 @@ interface SlackAttachment {
 interface InteractionPayload {
   type?: string
   trigger_id?: string
-  view?: { callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } }
+  view?: { id?: string; hash?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } }
+  channel?: { id?: string; name?: string }
+  container?: { channel_id?: string }
   user?: { id?: string; name?: string; username?: string }
   actions?: SlackAction[]
   response_url?: string
@@ -143,7 +147,33 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       return reply.send()
     }
 
+    // Video ad form (lib/videoAds): Slack field errors come back right away;
+    // the upload and build run afterwards and post in the channel.
+    if (payload.type === 'view_submission' && payload.view?.callback_id === VIDEO_VIEW) {
+      let errors: Record<string, string> | null
+      try {
+        errors = submitVideoAd({ ...payload.view, state: { values: (payload.view.state?.values ?? {}) as ViewState } }, userId)
+      } catch (err) {
+        console.error('[video-ad] submit failed', err)
+        errors = { ad_name: 'Kado hit an error. Try again in a minute.' }
+      }
+      return reply.send(errors ? { response_action: 'errors', errors } : undefined)
+    }
+
     if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
+
+    // Video ad form: the "Open the form" button under "@Kado new ad", and the
+    // form's own "Where it goes" / campaign pickers (rebuild the form).
+    if (isVideoAdAction(payload.actions[0].action_id)) {
+      if (payload.actions[0].action_id === VAD_OPEN) {
+        const args = { triggerId: payload.trigger_id ?? '', channelId: payload.channel?.id ?? payload.container?.channel_id ?? '', channelName: payload.channel?.name, slackUserId: userId }
+        setImmediate(() => openVideoAdForm(args).catch((err) => console.error('[video-ad] open failed', err)))
+      } else if (payload.view) {
+        const view = { ...payload.view, state: { values: (payload.view.state?.values ?? {}) as ViewState } }
+        setImmediate(() => refreshVideoAdForm(view).catch((err) => console.error('[video-ad] refresh failed', err)))
+      }
+      return reply.send()
+    }
 
     // ICA "Answer these questions" button: anyone in the channel may answer.
     if ((payload.actions[0].action_id ?? '').startsWith(`${ICA_ACTION}:`)) {

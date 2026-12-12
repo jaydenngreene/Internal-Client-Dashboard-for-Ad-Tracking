@@ -25,6 +25,8 @@ vi.mock('../../db', () => ({
 
 const calls: { method: string; body: Record<string, unknown> }[] = []
 let fileSeq = 0
+const uploads: string[][] = []
+const titles: string[] = []
 let msgSeq = 0
 let failDelete: string | null = null
 vi.mock('../slackChannels', async (orig) => {
@@ -34,7 +36,11 @@ vi.mock('../slackChannels', async (orig) => {
     ensureChannel: async (name: string) => (name === 'gcg-sops' ? { status: 'found', id: 'CSOPS', name } : { status: 'found', id: 'CONB', name }),
     teamAndBots: async () => ({ admins: [], gcgOpsBot: null }),
     invite: async () => {},
-    uploadFile: async () => `F${++fileSeq}`,
+    uploadFiles: async (_c: string, items: { filename: string; title: string }[]) => {
+      uploads.push(items.map((i) => i.filename))
+      titles.push(...items.map((i) => i.title))
+      return items.map(() => `F${++fileSeq}`)
+    },
     slackCall: async (method: string, body: Record<string, unknown>) => {
       calls.push({ method, body })
       if (failDelete && (body.ts === failDelete || body.file === failDelete)) throw new real.SlackError(method, 'cant_delete_message')
@@ -56,6 +62,8 @@ beforeEach(() => {
   saved.length = 0
   calls.length = 0
   failDelete = null
+  uploads.length = 0
+  titles.length = 0
 })
 
 const inCh = (ch: string) => saved.filter((s) => s.channel_id === ch)
@@ -106,6 +114,22 @@ describe('SOPs in #gcg-sops, welcome in #gcg-employee-onboarding', () => {
     saved.push({ id: 'k1', channel_id: 'CSOPS', kind: 'file', ref: 'F1' })
     await buildOnboardingChannel('u1', [])
     expect(inCh('CSOPS')).toHaveLength(1)
+  })
+
+  it('each SOP is one message: Word first, its Markdown right under it; index says Markdown is for Claude', async () => {
+    await buildOnboardingChannel('u1', [
+      { filename: 'Media_Buying_Decision_Rules_SOP.md', data: Buffer.from('m') },
+      { filename: 'Client_Onboarding_SOP.md', data: Buffer.from('b') },
+      { filename: 'Media_Buying_Decision_Rules_SOP.docx', data: Buffer.from('w') },
+      { filename: 'Client_Onboarding_SOP.docx', data: Buffer.from('a') },
+    ])
+    expect(uploads).toEqual([
+      ['Client_Onboarding_SOP.docx', 'Client_Onboarding_SOP.md'],
+      ['Media_Buying_Decision_Rules_SOP.docx', 'Media_Buying_Decision_Rules_SOP.md'],
+    ])
+    expect(titles[1]).toBe('1. Client Onboarding SOP (Markdown, for Claude)')
+    const index = calls.find((c) => c.method === 'chat.postMessage' && c.body.channel === 'CSOPS')!
+    expect(String(index.body.text)).toMatch(/give it to Claude/)
   })
 
   it('welcome links Kado when the dashboard URL is known, and has no em dashes', () => {

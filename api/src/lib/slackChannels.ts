@@ -219,6 +219,25 @@ export async function uploadFile(channelId: string, filename: string, title: str
   return String(url.file_id)
 }
 
+/**
+ * Several files in ONE message (2026-12-11, Jayden): Slack shows a
+ * multi-file message as compact file cards with a download button, not full
+ * previews. Returns the file ids in the order given.
+ */
+export async function uploadFiles(channelId: string, items: { filename: string; title: string; data: Buffer }[]): Promise<string[]> {
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token) throw new SlackError('files.upload', 'KADO_SLACK_BOT_TOKEN not set')
+  const ids: { id: string; title: string }[] = []
+  for (const it of items) {
+    const url = await slackCall('files.getUploadURLExternal', { filename: it.filename, length: String(it.data.length) }, true)
+    const up = await fetch(url.upload_url as string, { method: 'POST', body: new Uint8Array(it.data) })
+    if (!up.ok) throw new SlackError('files.upload', `HTTP ${up.status}`)
+    ids.push({ id: String(url.file_id), title: it.title })
+  }
+  await slackCall('files.completeUploadExternal', { files: ids, channel_id: channelId })
+  return ids.map((f) => f.id)
+}
+
 const mentionCache = new Map<string, { text: string; at: number }>()
 
 /**

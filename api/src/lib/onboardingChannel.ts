@@ -1,5 +1,5 @@
 import { db } from '../db'
-import { ensureChannel, invite, slackCall, SlackError, teamAndBots, uploadFile } from './slackChannels'
+import { ensureChannel, invite, slackCall, SlackError, teamAndBots, uploadFiles } from './slackChannels'
 
 // Two channels (2026-12-11, Jayden):
 // - #gcg-sops holds every SOP: a pinned index (what each one is, when to use
@@ -111,7 +111,9 @@ export function sopIndexText(files: SopFile[]): string {
   })
   return [
     ':books: *GCG SOPs*',
-    'Every standard operating procedure for Greene Consulting Group, one page each. Each SOP is posted below as Word (.docx, for reading) and Markdown (.md, for Claude).',
+    'Every standard operating procedure for Greene Consulting Group, one page each. Each SOP is posted below as two files side by side:',
+    '• *Word* (.docx): open it and read it.',
+    '• *Markdown* (.md): for Claude. If you want help working through an SOP, download its Markdown file and give it to Claude so it can read the process and walk you through it.',
     '',
     lines.join('\n\n'),
     '',
@@ -245,14 +247,19 @@ export async function buildOnboardingChannel(
   if (files.length) {
     replaced += (await deletePreviousPosts(sops.id)).deleted
     await postPinned(sops.id, sopIndexText(files))
-    const ordered = [...files].sort(
-      (a, b) => (SOP_INFO[baseName(a.filename)]?.order ?? 99) - (SOP_INFO[baseName(b.filename)]?.order ?? 99) || a.filename.localeCompare(b.filename)
-    )
-    for (const f of ordered) {
-      const info = SOP_INFO[baseName(f.filename)]
-      const kind = /\.md$/i.test(f.filename) ? 'Markdown, for Claude' : /\.docx$/i.test(f.filename) ? 'Word' : 'file'
-      const fileId = await uploadFile(sops.id, f.filename, `${info?.title ?? baseName(f.filename).replace(/_/g, ' ')} (${kind})`, f.data)
-      await recordPost(sops.id, 'file', fileId)
+    // One message per SOP: the Word file, then its Markdown right under it.
+    const groups = new Map<string, SopFile[]>()
+    for (const f of files) groups.set(baseName(f.filename), [...(groups.get(baseName(f.filename)) ?? []), f])
+    const names = [...groups.keys()].sort((a, b) => (SOP_INFO[a]?.order ?? 99) - (SOP_INFO[b]?.order ?? 99) || a.localeCompare(b))
+    const rank = (f: string) => (/\.docx$/i.test(f) ? 0 : /\.pdf$/i.test(f) ? 1 : /\.md$/i.test(f) ? 3 : 2)
+    for (const [i, n] of names.entries()) {
+      const title = SOP_INFO[n]?.title ?? n.replace(/_/g, ' ')
+      const items = groups.get(n)!.sort((a, b) => rank(a.filename) - rank(b.filename)).map((f) => ({
+        filename: f.filename,
+        title: `${i + 1}. ${title} (${/\.md$/i.test(f.filename) ? 'Markdown, for Claude' : /\.docx$/i.test(f.filename) ? 'Word' : 'file'})`,
+        data: f.data,
+      }))
+      for (const id of await uploadFiles(sops.id, items)) await recordPost(sops.id, 'file', id)
     }
   }
   return { channel: onb.name, sops_channel: sops.name, status: onb.status, posted: files.length, replaced }

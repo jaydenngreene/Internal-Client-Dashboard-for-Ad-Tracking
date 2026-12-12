@@ -1,0 +1,58 @@
+import { db } from '../../db'
+import { atLeast, getClientRole } from '../access'
+import { slackCall } from '../slackChannels'
+
+// Who may launch a video ad from Slack, and where (2026-12-11, Jayden).
+// Only in a client's internal #gcg- channel (the client is the one whose
+// alerts config has that channel as slack_team_channel_id), never in the
+// shared #client- channel, never for Slack guests, and only for Kado users
+// with edit access (media buyer or above) on that client. Slack people are
+// matched to Kado logins by email (needs users:read.email).
+
+export type ChannelGate = { ok: true; clientId: string; clientName: string } | { ok: false; message: string }
+export type UserGate = { ok: true; kadoUserId: string } | { ok: false; message: string }
+
+export const NOT_GCG_CHANNEL = "Video ads can only be made in a client's internal #gcg- channel. Run /kado-ad there."
+export const CLIENT_CHANNEL = "Not here: this channel is shared with the client. Run /kado-ad in the client's internal #gcg- channel."
+
+/** The client whose internal #gcg- channel this is. */
+export async function clientForChannel(channelId: string, channelName?: string): Promise<ChannelGate> {
+  if (channelName && /^client-/i.test(channelName)) return { ok: false, message: CLIENT_CHANNEL }
+  if (!channelId) return { ok: false, message: NOT_GCG_CHANNEL }
+  const { rows } = await db.query<{ client_id: string; name: string; team: string | null; client: string | null }>(
+    `SELECT ci.client_id, c.name, ci.config->>'slack_team_channel_id' AS team, ci.config->>'slack_client_channel_id' AS client
+     FROM client_integrations ci JOIN clients c ON c.id = ci.client_id
+     WHERE ci.platform = 'alerts' AND (ci.config->>'slack_team_channel_id' = $1 OR ci.config->>'slack_client_channel_id' = $1)`,
+    [channelId]
+  )
+  if (rows.some((r) => r.client === channelId)) return { ok: false, message: CLIENT_CHANNEL }
+  const hit = rows.filter((r) => r.team === channelId)
+  if (hit.length !== 1) return { ok: false, message: NOT_GCG_CHANNEL }
+  return { ok: true, clientId: hit[0].client_id, clientName: hit[0].name }
+}
+
+/** The Kado user behind a Slack user, if they may edit this client. */
+export async function kadoUserFor(slackUserId: string, clientId: string): Promise<UserGate> {
+  if (!slackUserId) return { ok: false, message: "Kado couldn't tell who you are in Slack." }
+  const info = await slackCall('users.info', { user: slackUserId }, true).catch(() => null)
+  const u = info?.user as { is_bot?: boolean; deleted?: boolean; is_restricted?: boolean; is_ultra_restricted?: boolean; profile?: { email?: string } } | undefined
+  if (!u) return { ok: false, message: "Kado couldn't look you up in Slack. Try again in a minute." }
+  if (u.is_bot || u.deleted) return { ok: false, message: 'Only GCG team members can make ads.' }
+  if (u.is_restricted || u.is_ultra_restricted) return { ok: false, message: 'Guests in this Slack can not make ads.' }
+  const email = (u.profile?.email ?? '').trim().toLowerCase()
+  if (!email) return { ok: false, message: "Kado can't see your Slack email, so it can't match you to a Kado login." }
+  const { rows } = await db.query<{ id: string }>(`SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, [email])
+  if (!rows[0]) return { ok: false, message: `No Kado login uses ${email}. Ask an admin to add you in Kado (Team).` }
+  const role = await getClientRole(clientId, rows[0].id)
+  if (!atLeast(role, 'media_buyer')) return { ok: false, message: 'You need edit access on this client in Kado (media buyer or admin) to make ads.' }
+  return { ok: true, kadoUserId: rows[0].id }
+}
+
+/** Both checks. */
+export async function gate(channelId: string, slackUserId: string, channelName?: string): Promise<{ ok: true; clientId: string; clientName: string; kadoUserId: string } | { ok: false; message: string }> {
+  const ch = await clientForChannel(channelId, channelName)
+  if (!ch.ok) return ch
+  const user = await kadoUserFor(slackUserId, ch.clientId)
+  if (!user.ok) return user
+  return { ok: true, clientId: ch.clientId, clientName: ch.clientName, kadoUserId: user.kadoUserId }
+}

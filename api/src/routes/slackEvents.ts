@@ -1,9 +1,11 @@
 import { FastifyInstance } from 'fastify'
 import { verifySlackSignature } from './slackInteractions'
 import { onMemberJoined } from '../lib/slackJoin'
+import { onAppMention } from '../lib/videoAds/flow'
 
 // Slack Events API (2026-12-11): member_joined_channel, for the client welcome
-// in #client- channels (lib/slackJoin.ts). Verified by the Kado app's signing
+// in #client- channels (lib/slackJoin.ts), and app_mention ("@Kado new ad"
+// opens the video ad form, lib/videoAds). Verified by the Kado app's signing
 // secret. Slack wants a 200 within 3 seconds, so the work runs afterwards.
 export async function slackEventRoutes(app: FastifyInstance) {
   // Raw body for the signature (this plugin only).
@@ -15,7 +17,7 @@ export async function slackEventRoutes(app: FastifyInstance) {
     const ts = String(req.headers['x-slack-request-timestamp'] ?? '')
     const sig = String(req.headers['x-slack-signature'] ?? '')
     if (!secret || !verifySlackSignature(secret, ts, raw, sig)) return reply.code(401).send({ error: 'Bad signature' })
-    let p: { type?: string; challenge?: string; event?: { type?: string; user?: string; channel?: string } }
+    let p: { type?: string; challenge?: string; event?: { type?: string; user?: string; channel?: string; text?: string; bot_id?: string; ts?: string; thread_ts?: string } }
     try {
       p = JSON.parse(raw)
     } catch {
@@ -25,6 +27,11 @@ export async function slackEventRoutes(app: FastifyInstance) {
     if (p.type === 'event_callback' && p.event?.type === 'member_joined_channel') {
       const ev = p.event
       setImmediate(() => onMemberJoined(ev).catch((e) => console.error('[slack-events] join welcome failed', e)))
+    }
+    // "@Kado new ad": reply with a button that opens the video ad form (lib/videoAds).
+    if (p.type === 'event_callback' && p.event?.type === 'app_mention') {
+      const ev = p.event
+      setImmediate(() => onAppMention(ev).catch((e) => console.error('[slack-events] mention failed', e)))
     }
     return reply.send({ ok: true })
   })

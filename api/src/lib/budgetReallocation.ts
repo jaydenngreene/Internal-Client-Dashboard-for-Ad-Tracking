@@ -1,3 +1,4 @@
+import { handledBudgetIds } from './handled'
 import { getLiveMeta, isOff } from './liveAds'
 import { db } from '../db'
 import { getCostContext, evaluateGate } from './recommendationGate'
@@ -92,6 +93,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
     ])
     if (target.targetRoas === null) continue
     const live = await getLiveMeta(clientId)
+    const handled = await handledBudgetIds(clientId) // changed or answered this week: leave it alone
     const configByPlatform = new Map(integrations.rows.map((r) => [r.platform, r.config]))
 
     const judge = (e: EntityPerf, r: EntityPerf | undefined, days: number): BudgetVerdict | null => {
@@ -178,6 +180,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
     const paired = new Set(pairs.flatMap((pr) => [pr.a.adsetId, pr.b.adsetId]))
     for (const c of candidates) {
       if (c.level === 'adset' && paired.has(c.ownerId)) continue
+      if (handled.has(c.ownerId)) continue
       const isIncrease = c.verdict.action === 'increase'
       const fromId = isIncrease ? null : c.ownerId
       const toId = isIncrease ? c.ownerId : null
@@ -233,6 +236,8 @@ export async function detectReallocationOpportunities(): Promise<number> {
 
     for (const pr of pairs) {
       const fromId = pr.a.adsetId!, toId = pr.b.adsetId!
+      // Half-answered pairs stay open (below) until the other side is answered.
+      if (handled.has(fromId) || handled.has(toId)) continue
       stillFlagged.add(`${pr.a.platform}::pair::${fromId}>${toId}`)
       const { rows } = await db.query<{ inserted: boolean }>(
         `INSERT INTO budget_reallocation_suggestions
@@ -260,14 +265,14 @@ export async function detectReallocationOpportunities(): Promise<number> {
     }
 
     // Expire pending rows (including legacy pairwise shifts) that no longer apply.
-    const { rows: pending } = await db.query<{ id: string; platform: string; kind: string; from_campaign_id: string | null; to_campaign_id: string | null }>(
-      `SELECT id, platform, kind, from_campaign_id, to_campaign_id FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'`,
+    const { rows: pending } = await db.query<{ id: string; platform: string; kind: string; from_campaign_id: string | null; to_campaign_id: string | null; from_decision: string | null; to_decision: string | null }>(
+      `SELECT id, platform, kind, from_campaign_id, to_campaign_id, from_decision, to_decision FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'`,
       [clientId]
     )
     const stale = pending
       .filter((p) =>
         p.kind === 'shift' ||
-        !stillFlagged.has(
+        !(p.from_decision || p.to_decision) && !stillFlagged.has(
           p.kind === 'pair'
             ? `${p.platform}::pair::${p.from_campaign_id}>${p.to_campaign_id}`
             : `${p.platform}::${p.kind}::${p.kind === 'increase' ? p.to_campaign_id : p.from_campaign_id}`

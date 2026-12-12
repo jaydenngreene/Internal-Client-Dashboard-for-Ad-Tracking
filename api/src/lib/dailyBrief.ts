@@ -2,7 +2,7 @@ import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
-import { closeOffRecommendations, getLiveMeta } from './liveAds'
+import { closeResolved, getLiveMeta } from './liveAds'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { listRecItems, recBlocks } from './recActions'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
@@ -127,11 +127,11 @@ export async function buildDailyBrief(
   const weekPace = await getPaceReport(clientId, weekFrom, day, 'days')
   const monthPace = await getPaceReport(clientId, monthStart, day, 'months')
   const perf = await getWindowPerformance(clientId, weekFrom, day)
-  // Ads turned off or deleted in Meta since the last check drop out before
-  // the recommendations are counted and listed.
+  // Ads turned off, budgets changed and to-dos already dealt with since the
+  // last check drop out before anything is counted and listed.
   const live = await getLiveMeta(clientId)
   const liveIds = live?.ads ?? null
-  await closeOffRecommendations(clientId, live)
+  await closeResolved(clientId, live)
   const { rows: recRows } = await db.query<{ kind: string; n: string }>(
     `SELECT 'pause' AS kind, COUNT(*) n FROM pause_candidates WHERE client_id = $1 AND status = 'pending'
      UNION ALL SELECT 'budget', COUNT(*) FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'

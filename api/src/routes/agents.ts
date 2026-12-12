@@ -8,7 +8,8 @@ import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudge
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
-import { getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
+import { recentlyHandled } from '../lib/handled'
+import { closeResolved, getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
 import { listOpenTodos } from '../lib/briefTodos'
 import { creativeAgentRoutes } from './creativeAgent'
 
@@ -259,6 +260,7 @@ export async function agentRoutes(app: FastifyInstance) {
 
     const liveMeta = await getLiveMeta(id)
     const spending = await hasSpend(id, weekFrom, day)
+    await closeResolved(id, liveMeta)
     const [dayPace, weekPace, monthPace, dayAds, weekPerf, fortnightAds, thirtyAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
       getPaceReport(id, day, day, 'days'),
       getPaceReport(id, weekFrom, day, 'days'),
@@ -355,6 +357,8 @@ export async function agentRoutes(app: FastifyInstance) {
       monthToDate: { current: monthPace.current, goal: monthPace.goal },
       openRecommendations: Object.fromEntries(recs.rows.map((r) => [r.kind, Number(r.n)])),
       trackingProblems: tracking.rows,
+      // Done, dismissed or changed by a person in the last week: never suggest again.
+      recentlyHandled: await recentlyHandled(id),
       // Still-open to-dos from earlier briefs. They carry over automatically;
       // don't suggest them again.
       openTodos: (await listOpenTodos(id, 50)).map((t) => ({ who: t.who, text: t.text, since: t.first_brief_date, priority: t.priority })),

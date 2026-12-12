@@ -1,7 +1,8 @@
 import { db } from '../../db'
 import { getCostContext, evaluateGate, CostContext } from '../../lib/recommendationGate'
 import { GUARDRAIL_CONFIG } from '../../config/recommendationGuardrails'
-import { getLiveMeta, isOff, LiveMeta, closeOffRecommendations } from '../../lib/liveAds'
+import { handledAdIds } from '../../lib/handled'
+import { getLiveMeta, isOff, LiveMeta } from '../../lib/liveAds'
 import { getWindowPerformance, clientsWithSpend, EntityPerf, revenueOf, salesOf } from '../../lib/recommendations/performance'
 
 // Phase 1 rebuild (2026-07-27) of Step 47's original CTR-only fatigue detector,
@@ -218,11 +219,17 @@ export async function detectCreativeFatigue(): Promise<number> {
 
   // Only ads still running in Meta can be flagged (2026-12-12).
   const liveByClient = new Map<string, LiveMeta | null>()
-  for (const id of distinctClientIds) liveByClient.set(id, await getLiveMeta(id))
+  const handledByClient = new Map<string, Set<string>>()
+  for (const id of distinctClientIds) {
+    liveByClient.set(id, await getLiveMeta(id))
+    handledByClient.set(id, await handledAdIds(id))
+  }
+  const stillFlagged: string[] = []
 
   let flagged = 0
   for (const [key, rs] of recentShort) {
     if (isOff(liveByClient.get(rs.client_id) ?? null, 'ads', rs.platform, rs.ad_id)) continue
+    if (handledByClient.get(rs.client_id)?.has(rs.ad_id)) continue // already turned off or dismissed this week
     const ps = priorShort.get(key)
     const rl = recentLong.get(key)
     const pl = priorLong.get(key)
@@ -285,12 +292,18 @@ export async function detectCreativeFatigue(): Promise<number> {
       ])
     )
 
-    const { rowCount } = await db.query(
+    stillFlagged.push(key)
+    const { rows: saved } = await db.query<{ inserted: boolean }>(
       `INSERT INTO creative_fatigue_signals
          (client_id, platform, ad_id, ad_name, campaign_name, recent_ctr, prior_ctr, decline_pct, primary_metric,
           days_live, confidence, gate_opened_by, cost_per_purchase_basis, spend_threshold, spend, metrics_triggered)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-       ON CONFLICT (client_id, platform, ad_id) WHERE status = 'active' DO NOTHING`,
+       ON CONFLICT (client_id, platform, ad_id) WHERE status = 'active' DO UPDATE SET
+         recent_ctr = EXCLUDED.recent_ctr, prior_ctr = EXCLUDED.prior_ctr, decline_pct = EXCLUDED.decline_pct,
+         primary_metric = EXCLUDED.primary_metric, days_live = EXCLUDED.days_live, confidence = EXCLUDED.confidence,
+         gate_opened_by = EXCLUDED.gate_opened_by, cost_per_purchase_basis = EXCLUDED.cost_per_purchase_basis,
+         spend_threshold = EXCLUDED.spend_threshold, spend = EXCLUDED.spend, metrics_triggered = EXCLUDED.metrics_triggered
+       RETURNING (xmax = 0) AS inserted`,
       [
         rs.client_id,
         rs.platform,
@@ -313,8 +326,14 @@ export async function detectCreativeFatigue(): Promise<number> {
         JSON.stringify(metricsTriggered),
       ]
     )
-    if (rowCount && rowCount > 0) flagged++
+    if (saved[0]?.inserted) flagged++
   }
-  for (const [id, live] of liveByClient) await closeOffRecommendations(id, live)
+  // Same as pause candidates: a flag closes once the ad no longer meets the
+  // rule (recovered, off, or stopped spending). They used to stay open forever.
+  await db.query(
+    `UPDATE creative_fatigue_signals SET status = 'expired', resolved_at = NOW()
+     WHERE status = 'active' AND NOT (client_id::text || '::' || platform || '::' || ad_id = ANY($1::text[]))`,
+    [stillFlagged]
+  )
   return flagged
 }

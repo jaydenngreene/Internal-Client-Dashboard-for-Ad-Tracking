@@ -1,5 +1,6 @@
 import { db } from '../db'
 import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
+import { closeChangedBudgets, closeOffTodos } from './handled'
 
 // What is actually running in Meta right now (2026-12-12). Recommendations are
 // built from past spend, which still has rows for ads that were since paused,
@@ -72,11 +73,17 @@ export async function closeOffRecommendationsForAll(): Promise<number> {
   const { rows } = await db.query<{ client_id: string }>(
     `SELECT client_id FROM pause_candidates WHERE status = 'pending' AND platform = 'facebook_ads'
      UNION SELECT client_id FROM creative_fatigue_signals WHERE status = 'active' AND platform = 'facebook_ads'
-     UNION SELECT client_id FROM budget_reallocation_suggestions WHERE status = 'pending' AND platform = 'facebook_ads'`
+     UNION SELECT client_id FROM budget_reallocation_suggestions WHERE status = 'pending' AND platform = 'facebook_ads'
+     UNION SELECT client_id FROM brief_todos WHERE status = 'open'`
   )
   let closed = 0
-  for (const r of rows) closed += await closeOffRecommendations(r.client_id, await getLiveMeta(r.client_id))
+  for (const r of rows) closed += await closeResolved(r.client_id, await getLiveMeta(r.client_id))
   return closed
+}
+
+/** Everything that's already dealt with: off ads, changed budgets, to-dos about off ads. */
+export async function closeResolved(clientId: string, live: LiveMeta | null): Promise<number> {
+  return (await closeOffRecommendations(clientId, live)) + (await closeChangedBudgets(clientId)) + (await closeOffTodos(clientId, live))
 }
 
 /**

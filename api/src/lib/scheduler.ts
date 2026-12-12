@@ -1,5 +1,6 @@
 import cron from 'node-cron'
 import { judgeAllClients } from './creativeTesting/results'
+import { runCreativeAlerts } from './creativeTesting/alerts'
 import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
@@ -88,6 +89,13 @@ export function startScheduledJobs(): void {
   cron.schedule('30 11 * * *', () => {
     runAndRecord('creative_results', judgeAllClients)
   })
+
+  // Creative testing alerts, 8:30 AM and 2:30 PM ET: a weekly batch that never
+  // arrived by its deadline, ads Meta rejected, and SCALE ads due for a
+  // refresh. Each alert posts once; clients with testing off get none.
+  cron.schedule('30 8,14 * * *', () => {
+    runAndRecord('creative_alerts', runCreativeAlerts)
+  }, { timezone: 'America/New_York' })
 
   cron.schedule('20 * * * *', () => {
     runAndRecord('shopify_journey', runShopifyJourneySync)

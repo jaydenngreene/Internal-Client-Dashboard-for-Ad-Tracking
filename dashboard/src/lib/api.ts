@@ -2667,6 +2667,8 @@ export interface CreativeTestingSettings {
   url_tags: string | null;
   scale_daily_budget: number | null;
   auto_pause_kills: boolean;
+  /** Days a graduated ad runs in SCALE before the refresh reminder (14 to 28, default 21). */
+  scale_refresh_days?: number | null;
   paused_at?: string | null;
   conversion_event?: "purchase" | "lead" | "schedule" | null;
   quality_tag?: string | null;
@@ -2698,6 +2700,8 @@ export interface CreativeTestingData {
       weekly: { slots: number; adsPerAdset: number; total: number } | null;
       tooLow?: { budgetFor2x3Weekly: number; biweekly: { slots: number; adsPerAdset: number; total: number } } | null;
       adsetDailyBudget?: number | null;
+      /** Small budgets (under $100/day) test 2 to 3 angles; reason is one line for the plan. */
+      angleRule?: { dailyTestBudget: number; small: boolean; maxSlots: number; reason: string };
       [k: string]: unknown;
     } | null;
   };

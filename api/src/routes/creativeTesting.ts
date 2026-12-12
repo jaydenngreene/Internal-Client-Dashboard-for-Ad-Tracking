@@ -24,7 +24,8 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
     const settings = await getSettings(id)
     const { rows: extra } = await db.query(
-      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at, conversion_event, quality_tag
+      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at, conversion_event, quality_tag,
+              scale_refresh_days
        FROM creative_settings WHERE client_id = $1`,
       [id]
     )
@@ -71,7 +72,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       decision: c.decision, spend: c.spend, purchases: c.purchases, revenue: c.revenue, cpa: c.cpa, link_ctr: c.link_ctr, cpc: c.cpc, cpm: c.cpm,
     }))
     return reply.send({
-      settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true }) },
+      settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true, scale_refresh_days: 21 }) },
       defaults,
       plan: cold,
       adsets,
@@ -152,6 +153,12 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       const v = String(b.conversion_event ?? '').trim()
       if (v && !['purchase', 'lead', 'schedule'].includes(v)) errors.push('conversion_event: purchase, lead or schedule (or empty for the business type default)')
       else sets.conversion_event = v || null
+    }
+    if ('scale_refresh_days' in b) {
+      // Days a graduated ad runs in SCALE before the refresh reminder (14 to 28).
+      const v = b.scale_refresh_days === null || b.scale_refresh_days === '' ? 21 : Number(b.scale_refresh_days)
+      if (!Number.isInteger(v) || v < 14 || v > 28) errors.push('scale_refresh_days: a whole number of days from 14 to 28')
+      else sets.scale_refresh_days = v
     }
     if ('quality_tag' in b) {
       const v = String(b.quality_tag ?? '').trim()

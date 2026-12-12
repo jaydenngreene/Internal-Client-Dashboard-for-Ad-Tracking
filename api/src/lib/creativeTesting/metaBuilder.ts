@@ -5,6 +5,7 @@ import { addTodo, openTodoBlock } from '../briefTodos'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { testCampaignName } from './naming'
+import { buildFailureFix, claimAlert, failureKey, releaseAlert } from './alertLog'
 import { dayLabel, loadApprovalAdset, ApprovalAdset } from './slackApproval'
 
 // Kado builds approved creative tests in Meta (2026-12-11). For each approved
@@ -438,6 +439,20 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
   }
 
   // RED: the whole post sits in the red bar, with everything needed to upload by hand.
+  // Once per batch per failure (creative_alerts): the same failure never posts twice.
+  const alertKey = `build_failed:${a.id}:${failureKey(r.failed.map((f) => `${f.conceptId ?? 'adset'}|${f.error}`))}`
+  if (!(await claimAlert(clientId, alertKey))) return
+  try {
+    await postBuildFailure(clientId, a, r, urlTags, send)
+  } catch (e) {
+    await releaseAlert(clientId, alertKey)
+    throw e
+  }
+}
+
+async function postBuildFailure(
+  clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string, send: (body: Record<string, unknown>) => Promise<Response>
+): Promise<void> {
   const whole = r.failed.some((f) => f.conceptId === null)
   const failedAds = whole ? a.ads : a.ads.filter((ad) => r.failed.some((f) => f.conceptId === ad.concept_id))
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
@@ -466,6 +481,7 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
       },
     },
     { type: 'context', elements: [{ type: 'mrkdwn', text: cut(`Meta said: ${r.failed.map((f) => `${f.conceptId ?? 'ad set'}: ${esc(f.error)}`).join(' | ')}`, 2900) }] },
+    { type: 'section', text: { type: 'mrkdwn', text: cut(`*Fix:* ${esc(buildFailureFix(r.failed.map((f) => f.error)))}`, 2900) } },
   ]
   for (const ad of failedAds) {
     blocks.push({ type: 'divider' })
@@ -479,7 +495,8 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
   if (!res.ok) {
     // Never lose a failure: resend without images.
     const noImages = blocks.filter((b) => (b as { type: string }).type !== 'image')
-    await send({ text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks: noImages }] })
+    const again = await send({ text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks: noImages }] })
+    if (!again.ok) throw new Error(`Slack post failed (${again.status})`)
   }
 }
 

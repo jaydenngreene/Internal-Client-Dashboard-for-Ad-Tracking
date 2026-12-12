@@ -20,7 +20,15 @@ export interface ConceptShape {
   offer: string
   /** Product handles shown, in order. */
   products: string[]
+  /**
+   * Winner iteration family: the winner's concept id (lower case) for the
+   * winner and every iteration of it. Iterations share the winner's image on
+   * purpose, so ads in one family are never compared with each other.
+   */
+  family?: string | null
 }
+
+const sameFamily = (a: ConceptShape, b: ConceptShape) => !!a.family && a.family === b.family
 
 export type Dimension = 'angle' | 'format' | 'hook' | 'visual' | 'offer'
 const norm = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -40,6 +48,7 @@ export function checkInsideAdset(ads: ConceptShape[]): string[] {
   const errors: string[] = []
   for (let i = 0; i < ads.length; i++) {
     for (let j = i + 1; j < ads.length; j++) {
+      if (sameFamily(ads[i], ads[j])) continue
       const diff = differingDimensions(ads[i], ads[j])
       if (diff.length < 2) {
         errors.push(`${ads[i].conceptId} and ${ads[j].conceptId} differ only on ${diff.join(', ') || 'nothing'}: they need 2+ of format, hook, visual world, offer.`)

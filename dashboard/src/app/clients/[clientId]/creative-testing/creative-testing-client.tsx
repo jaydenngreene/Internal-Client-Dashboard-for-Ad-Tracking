@@ -270,6 +270,7 @@ const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["def
   // Shown filled in with Kado's standard tags, so you can see what goes on every ad.
   url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
+  scale_refresh_days: s.scale_refresh_days?.toString() ?? "21",
   conversion_event: s.conversion_event ?? "",
   quality_tag: s.quality_tag ?? "",
 });
@@ -421,6 +422,7 @@ function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; 
             <p className="font-medium">
               {mode === "volume" ? "Volume" : "Standard"}: {cadence(chosen, mode)}
             </p>
+            {chosen.angleRule && <p className="text-muted-foreground">{chosen.angleRule.reason}</p>}
             {other && (
               <p className="text-xs text-muted-foreground">
                 {mode === "volume" ? "Standard" : "Volume"} would be: {cadence(other, mode === "volume" ? "standard" : "volume")}
@@ -511,6 +513,12 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
             </Field>
             <Field label="SCALE starting budget / day" hint="Used once, when Kado makes the SCALE campaign. Empty: the first winner's test budget.">
               <Input inputMode="decimal" value={draft.scale_daily_budget as string} onChange={set("scale_daily_budget")} placeholder="Kado default" />
+            </Field>
+            <Field
+              label="SCALE refresh reminder (days)"
+              hint="Once a graduated ad has run this long in SCALE, Kado reminds the team to plan a refresh: new hooks on it, or a new winner. 14 to 28 days."
+            >
+              <Input inputMode="numeric" value={draft.scale_refresh_days as string} onChange={set("scale_refresh_days")} placeholder="21" />
             </Field>
           </div>
           {biz && (

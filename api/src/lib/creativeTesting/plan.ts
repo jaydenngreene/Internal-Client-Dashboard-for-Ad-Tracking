@@ -11,6 +11,13 @@ export const MAX_SLOTS_HIGH_VOLUME = 6 // above 20 ads a week
 export const MIN_WEEKLY_CAPACITY = MIN_SLOTS * MIN_ADS_PER_ADSET // 6
 export const DEFAULT_TEST_SHARE = 0.25 // of total spend, when no test budget is set
 export const DAYS_PER_MONTH = 30.4
+/**
+ * Fewer angles on small budgets (2026-12-11, Jayden): under about $100/day of
+ * test budget, a week tests 2 to 3 angles instead of up to 4 (or 6), so each
+ * angle still gets enough spend for a fair read.
+ */
+export const SMALL_BUDGET_DAILY = 100
+export const MAX_SLOTS_SMALL_BUDGET = 3
 
 export interface WeeklyPlan {
   slots: number
@@ -44,6 +51,9 @@ export interface MonthlyPlan {
   weekly: WeeklyPlan | null
   /** Daily budget for one ad set of the weekly plan's size. */
   adsetDailyBudget: number | null
+  /** Most angle slots a week can test, and the one-line reason (shown with the plan). */
+  maxSlots: number
+  angleRule: AngleRule
   tooLow: null | {
     /** Budget needed for 2 angles x 3 ads every week. */
     budgetFor2x3Weekly: number
@@ -54,10 +64,44 @@ export interface MonthlyPlan {
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
+export interface AngleRule {
+  /** Test budget per day (monthly budget / 30.4). */
+  dailyTestBudget: number
+  /** Under SMALL_BUDGET_DAILY: 2 to 3 angles a week. */
+  small: boolean
+  maxSlots: number
+  /** One plain line for the plan output. */
+  reason: string
+}
+
+/** Normal slot limit for a week's capacity: 4, or 6 above 20 ads a week. */
+export const normalMaxSlots = (capacity: number) => (capacity > 20 ? MAX_SLOTS_HIGH_VOLUME : MAX_SLOTS)
+
+/** How many angles a week can test, from the daily test budget. */
+export function angleRule(testBudget: number, capacity: number): AngleRule {
+  const daily = round2(testBudget / DAYS_PER_MONTH)
+  const normal = normalMaxSlots(capacity)
+  const money = `$${Math.round(daily)}/day`
+  if (daily < SMALL_BUDGET_DAILY) {
+    return {
+      dailyTestBudget: daily,
+      small: true,
+      maxSlots: MAX_SLOTS_SMALL_BUDGET,
+      reason: `Test budget is ${money}, under $${SMALL_BUDGET_DAILY}/day, so each week tests 2 to 3 angles instead of up to ${normal}. Fewer angles means each one gets enough spend for a fair read.`,
+    }
+  }
+  return {
+    dailyTestBudget: daily,
+    small: false,
+    maxSlots: normal,
+    reason: `Test budget is ${money}, so each week can test up to ${normal} angles.`,
+  }
+}
+
 /** Weekly capacity to slots x ads: fill angle slots first, then ads per ad set. */
-export function weeklyPlan(capacity: number): WeeklyPlan | null {
+export function weeklyPlan(capacity: number, slotCap?: number): WeeklyPlan | null {
   if (capacity < MIN_WEEKLY_CAPACITY) return null
-  const maxSlots = capacity > 20 ? MAX_SLOTS_HIGH_VOLUME : MAX_SLOTS
+  const maxSlots = Math.min(normalMaxSlots(capacity), slotCap ?? Infinity)
   const slots = Math.max(MIN_SLOTS, Math.min(maxSlots, Math.floor(capacity / MIN_ADS_PER_ADSET)))
   const adsPerAdset = Math.min(MAX_ADS_PER_ADSET, Math.floor(capacity / slots))
   return { slots, adsPerAdset, total: slots * adsPerAdset }
@@ -76,7 +120,8 @@ export function monthlyPlan(testBudget: number, targetCpa: number, mode: TestMod
     const launchPerMonth = adsPerMonth * VOLUME_MULTIPLIER
     const capacity = Math.max(MIN_WEEKLY_CAPACITY, Math.round(launchPerMonth / WEEKS_PER_MONTH))
     const daily = testBudget / DAYS_PER_MONTH
-    let weekly = weeklyPlan(capacity)!
+    const rule = angleRule(testBudget, capacity)
+    let weekly = weeklyPlan(capacity, rule.maxSlots)!
     // Every ad set keeps at least MIN_ADSET_DAILY: fewer angle slots first.
     while (weekly.slots > MIN_SLOTS && daily / weekly.slots < MIN_ADSET_DAILY) {
       const slots = weekly.slots - 1
@@ -95,6 +140,8 @@ export function monthlyPlan(testBudget: number, targetCpa: number, mode: TestMod
         weekly,
         // The whole test budget, split evenly across the week's ad sets.
         adsetDailyBudget: round2(daily / weekly.slots),
+        maxSlots: rule.maxSlots,
+        angleRule: rule,
         tooLow: null,
       }
     }
@@ -102,7 +149,8 @@ export function monthlyPlan(testBudget: number, targetCpa: number, mode: TestMod
   }
 
   const weeklyCapacity = Math.floor(adsPerMonth / WEEKS_PER_MONTH)
-  const weekly = weeklyPlan(weeklyCapacity)
+  const rule = angleRule(testBudget, weeklyCapacity)
+  const weekly = weeklyPlan(weeklyCapacity, rule.maxSlots)
   return {
     mode: 'standard',
     launchPerMonth: adsPerMonth,
@@ -113,6 +161,8 @@ export function monthlyPlan(testBudget: number, targetCpa: number, mode: TestMod
     weeklyCapacity,
     weekly,
     adsetDailyBudget: weekly ? adsetDailyBudget(weekly.adsPerAdset, targetCpa) : null,
+    maxSlots: rule.maxSlots,
+    angleRule: rule,
     tooLow: weekly
       ? null
       : {

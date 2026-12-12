@@ -7,7 +7,8 @@ import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs, TestMode } fro
 import { Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isValidName, testAdName, testAdsetName, weekCode } from './naming'
 import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, differingDimensions, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
 import { judge, linkCtr, median, Decision } from './decisions'
-import { adsetDailyBudget } from './plan'
+import { adsetDailyBudget, MIN_SLOTS, normalMaxSlots } from './plan'
+import { checkIterations, IterableWinner, IterationAd, loadWinners } from './iterate'
 
 // Creative testing data layer (2026-12-11): settings, plan math, angle bank,
 // concept log with Meta results, and batch intake with every hard check run
@@ -344,6 +345,8 @@ export interface BatchAdInput {
   on_image_extra?: string[]
   /** Which design elements this ad carries (elements.ts): the variables being tested. */
   elements?: string[]
+  /** Winner iteration: the winner's concept_id. Same image, new hooks (iterate.ts). */
+  iterates_concept_id?: string | null
 }
 export interface BatchAdsetInput {
   slot: number
@@ -416,8 +419,9 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   const totalAds = b.adsets.reduce((n, a) => n + (a.ads?.length ?? 0), 0)
   const capacity = Math.max(p.weeklyCapacity, weekly.total)
   if (totalAds > capacity) errors.push(`${totalAds} ads is over this week's capacity of ${capacity}.`)
-  const maxSlots = capacity > 20 ? 6 : 4
-  if (b.adsets.length > maxSlots) errors.push(`${b.adsets.length} angle slots is over the maximum of ${maxSlots}.`)
+  // Small budgets test fewer angles (plan.ts angleRule).
+  const maxSlots = Math.min(p.maxSlots, Math.max(MIN_SLOTS, normalMaxSlots(capacity)))
+  if (b.adsets.length > maxSlots) errors.push(`${b.adsets.length} angle slots is over the maximum of ${maxSlots}. ${p.angleRule.reason}`)
 
   const { rows: angleRows } = await db.query<{ id: string; name: string; status: string; retired_at: string | null }>(
     `SELECT id, name, status, retired_at::text FROM creative_angles WHERE client_id = $1`,
@@ -427,8 +431,8 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
 
   // The log every new ad is checked against: everything made or approved,
   // plus the earlier ads of this same batch.
-  const { rows: logRows } = await db.query<{ concept_id: string; audience: Audience; angle: string | null; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string; products: { handle: string }[] }>(
-    `SELECT c.concept_id, c.audience, a.name AS angle, c.format, c.hook_type, c.presentation, c.scene, c.offer_framing, c.products
+  const { rows: logRows } = await db.query<{ concept_id: string; audience: Audience; angle: string | null; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string; products: { handle: string }[]; iterates_concept_id: string | null }>(
+    `SELECT c.concept_id, c.audience, a.name AS angle, c.format, c.hook_type, c.presentation, c.scene, c.offer_framing, c.products, c.iterates_concept_id
      FROM creative_concepts c LEFT JOIN creative_angles a ON a.id = c.angle_id
      LEFT JOIN creative_adsets s ON s.id = c.adset_id
      WHERE c.client_id = $1 AND COALESCE(s.status, 'live') <> 'rejected'`,
@@ -437,6 +441,7 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   const log: ConceptShape[] = logRows.map((r) => ({
     conceptId: r.concept_id, audience: r.audience, angle: r.angle ?? '', format: r.format, hook: r.hook_type,
     presentation: r.presentation, scene: r.scene, offer: r.offer_framing, products: (r.products ?? []).map((x) => x.handle),
+    family: (r.iterates_concept_id ?? r.concept_id).toLowerCase(),
   }))
   const existingIds = new Set(log.map((l) => l.conceptId.toLowerCase()))
   const slots = new Set<number>()
@@ -450,6 +455,9 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   )
   const relaunchable = new Map(unreadRows.map((r) => [r.concept_id.toLowerCase(), r]))
   const relaunchedHere = new Set<string>()
+  // Winner iterations: same image, new hooks (iterate.ts).
+  const iterationAds: IterationAd[] = []
+  const winners = b.adsets.some((a) => (a?.ads ?? []).some((ad) => ad?.iterates_concept_id)) ? await loadWinners(clientId) : new Map<string, IterableWinner>()
 
   for (const set of b.adsets) {
     const where = `Slot A${set?.slot}`
@@ -496,6 +504,9 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
         conceptId, audience: b.audience, angle: angle?.name ?? String(set.angle ?? ''), format: ad.format, hook: ad.hook,
         presentation: ad.presentation, scene: ad.scene ?? null, offer: ad.offer_framing ?? 'none', products: (ad.products ?? []).map((x) => x.handle),
       }
+      if (ad.iterates_concept_id !== undefined && ad.iterates_concept_id !== null && typeof ad.iterates_concept_id !== 'string') {
+        errors.push(`${at}: iterates_concept_id must be the winner's concept_id.`)
+      }
       // A relaunch is the same ad again, so it's only compared with everything else.
       let compareTo = log
       if (ad.relaunch_of) {
@@ -507,6 +518,19 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
         else if (relaunchedHere.has(key)) errors.push(`${at}: ${ad.relaunch_of} is relaunched twice in this batch.`)
         relaunchedHere.add(key)
         compareTo = log.filter((l) => l.conceptId.toLowerCase() !== key)
+      }
+      if (typeof ad.iterates_concept_id === 'string' && ad.iterates_concept_id.trim()) {
+        // An iteration is the winner's image with new hooks, so it's only
+        // compared with ads outside the winner's family.
+        const key = ad.iterates_concept_id.trim().toLowerCase()
+        shape.family = key
+        // A winner that was itself an iteration: its own family shares the image too.
+        const parent = log.find((l) => l.conceptId.toLowerCase() === key)?.family ?? key
+        compareTo = compareTo.filter((l) => l.conceptId.toLowerCase() !== key && l.family !== key && l.family !== parent)
+        iterationAds.push({
+          at, iterates_concept_id: ad.iterates_concept_id.trim(), audience: b.audience, presentation: ad.presentation, scene: ad.scene ?? null,
+          on_image_headline: String(ad.on_image_headline ?? ''), primary_text: String(ad.primary_text ?? ''), relaunch_of: ad.relaunch_of ?? null,
+        })
       }
       const clash = checkAgainstLog(shape, compareTo)
       if (clash) errors.push(`${at}: ${clash}`)
@@ -529,6 +553,11 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       daily_budget: p.mode === 'volume' ? p.adsetDailyBudget : plan.inputs.targetCpa ? adsetDailyBudget(checked.length, plan.inputs.targetCpa) : null,
       ads: checked,
     })
+  }
+  if (iterationAds.length) {
+    const it = checkIterations(iterationAds, winners)
+    errors.push(...it.errors)
+    warnings.push(...it.warnings)
   }
   return { ok: errors.length === 0, errors, warnings, adsets: out, plan }
 }
@@ -553,8 +582,10 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
       await db.query(
         `INSERT INTO creative_concepts (client_id, concept_id, adset_id, launch_date, audience, angle_id, ica_segment, awareness, concept,
            format, hook_type, on_image_headline, primary_text, ad_headline, ad_description, presentation, background_hex, scene,
-           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note, relaunch_of, on_image_extra, elements)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+           offer_framing, products, landing_url, closest_concept_id, closest_differs, compliance, compliance_note, relaunch_of, on_image_extra, elements,
+           iterates_concept_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,
+           (SELECT w.concept_id FROM creative_concepts w WHERE w.client_id = $1 AND lower(w.concept_id) = lower($29) AND w.result = 'winner'))`,
         [
           clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
           ad.format, ad.hook, ad.on_image_headline.trim(), ad.primary_text.trim(), ad.ad_headline.trim(), ad.ad_description.trim(),
@@ -563,6 +594,7 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
           ad.relaunch_of ?? null,
           (ad.on_image_extra ?? []).map((l) => String(l).trim()).filter(Boolean),
           [...new Set((ad.elements ?? []).map(String))],
+          typeof ad.iterates_concept_id === 'string' ? ad.iterates_concept_id.trim() : null,
         ]
       )
     }

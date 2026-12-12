@@ -6,6 +6,7 @@ import {
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
 } from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
+import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
@@ -73,6 +74,9 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
           [id]
         )
       ).rows,
+      // Winners from the last 14 days not yet iterated. Make 2-3 new hooks on
+      // each one's same image in the next batch, with iterates_concept_id set.
+      iterate: await listIterationsDue(id),
       angles,
       adsets,
       concepts,

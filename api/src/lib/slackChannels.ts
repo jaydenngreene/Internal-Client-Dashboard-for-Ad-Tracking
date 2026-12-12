@@ -269,7 +269,7 @@ async function madeByKado(channelId: string, notes: string[]): Promise<boolean> 
   try {
     const me = await slackCall('auth.test', {})
     kadoUserId = String(me.user_id)
-    const info = await slackCall('conversations.info', { channel: channelId })
+    const info = await slackCall('conversations.info', { channel: channelId }, true)
     const creator = info.channel?.creator
     if (creator === kadoUserId) return true
     notes.push(`#${info.channel?.name ?? channelId}: no welcome post, it was made by someone else (Slack user ${creator}), so GCG Ops' posts are already there.`)

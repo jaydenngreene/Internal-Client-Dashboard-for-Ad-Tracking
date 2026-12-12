@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// #gcg-employee-onboarding re-post (2026-12-11): Kado deletes the SOP
+// messages and files it posted before, and only those, then posts the new set.
+
+const saved: { id: string; channel_id: string; kind: string; ref: string }[] = []
+let seq = 0
+vi.mock('../../db', () => ({
+  db: {
+    query: vi.fn(async (sql: string, p: unknown[] = []) => {
+      if (sql.includes('INSERT INTO onboarding_channel_posts')) {
+        saved.push({ id: String(++seq), channel_id: p[0] as string, kind: p[1] as string, ref: p[2] as string })
+        return { rows: [], rowCount: 1 }
+      }
+      if (sql.includes('SELECT id, kind, ref FROM onboarding_channel_posts')) return { rows: saved.filter((r) => r.channel_id === p[0]), rowCount: 0 }
+      if (sql.includes('DELETE FROM onboarding_channel_posts')) {
+        const i = saved.findIndex((r) => r.id === p[0])
+        if (i >= 0) saved.splice(i, 1)
+        return { rows: [], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 0 }
+    }),
+  },
+}))
+
+const calls: { method: string; body: Record<string, unknown> }[] = []
+let fileSeq = 0
+let msgSeq = 0
+let failDelete: string | null = null
+vi.mock('../slackChannels', async (orig) => {
+  const real = await orig<typeof import('../slackChannels')>()
+  return {
+    ...real,
+    ensureChannel: async () => ({ status: 'found', id: 'CONB', name: 'gcg-employee-onboarding' }),
+    teamAndBots: async () => ({ admins: [], gcgOpsBot: null }),
+    invite: async () => {},
+    uploadFile: async () => `F${++fileSeq}`,
+    slackCall: async (method: string, body: Record<string, unknown>) => {
+      calls.push({ method, body })
+      if (failDelete && (body.ts === failDelete || body.file === failDelete)) throw new real.SlackError(method, 'cant_delete_message')
+      if (method === 'files.delete' && body.file === 'F_GONE') throw new real.SlackError(method, 'file_not_found')
+      if (method === 'chat.postMessage') return { ok: true, ts: `9.${++msgSeq}` }
+      return { ok: true }
+    },
+  }
+})
+
+import { buildOnboardingChannel } from '../onboardingChannel'
+
+const files = [
+  { filename: 'Client_Onboarding_SOP.docx', data: Buffer.from('a') },
+  { filename: 'Client_Onboarding_SOP.md', data: Buffer.from('b') },
+]
+
+beforeEach(() => {
+  saved.length = 0
+  calls.length = 0
+  failDelete = null
+})
+
+describe('onboarding channel re-post', () => {
+  it('first post deletes nothing and saves the index message and every file', async () => {
+    const r = await buildOnboardingChannel('u1', files)
+    expect(r).toMatchObject({ posted: 2, replaced: 0 })
+    expect(calls.some((c) => c.method === 'chat.delete' || c.method === 'files.delete')).toBe(false)
+    expect(saved.map((s) => s.kind).sort()).toEqual(['file', 'file', 'message'])
+  })
+
+  it('posting again deletes only what Kado saved, before posting the new set', async () => {
+    await buildOnboardingChannel('u1', files)
+    const before = saved.map((s) => s.ref)
+    calls.length = 0
+    const r = await buildOnboardingChannel('u1', files)
+    expect(r.replaced).toBe(3)
+    const deletes = calls.filter((c) => c.method === 'chat.delete' || c.method === 'files.delete')
+    expect(deletes.map((d) => d.body.ts ?? d.body.file).sort()).toEqual([...before].sort())
+    expect(deletes.find((d) => d.method === 'chat.delete')!.body.channel).toBe('CONB')
+    // Deletes happen before the new index is posted.
+    const firstPost = calls.findIndex((c) => c.method === 'chat.postMessage')
+    expect(calls.findIndex((c) => c.method === 'files.delete')).toBeLessThan(firstPost)
+    expect(saved.some((s) => before.includes(s.ref))).toBe(false)
+    expect(saved).toHaveLength(3)
+  })
+
+  it('a post already gone is forgotten; one Slack refuses is kept to retry', async () => {
+    saved.push({ id: 'g1', channel_id: 'CONB', kind: 'file', ref: 'F_GONE' }, { id: 'g2', channel_id: 'CONB', kind: 'message', ref: '1.5' })
+    failDelete = '1.5'
+    const r = await buildOnboardingChannel('u1', files)
+    expect(r.replaced).toBe(1)
+    expect(saved.some((s) => s.ref === 'F_GONE')).toBe(false)
+    expect(saved.some((s) => s.ref === '1.5')).toBe(true)
+  })
+
+  it('with no files picked, nothing is deleted', async () => {
+    saved.push({ id: 'k1', channel_id: 'CONB', kind: 'file', ref: 'F1' })
+    await buildOnboardingChannel('u1', [])
+    expect(saved).toHaveLength(1)
+  })
+})

@@ -5,6 +5,7 @@ import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
 import { runShopifyJourneySync } from '../jobs/shopifyJourney/run'
 import { runHealthChecks } from './clientSetup'
+import { runClientChecklists, runTeamChecklists } from './setupSlack/run'
 import { db } from '../db'
 import { runAdCostSync } from '../jobs/adCosts/run'
 import { refreshCustomerLtv } from '../jobs/ltv/run'
@@ -78,6 +79,18 @@ export function startScheduledJobs(): void {
   cron.schedule('15 8 * * *', () => {
     runAndRecord('client_health', runHealthChecks)
   }, { timezone: 'America/New_York' })
+
+  // Onboarding checklists in Slack (lib/setupSlack). Client side: 10 AM ET on
+  // weekdays, today's remaining items in #client-<brand> (yesterday's message
+  // becomes "Moved to today's checklist"), until all set. Team side: the full
+  // setup checklist in #gcg-<brand> right after the morning brief (the brief
+  // routine runs at 11:00 UTC, so 6:05 AM ET in winter, 7:05 AM ET in summer).
+  cron.schedule('0 10 * * 1-5', () => {
+    runAndRecord('setup_checklist_client', runClientChecklists)
+  }, { timezone: 'America/New_York' })
+  cron.schedule('5 11 * * 1-5', () => {
+    runAndRecord('setup_checklist_team', runTeamChecklists)
+  })
 
   // ICA: send follow-up questions that are due (10 AM ET the day after the
   // form), and carry on runs a restart stopped.

@@ -146,9 +146,9 @@ export async function submitForm(token: string, respondent: string, answers: Rec
     if (v) clean[q.id] = v
   }
   if (Object.keys(clean).length < 5) return 'empty'
-  const { rows } = await db.query<{ id: string }>(
+  const { rows } = await db.query<{ id: string; client_id: string }>(
     `UPDATE ica_runs SET answers = $2::jsonb, respondent = $3, status = 'intake', submitted_at = NOW(), updated_at = NOW()
-     WHERE token = $1 AND status = 'awaiting_form' RETURNING id`,
+     WHERE token = $1 AND status = 'awaiting_form' RETURNING id, client_id`,
     [token, JSON.stringify(clean), respondent.slice(0, 200)]
   )
   if (!rows[0]) {
@@ -156,6 +156,20 @@ export async function submitForm(token: string, respondent: string, answers: Rec
     return exists.rowCount ? 'already' : 'not_found'
   }
   runInBackground(rows[0].id, runIntake)
+  // The setup checklist's ICA item ticks itself, in Kado and both Slack lists.
+  if (rows[0].client_id) {
+    const clientId = rows[0].client_id
+    setImmediate(async () => {
+      try {
+        const { setManualItem } = await import('../clientSetup')
+        await setManualItem(clientId, 'ica_questionnaire', 'done', `ICA form (${respondent.slice(0, 80) || 'client'})`)
+        const { onSetupChanged } = await import('../setupSlack/run')
+        await onSetupChanged(clientId)
+      } catch (err) {
+        console.warn('[ica] setup checklist tick failed', err)
+      }
+    })
+  }
   return 'ok'
 }
 

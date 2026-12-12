@@ -2824,7 +2824,8 @@ export interface SetupItem {
   health?: boolean;
   /** Only the account owner (Jayden) can tick it. */
   ownerOnly?: boolean;
-  status: "done" | "todo" | "not_needed" | "not_yet";
+  /** client_done: the client ticked it in their Slack channel; GCG confirms or unticks it. */
+  status: "done" | "todo" | "not_needed" | "not_yet" | "client_done";
   detail: string | null;
   doneBy: string | null;
   doneAt: string | null;
@@ -2929,7 +2930,7 @@ export function buildSlackChannels(clientId: string): Promise<{ team: SlackChann
 }
 
 /** Build #gcg-employee-onboarding and post the SOP files (index pinned at the top). */
-export function buildOnboardingChannel(files: File[]): Promise<{ channel: string; status: string; posted: number }> {
+export function buildOnboardingChannel(files: File[]): Promise<{ channel: string; status: string; posted: number; replaced?: number }> {
   const formData = new FormData();
   for (const f of files) formData.append("file", f, f.name);
   return apiRequest(`${API_URL}/team/onboarding-channel`, { method: "POST", body: formData }).then(async (res) => {

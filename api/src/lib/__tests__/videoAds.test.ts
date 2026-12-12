@@ -435,6 +435,28 @@ describe('POST /slack/commands', () => {
     expect(JSON.stringify(update.body)).toContain('Prospecting')
   })
 
+  it('a media buyer (not an admin or the owner) gets the full form', async () => {
+    fake.role = 'media_buyer'
+    const res = await command({ channel_id: TEAM_CH, channel_name: 'gcg-oko' })
+    expect(res.statusCode).toBe(200)
+    await flush()
+    const update = calls.filter((c) => c.url.endsWith('views.update')).pop()!
+    expect(JSON.stringify(update.body)).toContain('Prospecting')
+    expect(JSON.stringify(update.body)).not.toMatch(/edit access/)
+  })
+
+  it('a creative strategist or viewer is told they need edit access', async () => {
+    for (const role of ['creative_strategist', 'viewer']) {
+      calls = []
+      fake.role = role
+      await command({ channel_id: TEAM_CH, channel_name: 'gcg-oko' })
+      await flush()
+      const update = calls.filter((c) => c.url.endsWith('views.update')).pop()!
+      expect(JSON.stringify(update.body)).toMatch(/edit access/)
+      expect(calls.some((c) => c.url.includes('/campaigns'))).toBe(false)
+    }
+  })
+
   it('a guest gets a refusal in the form instead', async () => {
     fake.guest = true
     await command({ channel_id: TEAM_CH, channel_name: 'gcg-oko' })

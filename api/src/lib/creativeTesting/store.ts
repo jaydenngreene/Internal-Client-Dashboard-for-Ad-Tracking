@@ -81,11 +81,14 @@ export interface PlanView {
 
 // Step 1 for one audience group, from settings with Kado's fallbacks.
 export async function getPlan(clientId: string, s: CreativeSettings, group: 'COLD' | 'RT'): Promise<PlanView> {
-  const target = await getClientTarget(clientId)
+  const [target, { profile }] = await Promise.all([getClientTarget(clientId), testingContext(clientId)])
+  // The 30-day CPA counts the client's own conversion: purchases, leads or
+  // booked calls by business type (whitelisted column, never user input).
+  const conv = CONVERSION_COLUMN[profile.conversion]
   const { rows } = await db.query<{ spend30: string; spend3: string; purchases30: string; first: string | null }>(
     `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS spend30,
             COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 3), 0) AS spend3,
-            COALESCE(SUM(platform_purchases) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS purchases30,
+            COALESCE(SUM(${conv}) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS purchases30,
             MIN(date) FILTER (WHERE spend > 0)::text AS first
      FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,
     [clientId]

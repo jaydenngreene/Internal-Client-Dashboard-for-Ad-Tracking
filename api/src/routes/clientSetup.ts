@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify'
-import { getSetup, isOwnerOnlyItem, refreshChecks, setManualItem } from '../lib/clientSetup'
+import { getSetup, isOwnerOnlyItem, refreshChecks } from '../lib/clientSetup'
+import { setItemFromKado } from '../lib/setupSlack/run'
 import { kadoActor } from '../lib/budgetChanges'
 import { ensureClientChannels, SlackError } from '../lib/slackChannels'
 
@@ -34,7 +35,9 @@ export async function clientSetupRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'Jayden only: only the account owner can tick this.' })
     }
     const by = (await kadoActor(req.userId)).label
-    if (!(await setManualItem(req.params.id, req.params.key, status, by))) {
+    // Same rows as the Slack checklists: both live lists redraw right away, and
+    // unticking a "client says done" item tells the client in their thread.
+    if (!(await setItemFromKado(req.params.id, req.params.key, status, by))) {
       return reply.code(400).send({ error: 'Not a checklist item you can tick (or it can’t be marked not needed).' })
     }
     return reply.send(await getSetup(req.params.id))

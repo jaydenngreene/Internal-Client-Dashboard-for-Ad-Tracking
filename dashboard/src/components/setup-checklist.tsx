@@ -37,6 +37,11 @@ const GROUP_LABEL: Record<SetupItem["group"], string> = {
  * people tick the rest (media buyers, account leads, admins and the owner).
  * Owner-only items (the gcg-agents rules step) are Jayden's alone: everyone
  * else sees them read-only with a "Jayden only" badge.
+ *
+ * Slack (2026-12-11): the same items are a checklist in #client-<brand> and
+ * #gcg-<brand>. When the client ticks one there it shows here as "Client says
+ * done, check it" until someone confirms it or sends it back (which tells the
+ * client in their Slack thread). Ticks here update both Slack lists.
  */
 export function SetupChecklist({ clientId }: { clientId: string }) {
   const qc = useQueryClient();
@@ -107,6 +112,9 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                               type="checkbox"
                               className="mt-1"
                               checked={i.status === "done"}
+                              ref={(el) => {
+                                if (el) el.indeterminate = i.status === "client_done";
+                              }}
                               disabled={!canTick || tick.isPending || i.status === "not_needed"}
                               onChange={(e) => tick.mutate({ item: i.key, status: e.target.checked ? "done" : "todo" })}
                               aria-label={i.label}
@@ -143,13 +151,29 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                                 {i.detail}
                               </p>
                             )}
+                            {i.status === "client_done" && (
+                              <div className="mt-1 rounded border border-status-warning/40 bg-status-warning/10 px-2 py-1.5 text-xs">
+                                <p className="font-medium">Client says done, check it</p>
+                                {i.doneBy && <p className="text-muted-foreground">Ticked in Slack by {i.doneBy}</p>}
+                                {canTick && (
+                                  <div className="mt-1.5 flex gap-2">
+                                    <Button size="sm" variant="outline" className="h-7" disabled={tick.isPending} onClick={() => tick.mutate({ item: i.key, status: "done" })}>
+                                      Confirm
+                                    </Button>
+                                    <Button size="sm" variant="ghost" className="h-7" disabled={tick.isPending} onClick={() => tick.mutate({ item: i.key, status: "todo" })}>
+                                      Not yet (tell the client)
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                             {i.status === "todo" && (
                               <p className="text-xs text-muted-foreground">
                                 {i.fix}
                                 {i.owner ? ` Needs ${i.owner}.` : ""}
                               </p>
                             )}
-                            {i.doneBy && (
+                            {i.doneBy && i.status !== "client_done" && (
                               <p className="text-xs text-muted-foreground">
                                 {i.status === "not_needed" ? "Marked not needed" : "Done"} by {i.doneBy}
                               </p>

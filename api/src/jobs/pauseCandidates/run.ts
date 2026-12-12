@@ -14,6 +14,7 @@ import {
 import { getClientTarget } from '../../lib/recommendations/targets'
 import { handledAdIds } from '../../lib/handled'
 import { getLiveMeta, isOff } from '../../lib/liveAds'
+import { pauseReason } from '../../lib/recommendations/budgetCard'
 import { shouldPause, RULES, holdForRevenueFloor } from '../../lib/recommendations/rules'
 
 // Pause candidates, rebuilt (2026-12-04). Replaces the old one-day check in
@@ -39,9 +40,11 @@ export async function detectPauseCandidates(): Promise<number> {
     const tz = await getClientTimezone(clientId)
     const long = clientWindow(RULES.longDays, tz)
     const recent = clientWindow(RULES.recentDays, tz)
-    const [longPerf, recentPerf, target, costCtx, daysLive] = await Promise.all([
+    const last3 = clientWindow(RULES.paceDays, tz)
+    const [longPerf, recentPerf, last3Perf, target, costCtx, daysLive] = await Promise.all([
       getWindowPerformance(clientId, long.from, long.to),
       getWindowPerformance(clientId, recent.from, recent.to),
+      getWindowPerformance(clientId, last3.from, last3.to),
       getClientTarget(clientId),
       getCostContext(clientId),
       getDaysLiveMaps(clientId),
@@ -49,6 +52,12 @@ export async function detectPauseCandidates(): Promise<number> {
     if (target.targetRoas === null) continue
     const live = await getLiveMeta(clientId)
     const handled = await handledAdIds(clientId)
+
+    const { rows: tiredRows } = await db.query<{ ad_id: string }>(
+      `SELECT ad_id FROM creative_fatigue_signals WHERE client_id = $1 AND status = 'active'`,
+      [clientId]
+    )
+    const tired = new Set(tiredRows.map((t) => t.ad_id))
 
     const stillFlagged = new Set<string>()
     for (const [key, ad] of longPerf.ads) {
@@ -70,10 +79,12 @@ export async function detectPauseCandidates(): Promise<number> {
 
       const blendedRev = revenueOf(ad)
       const shortfall = Math.max(ad.spend * target.targetRoas - blendedRev, 0)
-      const reason =
-        `Blended ROAS ${verdict.longRoas.toFixed(2)}x over the last ${RULES.longDays} days ` +
-        `(${verdict.recentRoas.toFixed(2)}x in the last ${RULES.recentDays}) vs. ${target.label}. ` +
-        `$${ad.spend.toFixed(2)} spent for ~${salesOf(ad).toFixed(1)} sales.`
+      const name = ad.adName ?? ad.adId
+      const reason = pauseReason(
+        { name, long: ad, recent: r, last3: last3Perf.ads.get(key) ?? null, ads: [], tired: tired.has(ad.adId) ? [name] : [], isAd: true },
+        verdict,
+        target
+      )
 
       const { rows } = await db.query<{ inserted: boolean }>(
         `INSERT INTO pause_candidates

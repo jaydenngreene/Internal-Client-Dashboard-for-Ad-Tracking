@@ -2,7 +2,7 @@ import { EntityPerf, revenueOf, roasOf, cpaOf, salesOf } from './performance'
 import { RULES, type BudgetVerdict, type PairVerdict } from './rules'
 import type { ClientTarget } from './targets'
 
-// The "why" on every budget card: raise, cut and shift (2026-12-12, Jayden).
+// The "why" on every card: raise, cut, shift, pause and tired ad (2026-12-12, Jayden).
 // Every number someone would check before touching a budget, each followed by
 // what it means, so a new media buyer learns to read the data from the card.
 // Plain text with line breaks: Slack and the dashboard both show it as is.
@@ -16,6 +16,8 @@ export interface CardEvidence {
   ads: { name: string; spend: number; roas7: number | null; roas3: number | null; spend3: number }[]
   /** Its ads with an open tired-creative flag. */
   tired: string[]
+  /** The card is about one ad, not an ad set or campaign. */
+  isAd?: boolean
 }
 
 const x = (n: number | null) => (n === null ? 'n/a' : `${n.toFixed(2)}x`)
@@ -68,7 +70,8 @@ export function statLines(e: CardEvidence, target: ClientTarget): string[] {
         (cpmMove === null ? '' : cpmMove >= 0.1 ? ' Meta is charging more to show these ads.' : cpmMove <= -0.1 ? ' Cheaper to show than last week.' : ' About the same.')
     )
   }
-  lines.push(`• Fatigue: ${e.tired.length ? `flagged on ${e.tired.join(', ')}. Get new versions ready` : 'no ads flagged as tired'}.`)
+  if (e.isAd) lines.push(`• Fatigue: ${e.tired.length ? 'this ad is flagged as tired' : 'not flagged as tired'}.`)
+  else lines.push(`• Fatigue: ${e.tired.length ? `flagged on ${e.tired.join(', ')}. Get new versions ready` : 'no ads flagged as tired'}.`)
   const top = [...e.ads].sort((a, b) => b.spend - a.spend)[0]
   const total = e.ads.reduce((n, a) => n + a.spend, 0)
   if (top && total > 0 && e.ads.length > 1) {
@@ -96,12 +99,51 @@ export function raiseReason(e: CardEvidence, v: BudgetVerdict, target: ClientTar
   return [`${e.name}: ${lead}${now(currentDaily)}`, ...statLines(e, target)].join('\n')
 }
 
+/** Why the 2.50 hold rule doesn't save it. */
+const keepRead = (recentRoas: number, target: ClientTarget) =>
+  target.breakEvenRoas !== null && recentRoas >= RULES.keepRoas
+    ? `It's over ${RULES.keepRoas.toFixed(2)}x, but that's still under this client's break-even of ${x(target.breakEvenRoas)}.`
+    : `It's also under the ${RULES.keepRoas.toFixed(2)}x we leave alone.`
+
+export function pauseReason(e: CardEvidence, v: { recentRoas: number }, target: ClientTarget): string {
+  const expected = target.targetCpa !== null && target.targetCpa > 0 ? e.long.spend / target.targetCpa : null
+  const lead =
+    `It's well under target over both 14 and 7 days, so this isn't just one bad week. ` +
+    (expected !== null ? `It spent $${e.long.spend.toFixed(0)} in 14 days. At target that brings about ${expected.toFixed(0)} sales, and it brought ${salesOf(e.long).toFixed(1)}. ` : '') +
+    keepRead(v.recentRoas, target)
+  return [`${e.name}: ${lead}`, ...statLines(e, target)].join('\n')
+}
+
+type Trend = { recentShort: number | null; priorShort: number | null; recentLong: number | null; priorLong: number | null; triggered?: boolean }
+const TREND: Record<string, { label: string; f: (n: number) => string; means: string }> = {
+  roas: { label: 'ROAS', f: (n) => `${n.toFixed(2)}x`, means: 'the same ad money brings back less than it used to' },
+  cpa: { label: 'Cost per purchase', f: (n) => `$${n.toFixed(2)}`, means: 'each sale costs more than it used to' },
+  ctr: { label: 'CTR', f: (n) => `${n.toFixed(2)}%`, means: 'people have likely seen it enough and are scrolling past' },
+}
+
+/** Tired ad: what got worse (the comparison that flagged it), what to do, then every metric. */
+export function fatigueReason(
+  name: string, metric: string | null, trend: Trend | null | undefined, declinePct: number,
+  keepAt: number | null, e: CardEvidence | null, target: ClientTarget | null
+): string {
+  const t = TREND[metric ?? 'ctr'] ?? TREND.ctr
+  const moved = metric === 'cpa' ? 'up' : 'down'
+  const has = trend && trend.recentShort !== null && trend.priorShort !== null
+  const weeks = trend && trend.recentLong !== null && trend.priorLong !== null
+  const lead =
+    `${t.label} is ${moved} ${declinePct.toFixed(0)}%${has ? `: ${t.f(trend.recentShort!)} over the last 3 days, was ${t.f(trend.priorShort!)} the 7 days before` : ' vs before'}. ` +
+    (weeks ? `The last 7 days (${t.f(trend.recentLong!)}) are worse than the 14 before (${t.f(trend.priorLong!)}) too, so it's a trend and not one bad day. ` : '') +
+    `That means ${t.means}. ` +
+    (keepAt !== null
+      ? `It's still at ${keepAt.toFixed(2)}x ROAS over 7 days, so keep it on and make new versions of it.`
+      : 'Make new versions with a fresh hook or image, and turn this one off if it keeps sliding.')
+  return [`${name}: ${lead}`, ...(e && target ? statLines(e, target) : [])].join('\n')
+}
+
 export function cutReason(e: CardEvidence, v: BudgetVerdict, target: ClientTarget, currentDaily: number | null): string {
   const lead =
     `It's well under target over both 14 and 7 days, so this isn't just one bad week. Cut it ${Math.round(v.step * 100)}% to lose less while it's fixed. ` +
-    (target.breakEvenRoas !== null && v.recentRoas >= RULES.keepRoas
-      ? `It's over ${RULES.keepRoas.toFixed(2)}x, but that's still under this client's break-even of ${x(target.breakEvenRoas)}.`
-      : `It's also under the ${RULES.keepRoas.toFixed(2)}x we leave alone.`)
+    keepRead(v.recentRoas, target)
   return [`${e.name}: ${lead}${now(currentDaily)}`, ...statLines(e, target)].join('\n')
 }
 

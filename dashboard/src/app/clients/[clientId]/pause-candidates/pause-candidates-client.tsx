@@ -60,7 +60,7 @@ function CandidateCard({ candidate, clientId }: { candidate: PauseCandidate; cli
           </div>
         </div>
 
-        <p className="text-sm text-foreground/90">{candidate.reason}</p>
+        <p className="whitespace-pre-line text-sm text-foreground/90">{candidate.reason}</p>
 
         {candidate.spend !== null && candidate.target_roas !== null && candidate.blended_revenue !== null ? (
           <>

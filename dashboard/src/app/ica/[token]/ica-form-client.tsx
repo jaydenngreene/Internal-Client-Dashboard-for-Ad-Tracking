@@ -44,11 +44,11 @@ export function IcaFormClient({ token }: { token: string }) {
   });
 
   return (
-    <div className="min-h-screen bg-muted/30">
-      <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-10">
+    <div className="min-h-dvh bg-muted/30">
+      <div className="mx-auto flex max-w-3xl flex-col gap-5 px-3 pb-32 pt-6 sm:gap-6 sm:px-4 sm:py-10">
         <header className="flex flex-col gap-2">
           <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Greene Consulting Group</p>
-          <h1 className="text-2xl font-semibold">ICA Questionnaire{data ? `: ${data.clientName}` : ""}</h1>
+          <h1 className="text-xl font-semibold leading-tight sm:text-2xl">ICA Questionnaire{data ? `: ${data.clientName}` : ""}</h1>
           <p className="text-sm text-muted-foreground">
             Please answer every question as thoroughly as you can. There are no wrong answers: the more detail you give, the
             sharper your strategy. Your answers save in this browser as you type, so you can come back and finish later.
@@ -68,8 +68,9 @@ export function IcaFormClient({ token }: { token: string }) {
           <div className="rounded-lg border bg-background p-6">
             <h2 className="text-lg font-semibold">Thank you! Your answers are in.</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              We&apos;re reading them now. In a few minutes you&apos;ll get a handful of quick follow-up questions in your Slack
-              channel with us. Once those are answered, we build your full customer profile.
+              We&apos;re reading them now. Tomorrow morning you&apos;ll get a handful of quick follow-up questions in your Slack
+              channel with us (you can answer right from your phone). Once those are answered, we build your full customer
+              profile.
             </p>
           </div>
         )}
@@ -83,7 +84,7 @@ export function IcaFormClient({ token }: { token: string }) {
             }}
           >
             {data.sections.map((s, si) => (
-              <section key={s.title} className="flex flex-col gap-4 rounded-lg border bg-background p-5">
+              <section key={s.title} className="flex flex-col gap-5 rounded-xl border bg-background p-4 sm:p-5">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Section {si + 1}</p>
                   <h2 className="text-lg font-semibold">{s.title}</h2>
@@ -96,7 +97,8 @@ export function IcaFormClient({ token }: { token: string }) {
                     </span>
                     <span className="text-xs text-muted-foreground">{q.help}</span>
                     <textarea
-                      className="min-h-24 rounded-md border bg-transparent px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      rows={4}
+                      className="min-h-28 w-full rounded-lg border bg-transparent px-3 py-2.5 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-24 sm:text-sm"
                       value={answers[q.id] ?? ""}
                       maxLength={8000}
                       onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
@@ -106,20 +108,40 @@ export function IcaFormClient({ token }: { token: string }) {
               </section>
             ))}
 
-            <section className="sticky bottom-0 flex flex-col gap-3 rounded-lg border bg-background p-5 shadow-sm sm:flex-row sm:items-end">
-              <label className="flex flex-1 flex-col gap-1.5">
+            <section className="flex flex-col gap-3 rounded-xl border bg-background p-4 sm:p-5">
+              <label className="flex flex-col gap-1.5">
                 <span className="text-sm font-medium">Your name</span>
-                <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="First and last name" required />
+                <Input
+                  className="h-11 text-base sm:h-9 sm:text-sm"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="First and last name"
+                  autoComplete="name"
+                  required
+                />
               </label>
-              <div className="flex flex-col items-start gap-1 sm:items-end">
-                <span className="text-xs text-muted-foreground">
-                  {answered} of {total} answered
-                </span>
-                <Button type="submit" disabled={send.isPending || answered < 5 || !name.trim()}>
+              <p className="text-xs text-muted-foreground">Answer at least 5 questions and add your name to send.</p>
+            </section>
+
+            {/* Always-visible bar: progress + send, thumb-reachable on a phone. */}
+            <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-4">
+              <div className="mx-auto flex max-w-3xl items-center gap-3">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    {answered} of {total} answered
+                  </span>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all"
+                      style={{ width: `${total ? Math.round((answered / total) * 100) : 0}%` }}
+                    />
+                  </div>
+                </div>
+                <Button type="submit" className="h-11 px-5 sm:h-9" disabled={send.isPending || answered < 5 || !name.trim()}>
                   {send.isPending ? "Sending..." : "Send answers"}
                 </Button>
               </div>
-            </section>
+            </div>
             {send.isError && <p className="text-sm text-destructive">{(send.error as Error).message}</p>}
           </form>
         )}

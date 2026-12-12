@@ -3,7 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, AlertTriangle, CircleDashed } from "lucide-react";
 import { getWebhookReceipts } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SettingsCard } from "@/components/settings-ui";
+import { Activity } from "lucide-react";
 
 const SHOPIFY_TOPICS: { topic: string; label: string }[] = [
   { topic: "orders", label: "Order creation" },
@@ -28,11 +29,8 @@ export function WebhookStatusSection({ clientId }: { clientId: string }) {
   const byTopic = new Map(data.receipts.filter((r) => r.source === "shopify").map((r) => [r.topic, r]));
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Shopify connection status</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 px-0 text-sm">
+    <SettingsCard title="Shopify connection status" icon={Activity}>
+      <div className="flex flex-col gap-2 text-sm">
         {SHOPIFY_TOPICS.map(({ topic, label }) => {
           const r = byTopic.get(topic);
           const ok = r && r.last_status < 400;
@@ -93,7 +91,7 @@ export function WebhookStatusSection({ clientId }: { clientId: string }) {
         <p className="text-xs text-muted-foreground">
           Tracking started Dec 8, 2026. Use Shopify&apos;s &quot;Send test notification&quot; on a webhook to check it right away.
         </p>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }

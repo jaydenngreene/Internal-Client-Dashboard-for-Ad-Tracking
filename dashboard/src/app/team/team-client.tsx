@@ -13,7 +13,9 @@ import {
   type TeamData,
   type TeamMember,
 } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SettingsCard } from "@/components/settings-ui";
+import { UserPlus, Users2, MailOpen } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldLabel } from "@/components/ui/field-label";
@@ -21,6 +23,25 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RoleLegend, RoleSelect } from "@/components/role-select";
 import { ClientAccessDropdown } from "@/components/client-access-dropdown";
+
+function Avatar({ name, tone = "default" }: { name: string; tone?: "default" | "owner" | "pending" }) {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join("");
+  return (
+    <span
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
+        tone === "owner" ? "bg-primary text-primary-foreground" : tone === "pending" ? "border border-dashed border-border text-muted-foreground" : "bg-muted text-foreground"
+      )}
+    >
+      {initials || "?"}
+    </span>
+  );
+}
 
 function AccessFields({
   role,
@@ -90,11 +111,12 @@ function InviteForm({ team }: { team: TeamData }) {
     firstName.trim() && lastName.trim() && email.trim() && (role === "admin" || allClients || clientIds.length > 0);
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Invite someone</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4 px-0">
+    <SettingsCard
+      icon={UserPlus}
+      title="Invite a teammate"
+      description="They get an email to set their password. Their role decides what they can do; clients decide what they can see."
+    >
+      <div className="flex flex-col gap-4">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -102,19 +124,18 @@ function InviteForm({ team }: { team: TeamData }) {
             mutation.mutate();
           }}
         >
-          <div className="flex flex-wrap items-end gap-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <FieldLabel>First name</FieldLabel>
-              <Input className="w-40" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
+              <Input value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
             </div>
             <div className="flex flex-col gap-1">
               <FieldLabel>Last name</FieldLabel>
-              <Input className="w-40" value={lastName} onChange={(e) => setLastName(e.target.value)} required />
+              <Input value={lastName} onChange={(e) => setLastName(e.target.value)} required />
             </div>
             <div className="flex flex-col gap-1">
               <FieldLabel>Email</FieldLabel>
               <Input
-                className="w-64"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -135,8 +156,9 @@ function InviteForm({ team }: { team: TeamData }) {
               onClientIds={setClientIds}
             />
           </div>
-          <div>
+          <div className="flex justify-end border-t border-border pt-4">
             <Button type="submit" size="sm" disabled={!ready || mutation.isPending}>
+              <UserPlus />
               {mutation.isPending ? "Sending…" : "Send invite"}
             </Button>
           </div>
@@ -158,11 +180,12 @@ function InviteForm({ team }: { team: TeamData }) {
           </div>
         )}
 
-        <div className="border-t border-border pt-3">
+        <details className="group rounded-lg border border-border bg-muted/20 px-3 py-2">
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground group-open:mb-2">What each role can do</summary>
           <RoleLegend />
-        </div>
-      </CardContent>
-    </Card>
+        </details>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -200,20 +223,22 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
   const error = (roleMutation.error ?? accessMutation.error ?? removeMutation.error) as Error | null;
 
   return (
-    <li className="flex flex-col gap-2 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{member.name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {member.email} · {access}
-          </p>
+    <li className="flex flex-col gap-3 px-5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <Avatar name={member.name} />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">{member.name}</p>
+            <p className="truncate text-xs text-muted-foreground">{member.email}</p>
+            <p className="truncate text-[11px] text-muted-foreground/80">{access}</p>
+          </div>
         </div>
         {team.can_manage ? (
           <div className="flex items-center gap-2">
             <RoleSelect value={member.role} disabled={roleMutation.isPending} onChange={(r) => roleMutation.mutate(r)} />
             {member.role !== "admin" && (
               <Button size="xs" variant="outline" onClick={() => setEditing((v) => !v)}>
-                Clients
+                {editing ? "Close" : "Client access"}
               </Button>
             )}
             {confirmRemove ? (
@@ -226,7 +251,7 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
                 </Button>
               </>
             ) : (
-              <Button size="xs" variant="outline" onClick={() => setConfirmRemove(true)}>
+              <Button size="xs" variant="ghost" className="text-status-critical" onClick={() => setConfirmRemove(true)}>
                 Remove
               </Button>
             )}
@@ -236,7 +261,7 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
         )}
       </div>
       {editing && (
-        <div className="flex flex-col gap-2 rounded-md border border-dashed border-border p-3">
+        <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:ml-12">
           <AccessFields
             role={member.role}
             allClients={allClients}
@@ -270,10 +295,10 @@ export function TeamClient() {
   });
 
   return (
-    <div className="flex max-w-4xl flex-col gap-6 p-4 md:p-6">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:p-6">
       <div>
-        <h1 className="text-lg font-semibold">Team</h1>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h1 className="text-xl font-semibold tracking-tight">Team</h1>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           Everyone at {team?.owner?.agency_name || "your agency"} who can log in to Kado, and what they can do. Each person has
           their own login. Removing someone ends their access right away.
         </p>
@@ -284,19 +309,25 @@ export function TeamClient() {
 
       {team && (
         <>
-          <Card className="px-4">
-            <CardHeader className="px-0">
-              <CardTitle>People</CardTitle>
-            </CardHeader>
-            <CardContent className="px-0">
-              <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+          <SettingsCard
+            icon={Users2}
+            title="People"
+            description={`${(team.members.length + (team.owner ? 1 : 0))} ${team.members.length + (team.owner ? 1 : 0) === 1 ? "person" : "people"} with access`}
+            flush
+          >
+            <div>
+              <ul className="flex flex-col divide-y divide-border">
                 {team.owner && (
-                  <li className="flex items-center justify-between gap-2 p-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{team.owner.name}</p>
-                      <p className="truncate text-xs text-muted-foreground">{team.owner.email} · All clients</p>
+                  <li className="flex items-center justify-between gap-3 px-5 py-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Avatar name={team.owner.name} tone="owner" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{team.owner.name}</p>
+                        <p className="truncate text-xs text-muted-foreground">{team.owner.email}</p>
+                        <p className="truncate text-[11px] text-muted-foreground/80">All clients</p>
+                      </div>
                     </div>
-                    <Badge variant="secondary">Owner</Badge>
+                    <Badge>Owner</Badge>
                   </li>
                 )}
                 {team.members.map((m) => (
@@ -304,25 +335,24 @@ export function TeamClient() {
                 ))}
               </ul>
               {team.members.length === 0 && (
-                <p className="mt-3 text-sm text-muted-foreground">No one else yet. Invite your first teammate below.</p>
+                <p className="border-t border-border px-5 py-4 text-sm text-muted-foreground">No one else yet. Invite your first teammate below.</p>
               )}
               {!team.can_manage && (
-                <p className="mt-3 text-xs text-muted-foreground">
+                <p className="border-t border-border bg-muted/30 px-5 py-3 text-xs text-muted-foreground">
                   Your role: {ROLE_LABEL[team.my_role]}. Only admins can invite people or change roles.
                 </p>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </SettingsCard>
 
           {team.can_manage && team.invites.length > 0 && (
-            <Card className="px-4">
-              <CardHeader className="px-0">
-                <CardTitle>Pending invites</CardTitle>
-              </CardHeader>
-              <CardContent className="px-0">
-                <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+            <SettingsCard icon={MailOpen} title="Pending invites" description="Invites expire after 7 days." flush>
+              <div>
+                <ul className="flex flex-col divide-y divide-border">
                   {team.invites.map((i) => (
-                    <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                    <li key={i.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                      <Avatar name={`${i.first_name} ${i.last_name}`} tone="pending" />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">
                           {i.first_name} {i.last_name}
@@ -335,14 +365,15 @@ export function TeamClient() {
                           · expires {new Date(i.expires_at).toLocaleDateString()}
                         </p>
                       </div>
-                      <Button size="xs" variant="outline" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate(i.id)}>
+                      </div>
+                      <Button size="xs" variant="ghost" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate(i.id)}>
                         Cancel invite
                       </Button>
                     </li>
                   ))}
                 </ul>
-              </CardContent>
-            </Card>
+              </div>
+            </SettingsCard>
           )}
 
           {team.can_manage && <InviteForm team={team} />}

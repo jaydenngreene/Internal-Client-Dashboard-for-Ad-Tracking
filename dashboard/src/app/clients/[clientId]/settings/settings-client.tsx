@@ -11,6 +11,22 @@ import {
   Wrench,
   AlertTriangle,
   type LucideIcon,
+  Building2,
+  Target,
+  Percent,
+  Mail,
+  Send,
+  Code2,
+  Upload,
+  Phone,
+  Tag,
+  Webhook,
+  Link2,
+  Share2,
+  Palette,
+  Link as LinkIcon,
+  ChevronRight,
+  Hash,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -46,11 +62,12 @@ import {
   getIdentityLinks,
   createIdentityLink,
   deleteClient,
+  buildSlackChannels,
+  type SlackChannelStatus,
   OUTBOUND_WEBHOOK_EVENT_TYPES,
   Client,
   Niche,
 } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -61,6 +78,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ClientKicker } from "@/components/client-kicker";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AuditLogSection } from "@/components/audit-log-section";
+import { PlatformIcon } from "@/components/platform-icon";
+import {
+  SettingsCard,
+  SettingsRows,
+  SettingRow,
+  SaveNote,
+  CopyButton,
+  CopyField,
+  CodeSnippet,
+  Step,
+  SettingsNav,
+} from "@/components/settings-ui";
 
 const NICHE_LABEL: Record<Niche, string> = {
   ecommerce: "Ecommerce",
@@ -85,37 +114,6 @@ const ATTRIBUTION_LABEL: Record<Client["attribution_model"], string> = {
   u_shaped: "U-Shaped (Position-Based)",
 };
 
-function CodeBlock({ children }: { children: string }) {
-  return (
-    <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
-      <code>{children}</code>
-    </pre>
-  );
-}
-
-// A CodeBlock plus a Copy button, tracking its own "Copied!" flash — three
-// separate install snippets on this page each need this (generic website tag,
-// Shopify theme snippet, Shopify checkout script), same pattern
-// UtmToolsSection's single copy button already uses.
-function CopyBlock({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="flex flex-wrap items-start gap-2">
-      <CodeBlock>{code}</CodeBlock>
-      <Button
-        size="xs"
-        variant="outline"
-        onClick={() => {
-          navigator.clipboard.writeText(code);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        }}
-      >
-        {copied ? "Copied!" : "Copy"}
-      </Button>
-    </div>
-  );
-}
 
 // The two Shopify liquid snippets (theme + checkout) mirror
 // pixel/src/shopify/theme-snippet.liquid and checkout-tracking.liquid verbatim,
@@ -383,84 +381,33 @@ function shopifyCheckoutSnippet(apiUrl: string, pixelKey: string): string {
 </script>`;
 }
 
-function GeneralSection({ clientId, client }: { clientId: string; client: Client }) {
+function useClientInvalidate(clientId: string) {
   const queryClient = useQueryClient();
-  const [name, setName] = useState(client.name);
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
-
-  const invalidateClient = () => {
+  return () => {
     queryClient.invalidateQueries({ queryKey: ["clients"] });
     queryClient.invalidateQueries({ queryKey: ["client", clientId] });
   };
-  const nameMutation = useMutation({
-    mutationFn: () => updateClientName(clientId, name.trim()),
-    onSuccess: invalidateClient,
-  });
-  const nicheMutation = useMutation({
-    mutationFn: (niche: Niche) => updateClientNiche(clientId, niche),
-    onSuccess: invalidateClient,
-  });
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+
+// ---------- General tab ----------
+
+function ProfileSection({ clientId, client }: { clientId: string; client: Client }) {
+  const queryClient = useQueryClient();
+  const invalidateClient = useClientInvalidate(clientId);
+  const [name, setName] = useState(client.name);
+  const [currency, setCurrency] = useState(client.currency);
+  const [gcgStart, setGcgStart] = useState((client.gcg_start_date ?? "").slice(0, 10));
+
+  const nameMutation = useMutation({ mutationFn: () => updateClientName(clientId, name.trim()), onSuccess: invalidateClient });
+  const nicheMutation = useMutation({ mutationFn: (niche: Niche) => updateClientNiche(clientId, niche), onSuccess: invalidateClient });
   const attributionMutation = useMutation({
     mutationFn: (model: Client["attribution_model"]) => updateAttributionModel(clientId, model),
     onSuccess: invalidateClient,
   });
-
-  const [cogsPercent, setCogsPercent] = useState(client.cogs_percent?.toString() ?? "");
-  const [paymentFeePercent, setPaymentFeePercent] = useState(client.payment_fee_percent?.toString() ?? "");
-  const [fulfillmentCostFlat, setFulfillmentCostFlat] = useState(client.fulfillment_cost_flat?.toString() ?? "");
-  const marginMutation = useMutation({
-    mutationFn: () =>
-      updateClientMargin(clientId, {
-        cogs_percent: cogsPercent.trim() === "" ? null : parseFloat(cogsPercent),
-        payment_fee_percent: paymentFeePercent.trim() === "" ? null : parseFloat(paymentFeePercent),
-        fulfillment_cost_flat: fulfillmentCostFlat.trim() === "" ? null : parseFloat(fulfillmentCostFlat),
-      }),
-    onSuccess: () => {
-      invalidateClient();
-      queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
-    },
-  });
-
-  const [targetRoas, setTargetRoas] = useState(client.target_roas != null ? String(client.target_roas) : "");
-  const [targetCpa, setTargetCpa] = useState(client.target_cpa != null ? String(client.target_cpa) : "");
-  const { data: recTarget } = useQuery({
-    queryKey: ["recommendation-target", clientId],
-    queryFn: () => getRecommendationTarget(clientId),
-  });
-  const invalidateTargets = () => {
-    invalidateClient();
-    queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
-  };
-  const targetsMutation = useMutation({
-    mutationFn: () =>
-      updateClientTargets(clientId, {
-        target_roas: targetRoas.trim() === "" ? null : parseFloat(targetRoas),
-        target_cpa: targetCpa.trim() === "" ? null : parseFloat(targetCpa),
-      }),
-    onSuccess: invalidateTargets,
-  });
-
-  const [budgetTarget, setBudgetTarget] = useState(client.monthly_budget_target?.toString() ?? "");
-  const budgetMutation = useMutation({
-    mutationFn: () => updateBudgetTarget(clientId, budgetTarget.trim() === "" ? null : parseFloat(budgetTarget)),
-    onSuccess: invalidateClient,
-  });
-
-  // 2026-12-08: 0 = no goal, and every goal number is hidden app-wide.
-  const [revenueGoal, setRevenueGoal] = useState(
-    Number(client.monthly_revenue_goal ?? 0) > 0 ? String(Number(client.monthly_revenue_goal)) : ""
-  );
-  const revenueGoalMutation = useMutation({
-    mutationFn: (value: number) => updateRevenueGoal(clientId, value),
-    onSuccess: (_, value) => {
-      invalidateClient();
-      queryClient.invalidateQueries({ queryKey: ["pace", clientId] });
-      if (value === 0) setRevenueGoal("");
-    },
-  });
-
+  const currencyMutation = useMutation({ mutationFn: () => updateClientCurrency(clientId, currency), onSuccess: invalidateClient });
   // 2026-12-10: the day GCG started with this client.
-  const [gcgStart, setGcgStart] = useState((client.gcg_start_date ?? "").slice(0, 10));
   const gcgStartMutation = useMutation({
     mutationFn: (value: string | null) => updateGcgStartDate(clientId, value),
     onSuccess: (_, value) => {
@@ -470,467 +417,461 @@ function GeneralSection({ clientId, client }: { clientId: string; client: Client
     },
   });
 
-  const slackTestMutation = useMutation({ mutationFn: () => sendSlackUpdateTest(clientId) });
-
-  const [currency, setCurrency] = useState(client.currency);
-  const currencyMutation = useMutation({
-    mutationFn: () => updateClientCurrency(clientId, currency),
-    onSuccess: invalidateClient,
-  });
-
-  const reportScheduleMutation = useMutation({
-    mutationFn: (frequency: Client["report_schedule_frequency"]) => updateReportSchedule(clientId, frequency),
-    onSuccess: invalidateClient,
-  });
-
-  // One-time historical backfill — separate from the live webhook above, which
-  // only ever sees orders placed after it was registered. Reuses the exact same
-  // recordPurchase/recordRefund path as that webhook, so a CSV that overlaps with
-  // when the webhook went live just gets silently skipped as a duplicate rather
-  // than double-counted.
-  const shopifyImportMutation = useMutation({
-    mutationFn: (file: File) => importShopifyOrders(clientId, file),
-  });
+  const dirty =
+    name.trim() !== client.name ||
+    currency !== client.currency ||
+    gcgStart !== (client.gcg_start_date ?? "").slice(0, 10);
+  const saving = nameMutation.isPending || currencyMutation.isPending || gcgStartMutation.isPending;
+  const saveAll = async () => {
+    if (name.trim() && name.trim() !== client.name) await nameMutation.mutateAsync();
+    if (currency !== client.currency) await currencyMutation.mutateAsync();
+    if (gcgStart !== (client.gcg_start_date ?? "").slice(0, 10)) await gcgStartMutation.mutateAsync(gcgStart || null);
+  };
+  const error = nameMutation.error ?? currencyMutation.error ?? gcgStartMutation.error ?? nicheMutation.error ?? attributionMutation.error;
+  const saved = !dirty && (nameMutation.isSuccess || currencyMutation.isSuccess || gcgStartMutation.isSuccess);
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>General</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4 px-0">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Client name</FieldLabel>
-            <Input className="w-64" value={name} onChange={(e) => setName(e.target.value)} />
-          </div>
-          <Button
-            size="sm"
-            disabled={!name.trim() || name.trim() === client.name || nameMutation.isPending}
-            onClick={() => nameMutation.mutate()}
-          >
-            Save
+    <SettingsCard
+      icon={Building2}
+      title="Client profile"
+      description="The basics Kado uses to label, report on and attribute this client."
+      footer={
+        <>
+          <SaveNote ok={saved} error={error} />
+          <Button size="sm" disabled={!dirty || !name.trim() || saving} onClick={() => saveAll().catch(() => {})}>
+            {saving ? "Saving…" : "Save changes"}
           </Button>
-        </div>
-
-        <div className="flex flex-wrap items-end gap-4">
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Niche</FieldLabel>
-            <Select value={client.niche} onValueChange={(v) => nicheMutation.mutate(v as Niche)}>
-              <SelectTrigger className="w-56">
-                <SelectValue>{(v: Niche) => NICHE_LABEL[v]}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(NICHE_LABEL) as Niche[]).map((n) => (
-                  <SelectItem key={n} value={n}>
-                    {NICHE_LABEL[n]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Controls which report tabs and KPIs apply.</p>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Attribution model</FieldLabel>
-            <Select
-              value={client.attribution_model}
-              onValueChange={(v) => attributionMutation.mutate(v as Client["attribution_model"])}
-            >
-              <SelectTrigger className="w-44">
-                <SelectValue>{(v: Client["attribution_model"]) => ATTRIBUTION_LABEL[v]}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(ATTRIBUTION_LABEL) as Client["attribution_model"][]).map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {ATTRIBUTION_LABEL[m]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Which touchpoint gets credit for a sale.</p>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Reporting currency</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                className="w-20 uppercase"
-                maxLength={3}
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-              />
-              <Button
-                size="sm"
-                disabled={currency === client.currency || currencyMutation.isPending}
-                onClick={() => currencyMutation.mutate()}
-              >
-                Save
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Ad spend/revenue in a different currency is converted to this automatically.
-            </p>
-            {currencyMutation.isError && (
-              <p className="text-xs text-status-critical">{(currencyMutation.error as Error).message}</p>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Scheduled report email</FieldLabel>
-            <Select
-              value={client.report_schedule_frequency}
-              onValueChange={(v) => reportScheduleMutation.mutate(v as Client["report_schedule_frequency"])}
-            >
-              <SelectTrigger className="w-44">
-                <SelectValue>
-                  {(v: Client["report_schedule_frequency"]) => REPORT_SCHEDULE_LABEL[v]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(REPORT_SCHEDULE_LABEL) as Client["report_schedule_frequency"][]).map((f) => (
-                  <SelectItem key={f} value={f}>
-                    {REPORT_SCHEDULE_LABEL[f]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Sends a performance summary to your login email.</p>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-3 border-t border-border pt-4">
-          <div className="flex flex-col gap-1">
-            <FieldLabel>Website install</FieldLabel>
-            <p className="text-xs text-muted-foreground">
-              Paste on every page (shared header/footer template, or a Google Tag Manager custom HTML tag),
-              ideally right before <code>&lt;/body&gt;</code>. Then call{" "}
-              <code>ADT.identify(email)</code> right before checkout completes so purchases attribute back
-              to the right session. This runs independently of any native Meta/Facebook pixel already on
-              the site, different cookies, different endpoints, safe to run both at once.
-            </p>
-            <CopyBlock
-              code={`<script>\n  window.ADT_CONFIG = { apiUrl: '${apiUrl}', pixelKey: '${client.pixel_key}' };\n</script>\n<script src="${apiUrl}/pixel.js" async></script>`}
-            />
-          </div>
-
-          <div className="flex flex-col gap-3 border-t border-border pt-3">
-            <p className="text-sm font-medium">Shopify</p>
-            <p className="text-xs text-muted-foreground">
-              Shopify&apos;s checkout is a separate, script-restricted flow from the rest of the theme, so it
-              needs its own snippet plus a webhook, in this order:
-            </p>
-            <ol className="flex list-decimal flex-col gap-3 pl-4 text-xs text-muted-foreground">
-              <li>
-                Register a webhook: Shopify Admin → Settings → Notifications → Webhooks. Create two: event{" "}
-                <code>Order creation</code> → URL <code>{`${apiUrl}/webhooks/shopify/${clientId}/orders`}</code>,
-                and event <code>Order refund</code> → URL{" "}
-                <code>{`${apiUrl}/webhooks/shopify/${clientId}/refunds`}</code>, both format JSON. Paste
-                the signing secret Shopify shows you into the Shopify row under Integrations below.
-              </li>
-              <li>
-                <p>
-                  Theme snippet: Online Store → Themes → Edit code → <code>layout/theme.liquid</code>,
-                  paste just before <code>&lt;/body&gt;</code>:
-                </p>
-                <div className="mt-1">
-                  <CopyBlock code={shopifyThemeSnippet(apiUrl, client.pixel_key)} />
-                </div>
-              </li>
-              <li>
-                <p>Checkout script: Settings → Checkout → Order status page → Additional scripts:</p>
-                <div className="mt-1">
-                  <CopyBlock code={shopifyCheckoutSnippet(apiUrl, client.pixel_key)} />
-                </div>
-              </li>
-              <li>
-                <p>
-                  Add to cart / checkout tracking: <strong>Settings → Customer events → Add custom pixel</strong>.
-                  Themes vary in how &quot;Add to cart&quot; actually works under the hood (some submit a real
-                  form, many modern ones call Shopify&apos;s cart API directly via JavaScript instead), so this
-                  step catches it reliably either way, straight from Shopify&apos;s own event system rather
-                  than guessing at the page&apos;s markup. Paste into the pixel&apos;s Code box, Save, then
-                  Connect. Runs independently in its own sandbox, doesn&apos;t conflict with Meta&apos;s pixel
-                  or any other pixel already connected here.
-                </p>
-                <div className="mt-1">
-                  <CopyBlock code={shopifyCustomPixelSnippet(apiUrl, client.pixel_key)} />
-                </div>
-              </li>
-            </ol>
-
-            <div className="flex flex-col gap-2 border-t border-border pt-3">
-              <p className="text-sm font-medium">Import past orders</p>
-              <p className="text-xs text-muted-foreground">
-                The webhook above only ever sees orders placed after it&apos;s registered, it can&apos;t see
-                anything from before today. To backfill history, export orders from Shopify Admin →{" "}
-                <strong>Orders → Export</strong> (pick a date range, format &quot;CSV for Excel, Numbers, or other
-                spreadsheet programs&quot;) and upload the file here. Safe to run more than once: orders already
-                recorded are skipped, never duplicated.
-              </p>
-              <div className="flex items-center gap-2">
-                <input
-                  type="file"
-                  accept=".csv"
-                  id={`shopify-import-${clientId}`}
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) shopifyImportMutation.mutate(file);
-                    e.target.value = "";
-                  }}
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={shopifyImportMutation.isPending}
-                  onClick={() => document.getElementById(`shopify-import-${clientId}`)?.click()}
-                >
-                  {shopifyImportMutation.isPending ? "Importing…" : "Upload order export CSV"}
-                </Button>
-              </div>
-              {shopifyImportMutation.isError && (
-                <p className="text-xs text-status-critical">{(shopifyImportMutation.error as Error).message}</p>
-              )}
-              {shopifyImportMutation.isSuccess && (
-                <div className="rounded-md border border-border bg-muted/40 p-3 text-xs">
-                  <p className="font-medium text-foreground">
-                    {shopifyImportMutation.data.imported} order{shopifyImportMutation.data.imported === 1 ? "" : "s"}{" "}
-                    imported, {shopifyImportMutation.data.skipped} skipped (already recorded, cancelled, or no
-                    email), out of {shopifyImportMutation.data.ordersInFile} in the file.
-                  </p>
-                  {shopifyImportMutation.data.refundsApplied > 0 && (
-                    <p className="mt-1 text-muted-foreground">
-                      {shopifyImportMutation.data.refundsApplied} partial refund
-                      {shopifyImportMutation.data.refundsApplied === 1 ? "" : "s"} applied.
-                    </p>
-                  )}
-                  {shopifyImportMutation.data.errors.length > 0 && (
-                    <div className="mt-2 flex flex-col gap-0.5 text-status-critical">
-                      {shopifyImportMutation.data.errors.map((err, i) => (
-                        <p key={i}>{err}</p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">True profit margin</p>
-          <p className="text-xs text-muted-foreground">
-            Every report's "Profit" figure is revenue minus ad spend only unless these are set. Fill in what applies,
-            leave blank to skip.
-          </p>
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Cost of goods (% of revenue)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="0.1"
-                placeholder="e.g. 30"
-                value={cogsPercent}
-                onChange={(e) => setCogsPercent(e.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Payment processing fee (%)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="0.1"
-                placeholder="e.g. 2.9"
-                value={paymentFeePercent}
-                onChange={(e) => setPaymentFeePercent(e.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Fulfillment cost ($ per order)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder="e.g. 4.50"
-                value={fulfillmentCostFlat}
-                onChange={(e) => setFulfillmentCostFlat(e.target.value)}
-              />
-            </div>
-            <Button size="sm" disabled={marginMutation.isPending} onClick={() => marginMutation.mutate()}>
-              Save margin
-            </Button>
-          </div>
-          {marginMutation.isError && (
-            <p className="text-xs text-status-critical">{(marginMutation.error as Error).message}</p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">Recommendation target</p>
-          <p className="text-xs text-muted-foreground">
-            The bar Pause and Budget recommendations judge every ad, ad set and campaign against (blended ROAS). Leave
-            both blank to use the brand&apos;s own best recent blended ROAS (the better of the last 30 or 60 days
-            {recTarget?.baselineRoas != null ? `, currently ${recTarget.baselineRoas.toFixed(2)}x` : ""}), never below
-            break-even from the margins above
-            {recTarget?.breakEvenRoas != null ? ` (${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A target CPA is
-            converted to ROAS using your 30-day average order value
-            {recTarget?.aov != null ? ` (${recTarget.aov.toFixed(2)})` : ""}.
-          </p>
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Target ROAS (x)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="0.05"
-                placeholder={recTarget?.breakEvenRoas != null ? recTarget.breakEvenRoas.toFixed(2) : "e.g. 2.5"}
-                value={targetRoas}
-                onChange={(e) => setTargetRoas(e.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Target CPA ($ per sale)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder="e.g. 35"
-                value={targetCpa}
-                onChange={(e) => setTargetCpa(e.target.value)}
-              />
-            </div>
-            <Button size="sm" disabled={targetsMutation.isPending} onClick={() => targetsMutation.mutate()}>
-              Save target
-            </Button>
-          </div>
-          {recTarget && <p className="text-xs text-muted-foreground">Now using: {recTarget.label}.</p>}
-          {targetsMutation.isError && (
-            <p className="text-xs text-status-critical">{(targetsMutation.error as Error).message}</p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">Monthly ad-spend budget</p>
-          <p className="text-xs text-muted-foreground">
-            Account-wide, not per campaign. Powers the Budget Pacing card on Overview.
-          </p>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Target ($ / month)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="1"
-                placeholder="e.g. 10000"
-                value={budgetTarget}
-                onChange={(e) => setBudgetTarget(e.target.value)}
-              />
-            </div>
-            <Button size="sm" disabled={budgetMutation.isPending} onClick={() => budgetMutation.mutate()}>
-              Save target
-            </Button>
-          </div>
-          {budgetMutation.isError && (
-            <p className="text-xs text-status-critical">{(budgetMutation.error as Error).message}</p>
-          )}
-        </div>
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">Monthly revenue goal</p>
-          <p className="text-xs text-muted-foreground">
-            Store revenue you&apos;re aiming for each month. It scales to whatever date range you&apos;re viewing (e.g. a 7-day
-            range gets 7 days&apos; worth) and powers the goal progress on Overview&apos;s Trend &amp; pace card, the Full Report,
-            report emails, the Data Export and the &quot;pacing below goal&quot; alert. Leave it at 0 to hide all goal tracking.
-          </p>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Goal ($ / month)</FieldLabel>
-              <Input
-                className="w-40"
-                type="number"
-                min={0}
-                step="1"
-                placeholder="0 (no goal)"
-                value={revenueGoal}
-                onChange={(e) => setRevenueGoal(e.target.value)}
-              />
-            </div>
-            <Button
-              size="sm"
-              disabled={revenueGoalMutation.isPending}
-              onClick={() => {
-                const v = revenueGoal.trim() === "" ? 0 : parseFloat(revenueGoal);
-                revenueGoalMutation.mutate(Number.isFinite(v) && v > 0 ? v : 0);
-              }}
-            >
-              Save goal
-            </Button>
-            {Number(client.monthly_revenue_goal ?? 0) > 0 && (
-              <Button size="sm" variant="outline" disabled={revenueGoalMutation.isPending} onClick={() => revenueGoalMutation.mutate(0)}>
-                Clear goal
-              </Button>
-            )}
-          </div>
-          {revenueGoalMutation.isSuccess && <p className="text-xs text-status-good">Saved.</p>}
-          {revenueGoalMutation.isError && (
-            <p className="text-xs text-status-critical">{(revenueGoalMutation.error as Error).message}</p>
-          )}
-        </div>
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">Started with GCG</p>
-          <p className="text-xs text-muted-foreground">
-            The day GCG started working with this client. The Agency Overview&apos;s &quot;Revenue generated since working with
-            GCG&quot; only counts orders from this day on, so sales from before they signed don&apos;t count as ours. Until
-            it&apos;s set, this client is left out of that total.
-          </p>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Start date</FieldLabel>
-              <Input className="w-44" type="date" value={gcgStart} onChange={(e) => setGcgStart(e.target.value)} />
-            </div>
-            <Button
-              size="sm"
-              disabled={gcgStartMutation.isPending || gcgStart === ""}
-              onClick={() => gcgStartMutation.mutate(gcgStart)}
-            >
-              Save start date
-            </Button>
-            {client.gcg_start_date && (
-              <Button size="sm" variant="outline" disabled={gcgStartMutation.isPending} onClick={() => gcgStartMutation.mutate(null)}>
+        </>
+      }
+    >
+      <SettingsRows>
+        <SettingRow label="Client name">
+          <Input className="w-full max-w-sm" value={name} onChange={(e) => setName(e.target.value)} />
+        </SettingRow>
+        <SettingRow label="Business type" description="Decides which report tabs and KPIs apply. Saves right away.">
+          <Select value={client.niche} onValueChange={(v) => nicheMutation.mutate(v as Niche)}>
+            <SelectTrigger className="w-full max-w-sm">
+              <SelectValue>{(v: Niche) => NICHE_LABEL[v]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(NICHE_LABEL) as Niche[]).map((n) => (
+                <SelectItem key={n} value={n}>
+                  {NICHE_LABEL[n]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow label="Attribution model" description="Which touchpoint gets credit for a sale. Saves right away.">
+          <Select value={client.attribution_model} onValueChange={(v) => attributionMutation.mutate(v as Client["attribution_model"])}>
+            <SelectTrigger className="w-full max-w-sm">
+              <SelectValue>{(v: Client["attribution_model"]) => ATTRIBUTION_LABEL[v]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(ATTRIBUTION_LABEL) as Client["attribution_model"][]).map((m) => (
+                <SelectItem key={m} value={m}>
+                  {ATTRIBUTION_LABEL[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow label="Reporting currency" description="Spend or revenue in another currency is converted to this.">
+          <Input className="w-24 uppercase" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+        </SettingRow>
+        <SettingRow
+          label="Started with GCG"
+          description={'Only orders from this day on count toward "Revenue generated since working with GCG". Until set, this client is left out of that total.'}
+        >
+          <div className="flex items-center gap-2">
+            <Input className="w-44" type="date" value={gcgStart} onChange={(e) => setGcgStart(e.target.value)} />
+            {gcgStart && (
+              <Button size="sm" variant="ghost" onClick={() => setGcgStart("")}>
                 Clear
               </Button>
             )}
           </div>
-          {gcgStartMutation.isSuccess && <p className="text-xs text-status-good">Saved.</p>}
-          {gcgStartMutation.isError && (
-            <p className="text-xs text-status-critical">{(gcgStartMutation.error as Error).message}</p>
-          )}
-        </div>
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">Slack weekly update</p>
-          <p className="text-xs text-muted-foreground">
-            Posts every Monday at 8am (this client&apos;s timezone) to the team Slack channel set under Integrations → Alerts,
-            with a client-ready version (sales, orders, new and returning customers, ad spend, return on ad spend; a
-            monthly recap on the first Monday). Send a test to see it now. Tests only ever go to the team channel.
-          </p>
-          <div>
-            <Button size="sm" variant="outline" disabled={slackTestMutation.isPending} onClick={() => slackTestMutation.mutate()}>
-              {slackTestMutation.isPending ? "Sending…" : "Send test to team channel"}
-            </Button>
+        </SettingRow>
+      </SettingsRows>
+    </SettingsCard>
+  );
+}
+
+function NumberInput({
+  value,
+  onChange,
+  prefix,
+  suffix,
+  placeholder,
+  step = "1",
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  prefix?: string;
+  suffix?: string;
+  placeholder?: string;
+  step?: string;
+}) {
+  return (
+    <div className="flex h-8 w-44 items-center overflow-hidden rounded-lg border border-input bg-transparent focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+      {prefix && <span className="pl-2.5 text-xs text-muted-foreground">{prefix}</span>}
+      <input
+        type="number"
+        min={0}
+        step={step}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-full min-w-0 flex-1 bg-transparent px-2 text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+      />
+      {suffix && <span className="pr-2.5 text-xs text-muted-foreground">{suffix}</span>}
+    </div>
+  );
+}
+
+const numOrNull = (s: string) => (s.trim() === "" ? null : parseFloat(s));
+
+function GoalsSection({ clientId, client }: { clientId: string; client: Client }) {
+  const queryClient = useQueryClient();
+  const invalidateClient = useClientInvalidate(clientId);
+  const savedGoal = Number(client.monthly_revenue_goal ?? 0) > 0 ? String(Number(client.monthly_revenue_goal)) : "";
+  const savedBudget = client.monthly_budget_target?.toString() ?? "";
+  const savedRoas = client.target_roas != null ? String(client.target_roas) : "";
+  const savedCpa = client.target_cpa != null ? String(client.target_cpa) : "";
+  const [revenueGoal, setRevenueGoal] = useState(savedGoal);
+  const [budgetTarget, setBudgetTarget] = useState(savedBudget);
+  const [targetRoas, setTargetRoas] = useState(savedRoas);
+  const [targetCpa, setTargetCpa] = useState(savedCpa);
+
+  const { data: recTarget } = useQuery({
+    queryKey: ["recommendation-target", clientId],
+    queryFn: () => getRecommendationTarget(clientId),
+  });
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (revenueGoal !== savedGoal) {
+        const v = numOrNull(revenueGoal);
+        // 2026-12-08: 0 = no goal, and every goal number is hidden app-wide.
+        await updateRevenueGoal(clientId, v && Number.isFinite(v) && v > 0 ? v : 0);
+      }
+      if (budgetTarget !== savedBudget) await updateBudgetTarget(clientId, numOrNull(budgetTarget));
+      if (targetRoas !== savedRoas || targetCpa !== savedCpa)
+        await updateClientTargets(clientId, { target_roas: numOrNull(targetRoas), target_cpa: numOrNull(targetCpa) });
+    },
+    onSuccess: () => {
+      invalidateClient();
+      queryClient.invalidateQueries({ queryKey: ["pace", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+    },
+  });
+  const dirty = revenueGoal !== savedGoal || budgetTarget !== savedBudget || targetRoas !== savedRoas || targetCpa !== savedCpa;
+
+  return (
+    <SettingsCard
+      icon={Target}
+      title="Goals & targets"
+      description="What success looks like for this client. Powers pacing, alerts and the Pause and Budget recommendations."
+      footer={
+        <>
+          <SaveNote ok={!dirty && save.isSuccess} error={save.error} />
+          <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "Saving…" : "Save changes"}
+          </Button>
+        </>
+      }
+    >
+      <SettingsRows>
+        <SettingRow
+          label="Monthly revenue goal"
+          description="Scales to whatever date range you view. Shows on Overview, reports and the pacing alert. Leave blank to hide goal tracking."
+        >
+          <NumberInput prefix="$" suffix="/ mo" placeholder="No goal" value={revenueGoal} onChange={setRevenueGoal} />
+        </SettingRow>
+        <SettingRow label="Monthly ad budget" description="Account-wide, not per campaign. Powers the Budget Pacing card.">
+          <NumberInput prefix="$" suffix="/ mo" placeholder="e.g. 10000" value={budgetTarget} onChange={setBudgetTarget} />
+        </SettingRow>
+        <SettingRow
+          label="Recommendation target"
+          description={
+            <>
+              The blended ROAS bar every ad is judged against. Leave both blank to use the brand&apos;s own best recent ROAS
+              {recTarget?.baselineRoas != null ? ` (${recTarget.baselineRoas.toFixed(2)}x)` : ""}, never below break-even
+              {recTarget?.breakEvenRoas != null ? ` (${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A CPA is converted using
+              the 30-day average order.
+            </>
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <NumberInput
+              suffix="x ROAS"
+              step="0.05"
+              placeholder={recTarget?.breakEvenRoas != null ? recTarget.breakEvenRoas.toFixed(2) : "e.g. 2.5"}
+              value={targetRoas}
+              onChange={setTargetRoas}
+            />
+            <span className="text-xs text-muted-foreground">or</span>
+            <NumberInput prefix="$" suffix="CPA" step="0.01" placeholder="e.g. 35" value={targetCpa} onChange={setTargetCpa} />
           </div>
-          {slackTestMutation.isSuccess && <p className="text-xs text-status-good">Sent. Check the team channel.</p>}
-          {slackTestMutation.isError && (
-            <p className="text-xs text-status-critical">{(slackTestMutation.error as Error).message}</p>
+          {recTarget && (
+            <Badge variant="secondary" className="font-normal">
+              Now using: {recTarget.label}
+            </Badge>
           )}
+        </SettingRow>
+      </SettingsRows>
+    </SettingsCard>
+  );
+}
+
+function ProfitSection({ clientId, client }: { clientId: string; client: Client }) {
+  const queryClient = useQueryClient();
+  const invalidateClient = useClientInvalidate(clientId);
+  const saved = {
+    cogs: client.cogs_percent?.toString() ?? "",
+    fee: client.payment_fee_percent?.toString() ?? "",
+    ful: client.fulfillment_cost_flat?.toString() ?? "",
+  };
+  const [cogsPercent, setCogsPercent] = useState(saved.cogs);
+  const [paymentFeePercent, setPaymentFeePercent] = useState(saved.fee);
+  const [fulfillmentCostFlat, setFulfillmentCostFlat] = useState(saved.ful);
+  const marginMutation = useMutation({
+    mutationFn: () =>
+      updateClientMargin(clientId, {
+        cogs_percent: numOrNull(cogsPercent),
+        payment_fee_percent: numOrNull(paymentFeePercent),
+        fulfillment_cost_flat: numOrNull(fulfillmentCostFlat),
+      }),
+    onSuccess: () => {
+      invalidateClient();
+      queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+    },
+  });
+  const dirty = cogsPercent !== saved.cogs || paymentFeePercent !== saved.fee || fulfillmentCostFlat !== saved.ful;
+
+  return (
+    <SettingsCard
+      icon={Percent}
+      title="Profit margins"
+      description='Without these, "Profit" in every report is revenue minus ad spend. Fill in what applies.'
+      footer={
+        <>
+          <SaveNote ok={!dirty && marginMutation.isSuccess} error={marginMutation.error} />
+          <Button size="sm" disabled={!dirty || marginMutation.isPending} onClick={() => marginMutation.mutate()}>
+            {marginMutation.isPending ? "Saving…" : "Save changes"}
+          </Button>
+        </>
+      }
+    >
+      <SettingsRows>
+        <SettingRow label="Cost of goods" description="Share of revenue the product costs to make.">
+          <NumberInput suffix="%" step="0.1" placeholder="e.g. 30" value={cogsPercent} onChange={setCogsPercent} />
+        </SettingRow>
+        <SettingRow label="Payment processing fee" description="Shopify Payments, Stripe and similar.">
+          <NumberInput suffix="%" step="0.1" placeholder="e.g. 2.9" value={paymentFeePercent} onChange={setPaymentFeePercent} />
+        </SettingRow>
+        <SettingRow label="Fulfillment cost" description="Pick, pack and shipping, per order.">
+          <NumberInput prefix="$" suffix="/ order" step="0.01" placeholder="e.g. 4.50" value={fulfillmentCostFlat} onChange={setFulfillmentCostFlat} />
+        </SettingRow>
+      </SettingsRows>
+    </SettingsCard>
+  );
+}
+
+function ReportsSection({ clientId, client }: { clientId: string; client: Client }) {
+  const invalidateClient = useClientInvalidate(clientId);
+  const reportScheduleMutation = useMutation({
+    mutationFn: (frequency: Client["report_schedule_frequency"]) => updateReportSchedule(clientId, frequency),
+    onSuccess: invalidateClient,
+  });
+  const slackTestMutation = useMutation({ mutationFn: () => sendSlackUpdateTest(clientId) });
+
+  return (
+    <SettingsCard icon={Mail} title="Reports & updates" description="Scheduled summaries for you and the client.">
+      <SettingsRows>
+        <SettingRow label="Report email" description="A performance summary sent to your login email. Saves right away.">
+          <Select
+            value={client.report_schedule_frequency}
+            onValueChange={(v) => reportScheduleMutation.mutate(v as Client["report_schedule_frequency"])}
+          >
+            <SelectTrigger className="w-44">
+              <SelectValue>{(v: Client["report_schedule_frequency"]) => REPORT_SCHEDULE_LABEL[v]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(REPORT_SCHEDULE_LABEL) as Client["report_schedule_frequency"][]).map((f) => (
+                <SelectItem key={f} value={f}>
+                  {REPORT_SCHEDULE_LABEL[f]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <SaveNote error={reportScheduleMutation.error} />
+        </SettingRow>
+        <SettingRow
+          label="Slack weekly update"
+          description="Every Monday at 8 AM (client's timezone) in the team channel, plus a client-ready version. A monthly recap goes out on the first Monday. Tests only go to the team channel."
+        >
+          <Button size="sm" variant="outline" disabled={slackTestMutation.isPending} onClick={() => slackTestMutation.mutate()}>
+            <Send />
+            {slackTestMutation.isPending ? "Sending…" : "Send test to team channel"}
+          </Button>
+          {slackTestMutation.isSuccess && <p className="text-xs text-status-good">Sent. Check the team channel.</p>}
+          <SaveNote error={slackTestMutation.error} />
+        </SettingRow>
+      </SettingsRows>
+    </SettingsCard>
+  );
+}
+
+// ---------- Tracking tab ----------
+
+function TrackingSection({ clientId, client }: { clientId: string; client: Client }) {
+  const apiUrl = API_URL;
+  const [platform, setPlatform] = useState<"shopify" | "website">("shopify");
+  // One-time historical backfill. Reuses the webhook's recordPurchase path, so
+  // orders already recorded are skipped, never double-counted.
+  const shopifyImportMutation = useMutation({ mutationFn: (file: File) => importShopifyOrders(clientId, file) });
+
+  return (
+    <div className="flex flex-col gap-6">
+      <SettingsCard
+        icon={Code2}
+        title="Kado pixel"
+        description="Install once so Kado sees every visit, add to cart and purchase. It runs alongside the Meta pixel without conflicts."
+        action={
+          <div className="flex rounded-lg border border-border p-0.5 text-xs">
+            {(["shopify", "website"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPlatform(p)}
+                className={cn(
+                  "rounded-md px-2.5 py-1 transition-colors",
+                  platform === p ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {p === "shopify" ? "Shopify" : "Other website"}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg bg-muted/30 px-3 py-2.5 text-xs">
+          <span className="text-muted-foreground">Pixel key</span>
+          <span className="font-mono">{client.pixel_key}</span>
+          <span className="ml-auto">
+            <CopyButton text={client.pixel_key} label="Copy key" size="xs" />
+          </span>
         </div>
-      </CardContent>
-    </Card>
+
+        {platform === "website" ? (
+          <ol className="flex flex-col">
+            <Step n={1} title="Add the tag to every page">
+              <p className="text-xs text-muted-foreground">
+                In the shared header/footer template or a Google Tag Manager custom HTML tag, just before{" "}
+                <code>&lt;/body&gt;</code>.
+              </p>
+              <CodeSnippet
+                title="Website tag"
+                code={`<script>\n  window.ADT_CONFIG = { apiUrl: '${apiUrl}', pixelKey: '${client.pixel_key}' };\n</script>\n<script src="${apiUrl}/pixel.js" async></script>`}
+              />
+            </Step>
+            <Step n={2} title="Identify buyers">
+              <p className="text-xs text-muted-foreground">
+                Call <code>ADT.identify(email)</code> right before checkout completes, so purchases attribute back to the right visit.
+              </p>
+            </Step>
+          </ol>
+        ) : (
+          <ol className="flex flex-col">
+            <Step n={1} title="Register two order webhooks">
+              <p className="text-xs text-muted-foreground">
+                Shopify Admin → Settings → Notifications → Webhooks. Format JSON. Then paste the signing secret Shopify shows into
+                the Shopify row under Integrations.
+              </p>
+              <div className="grid w-full gap-2">
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-muted-foreground">Order creation</span>
+                  <CopyField value={`${apiUrl}/webhooks/shopify/${clientId}/orders`} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-muted-foreground">Order refund</span>
+                  <CopyField value={`${apiUrl}/webhooks/shopify/${clientId}/refunds`} />
+                </div>
+              </div>
+            </Step>
+            <Step n={2} title="Theme snippet">
+              <p className="text-xs text-muted-foreground">
+                Online Store → Themes → Edit code → <code>layout/theme.liquid</code>, just before <code>&lt;/body&gt;</code>.
+              </p>
+              <CodeSnippet title="theme.liquid" code={shopifyThemeSnippet(apiUrl, client.pixel_key)} />
+            </Step>
+            <Step n={3} title="Checkout script">
+              <p className="text-xs text-muted-foreground">Settings → Checkout → Order status page → Additional scripts.</p>
+              <CodeSnippet title="Order status page" code={shopifyCheckoutSnippet(apiUrl, client.pixel_key)} />
+            </Step>
+            <Step n={4} title="Custom pixel for add to cart and checkout">
+              <p className="text-xs text-muted-foreground">
+                Settings → Customer events → Add custom pixel. Paste, Save, then Connect. Works with any theme because it reads
+                Shopify&apos;s own events.
+              </p>
+              <CodeSnippet title="Custom pixel" code={shopifyCustomPixelSnippet(apiUrl, client.pixel_key)} />
+            </Step>
+          </ol>
+        )}
+      </SettingsCard>
+
+      <SettingsCard
+        icon={Upload}
+        title="Import past Shopify orders"
+        description="The webhook only sees orders from the day it's added. Backfill history from Shopify Admin → Orders → Export (CSV for Excel). Safe to run more than once."
+        footer={
+          <>
+            <input
+              type="file"
+              accept=".csv"
+              id={`shopify-import-${clientId}`}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) shopifyImportMutation.mutate(file);
+                e.target.value = "";
+              }}
+            />
+            <SaveNote error={shopifyImportMutation.error} />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={shopifyImportMutation.isPending}
+              onClick={() => document.getElementById(`shopify-import-${clientId}`)?.click()}
+            >
+              <Upload />
+              {shopifyImportMutation.isPending ? "Importing…" : "Upload order CSV"}
+            </Button>
+          </>
+        }
+      >
+        {shopifyImportMutation.isSuccess ? (
+          <div className="flex flex-col gap-1 text-xs">
+            <p className="font-medium text-foreground">
+              {shopifyImportMutation.data.imported} order{shopifyImportMutation.data.imported === 1 ? "" : "s"} imported,{" "}
+              {shopifyImportMutation.data.skipped} skipped (already recorded, cancelled, or no email), out of{" "}
+              {shopifyImportMutation.data.ordersInFile} in the file.
+            </p>
+            {shopifyImportMutation.data.refundsApplied > 0 && (
+              <p className="text-muted-foreground">
+                {shopifyImportMutation.data.refundsApplied} partial refund{shopifyImportMutation.data.refundsApplied === 1 ? "" : "s"} applied.
+              </p>
+            )}
+            {shopifyImportMutation.data.errors.map((err, i) => (
+              <p key={i} className="text-status-critical">
+                {err}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </SettingsCard>
+    </div>
   );
 }
 
@@ -1201,6 +1142,21 @@ const INTEGRATIONS: IntegrationDef[] = [
   },
 ];
 
+// Brand chip for an integration row: real ad-platform logos where we have
+// them, otherwise a neutral initial.
+const INTEGRATION_ICON_KEY: Record<string, string> = {
+  "facebook-ads": "facebook",
+  "facebook-capi": "facebook",
+  "google-ads": "google",
+  "bing-ads": "bing",
+  "tiktok-ads": "tiktok",
+  "snapchat-ads": "snapchat",
+  "pinterest-ads": "pinterest",
+  "linkedin-ads": "linkedin",
+  "reddit-ads": "reddit",
+  klaviyo: "klaviyo",
+};
+
 function IntegrationRow({
   clientId,
   def,
@@ -1214,11 +1170,8 @@ function IntegrationRow({
 }) {
   const [open, setOpen] = useState(false);
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
-  // Seeded once from whatever the API already returned for this integration — not
-  // secret fields (the API never sends those back, see clients.ts's redaction on
-  // GET /integrations), just everything else: shop domain, ad account id, currency,
-  // etc. Re-seeded whenever the row is opened, so it always reflects the latest
-  // save rather than whatever was open the very first time this component mounted.
+  // Seeded from what the API returned (never secrets: GET /integrations redacts
+  // them), re-seeded each time the row opens so it reflects the latest save.
   const [values, setValues] = useState<Record<string, string>>({});
   const queryClient = useQueryClient();
 
@@ -1261,118 +1214,109 @@ function IntegrationRow({
       queryClient.invalidateQueries({ queryKey: ["integrations", clientId] });
       setOpen(false);
       setValues({});
+      setConfirmingDisconnect(false);
     },
   });
 
-  // A password field left blank is fine once already connected — the backend falls
-  // back to whatever secret is already stored (see resolveIntegrationFields in
-  // clients.ts) rather than requiring it to be re-pasted just to change some other
-  // field. Only a first-time connection actually needs it typed in.
-  const requiredFilled = def.fields.every(
-    (f) => f.optional || values[f.key]?.trim() || (f.type === "password" && connected)
-  );
+  // A blank password field is fine once connected: the backend keeps the stored
+  // secret (resolveIntegrationFields in clients.ts). Only a first connect needs it.
+  const requiredFilled = def.fields.every((f) => f.optional || values[f.key]?.trim() || (f.type === "password" && connected));
+  const iconKey = INTEGRATION_ICON_KEY[def.platform] ?? def.label;
+  const checkboxes = def.fields.filter((f) => f.type === "checkbox");
+  const inputs = def.fields.filter((f) => f.type !== "checkbox");
 
   return (
-    <div className="rounded-lg border border-border">
-      <div className="flex w-full items-center gap-1.5 px-3 py-2 text-sm">
-        {/* Two buttons, not one, both calling openRow — lets the "i" sit right next
-            to the name (where it's actually seen) instead of trailing all the way
-            at the far right past the badge/status text, where it was easy to miss
-            entirely. A single <button> can't contain the tooltip's own interactive
-            trigger (invalid HTML / breaks the click), so the row is split around it
-            instead of wrapping the whole thing in one element. */}
-        <button type="button" onClick={openRow} className="text-left font-medium">
-          {def.label}
-        </button>
-        {def.helpText && (
-          <InfoTooltip
-            text={def.helpText}
-            href={def.guideSlug ? `/clients/${clientId}/help?topic=${def.guideSlug}` : undefined}
-          />
-        )}
-        <button type="button" onClick={openRow} className="flex flex-1 items-center justify-end gap-2 text-left">
-          <Badge variant={connected ? "secondary" : "outline"}>{connected ? "Connected" : "Not connected"}</Badge>
-          <span className="text-xs text-muted-foreground">{open ? "Hide" : connected ? "Edit" : "Connect"}</span>
-        </button>
+    <li className={cn("transition-colors", open && "bg-muted/20")}>
+      <div className="flex items-center gap-3 px-5 py-3">
+        <PlatformIcon platform={iconKey} size="lg" />
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <button type="button" onClick={openRow} className="truncate text-left text-sm font-medium">
+            {def.label}
+          </button>
+          {def.helpText && (
+            <InfoTooltip text={def.helpText} href={def.guideSlug ? `/clients/${clientId}/help?topic=${def.guideSlug}` : undefined} />
+          )}
+        </div>
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-xs",
+            connected ? "text-status-good" : "text-muted-foreground"
+          )}
+        >
+          <span className={cn("size-1.5 rounded-full", connected ? "bg-status-good" : "bg-muted-foreground/40")} />
+          {connected ? "Connected" : "Not connected"}
+        </span>
+        <Button size="xs" variant={connected ? "ghost" : "outline"} onClick={openRow}>
+          {open ? "Close" : connected ? "Manage" : "Connect"}
+          <ChevronRight className={cn("transition-transform", open && "rotate-90")} />
+        </Button>
       </div>
       {syncNote && (
-        <p className={cn("border-t border-border px-3 py-2 text-xs", syncNote.ok ? "text-status-good" : "text-status-critical")}>
-          {syncNote.text}
-        </p>
+        <p className={cn("px-5 pb-3 text-xs", syncNote.ok ? "text-status-good" : "text-status-critical")}>{syncNote.text}</p>
       )}
       {open && (
-        <div className="flex flex-col gap-3 border-t border-border p-3">
-          <div className="flex flex-wrap gap-2">
-            {def.fields.map((f) => {
-              // Password fields are always stripped from what the API sends back
-              // (see the GET /integrations redaction), so "connected" is the only
-              // signal available that one is already saved — the value itself
-              // never round-trips here, by design.
+        <div className="flex flex-col gap-4 border-t border-border px-5 py-4 md:pl-16">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {inputs.map((f) => {
               const isSavedSecret = f.type === "password" && connected;
-              if (f.type === "checkbox") {
-                return (
-                  <label key={f.key} className="flex max-w-56 items-start gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5"
-                      checked={values[f.key] === "true"}
-                      onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.checked ? "true" : "false" }))}
-                    />
-                    {f.label}
-                  </label>
-                );
-              }
               return (
-                <div key={f.key} className="flex flex-col gap-1">
-                  <FieldLabel>
+                <div key={f.key} className="flex min-w-0 flex-col gap-1">
+                  <label className="text-xs font-medium">
                     {f.label}
-                    {f.optional && <span className="normal-case"> (optional)</span>}
-                  </FieldLabel>
+                    {f.optional && <span className="font-normal text-muted-foreground"> (optional)</span>}
+                  </label>
                   <Input
-                    className="w-56"
                     type={f.type === "password" ? "password" : "text"}
-                    placeholder={f.type === "password" && connected ? "Saved, leave blank to keep" : undefined}
+                    placeholder={isSavedSecret ? "Saved. Leave blank to keep" : undefined}
                     value={values[f.key] ?? ""}
                     onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
                   />
-                  {isSavedSecret && <p className="text-[11px] text-muted-foreground">Currently saved</p>}
                 </div>
               );
             })}
           </div>
-          {mutation.isError && <p className="text-xs text-status-critical">{(mutation.error as Error).message || "Failed to save. Check the values and try again."}</p>}
-          {disconnectMutation.isError && (
-            <p className="text-xs text-status-critical">Failed to disconnect. Try again.</p>
+          {checkboxes.map((f) => (
+            <label key={f.key} className="flex items-start gap-2 text-xs">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={values[f.key] === "true"}
+                onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.checked ? "true" : "false" }))}
+              />
+              {f.label}
+            </label>
+          ))}
+          {mutation.isError && (
+            <p className="text-xs text-status-critical">{(mutation.error as Error).message || "Failed to save. Check the values and try again."}</p>
           )}
-          <div className="flex items-center gap-2">
+          {disconnectMutation.isError && <p className="text-xs text-status-critical">Failed to disconnect. Try again.</p>}
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={!requiredFilled || mutation.isPending} onClick={() => mutation.mutate()}>
-              {mutation.isPending ? "Saving…" : "Save"}
+              {mutation.isPending ? "Saving…" : connected ? "Save changes" : "Connect"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
             </Button>
             {connected && !confirmingDisconnect && (
-              <Button size="sm" variant="outline" onClick={() => setConfirmingDisconnect(true)}>
+              <Button size="sm" variant="ghost" className="ml-auto text-status-critical" onClick={() => setConfirmingDisconnect(true)}>
                 Disconnect
               </Button>
             )}
             {connected && confirmingDisconnect && (
-              <>
-                <span className="text-xs text-muted-foreground">Stop sending data to this integration?</span>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={disconnectMutation.isPending}
-                  onClick={() => disconnectMutation.mutate()}
-                >
-                  {disconnectMutation.isPending ? "Disconnecting…" : "Confirm disconnect"}
+              <span className="ml-auto flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Stop syncing this integration?</span>
+                <Button size="sm" variant="destructive" disabled={disconnectMutation.isPending} onClick={() => disconnectMutation.mutate()}>
+                  {disconnectMutation.isPending ? "Disconnecting…" : "Disconnect"}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setConfirmingDisconnect(false)}>
-                  Cancel
+                  Keep
                 </Button>
-              </>
+              </span>
             )}
           </div>
         </div>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -1383,35 +1327,41 @@ function IntegrationsSection({ clientId }: { clientId: string }) {
   });
   const connectedPlatforms = new Set((integrations ?? []).map((i) => i.platform.replace(/_/g, "-")));
   const configByPlatform = new Map((integrations ?? []).map((i) => [i.platform.replace(/_/g, "-"), i.config]));
-
   const categories = Array.from(new Set(INTEGRATIONS.map((i) => i.category)));
+  const connectedCount = INTEGRATIONS.filter((d) => connectedPlatforms.has(d.platform)).length;
 
+  if (isLoading) return <Skeleton className="h-64 w-full rounded-xl" />;
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Integrations</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-5 px-0">
-        {isLoading && <Skeleton className="h-32 w-full" />}
-        {!isLoading &&
-          categories.map((category) => (
-            <div key={category} className="flex flex-col gap-2">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{category}</p>
-              <div className="flex flex-col gap-2">
-                {INTEGRATIONS.filter((i) => i.category === category).map((def) => (
-                  <IntegrationRow
-                    key={def.platform}
-                    clientId={clientId}
-                    def={def}
-                    connected={connectedPlatforms.has(def.platform)}
-                    savedConfig={configByPlatform.get(def.platform)}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
-      </CardContent>
-    </Card>
+    <div className="flex flex-col gap-6">
+      <p className="text-xs text-muted-foreground">
+        {connectedCount} of {INTEGRATIONS.length} connected. Open a row to connect or change it. Secrets are never shown again
+        after saving.
+      </p>
+      {categories.map((category) => {
+        const defs = INTEGRATIONS.filter((i) => i.category === category);
+        const n = defs.filter((d) => connectedPlatforms.has(d.platform)).length;
+        return (
+          <SettingsCard
+            key={category}
+            title={category}
+            action={n > 0 ? <Badge variant="secondary">{n} connected</Badge> : undefined}
+            flush
+          >
+            <ul className="flex flex-col divide-y divide-border">
+              {defs.map((def) => (
+                <IntegrationRow
+                  key={def.platform}
+                  clientId={clientId}
+                  def={def}
+                  connected={connectedPlatforms.has(def.platform)}
+                  savedConfig={configByPlatform.get(def.platform)}
+                />
+              ))}
+            </ul>
+          </SettingsCard>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1435,11 +1385,8 @@ function TrackingNumbersSection({ clientId }: { clientId: string }) {
   });
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Call Tracking Numbers</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="Call Tracking Numbers" icon={Phone}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Numbers purchased in the client&apos;s own Twilio account (this app never buys numbers or touches billing).
           Register them here so dynamic number insertion can assign one per visitor.
@@ -1477,8 +1424,8 @@ function TrackingNumbersSection({ clientId }: { clientId: string }) {
             Add number
           </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1498,21 +1445,18 @@ function TagWebhookSection({ clientId }: { clientId: string }) {
   });
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>CRM / Zapier Tag Webhook</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="CRM / Zapier Tag Webhook" icon={Tag}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Lets an external CRM or a Zapier &quot;Webhooks&quot; action apply a tag to a lead by email, used for
           revenue that closes outside this software (see Tags & Stages). Requires a secret so only calls that know
           it can apply tags.
         </p>
-        <CodeBlock>{`POST ${apiUrl}/webhooks/tags/${clientId}\n{ "secret": "...", "email": "...", "tag_name": "..." }`}</CodeBlock>
+        <CodeSnippet title="Request" code={`POST ${apiUrl}/webhooks/tags/${clientId}\n{ "secret": "...", "email": "...", "tag_name": "..." }`} />
         {revealedSecret ? (
           <div className="flex flex-col gap-1">
             <FieldLabel>Secret (copy it now, it won&apos;t be shown again)</FieldLabel>
-            <CodeBlock>{revealedSecret}</CodeBlock>
+            <CopyField value={revealedSecret} />
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
@@ -1524,8 +1468,8 @@ function TagWebhookSection({ clientId }: { clientId: string }) {
             {mutation.isPending ? "Generating…" : hasSecret ? "Regenerate secret" : "Generate secret"}
           </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1560,11 +1504,8 @@ function OutboundWebhooksSection({ clientId }: { clientId: string }) {
   }
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Outbound Webhooks</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="Outbound Webhooks" icon={Webhook}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Push events (a sale, an opted-in lead, a qualified call) to your own endpoint as they happen, HMAC-signed.
           Deliveries aren&apos;t retried. A failed delivery is logged and dropped.
@@ -1599,7 +1540,7 @@ function OutboundWebhooksSection({ clientId }: { clientId: string }) {
         {revealedSecret && (
           <div className="flex flex-col gap-1">
             <FieldLabel>Signing secret for the subscription just created (copy it now)</FieldLabel>
-            <CodeBlock>{revealedSecret}</CodeBlock>
+            <CopyField value={revealedSecret} />
           </div>
         )}
 
@@ -1639,8 +1580,8 @@ function OutboundWebhooksSection({ clientId }: { clientId: string }) {
             </Button>
           </div>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1672,11 +1613,8 @@ function IdentityLinksSection({ clientId }: { clientId: string }) {
   });
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Identity Links</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="Identity Links" icon={Link2}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Cross-device matching links a returning visitor automatically when it can (same session, a matched phone
           number or IP), but an exact-match-only system will sometimes miss a real person across two devices. Use
@@ -1719,8 +1657,8 @@ function IdentityLinksSection({ clientId }: { clientId: string }) {
             Link
           </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1738,11 +1676,8 @@ function DangerZoneSection({ clientId, clientName }: { clientId: string; clientN
   });
 
   return (
-    <Card className="border-status-critical/40 px-4">
-      <CardHeader className="px-0">
-        <CardTitle className="text-status-critical">Danger Zone</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard tone="danger" icon={AlertTriangle} title="Delete this client">
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Permanently deletes this client and everything tied to it: sessions, leads, purchases, integrations,
           reports. This cannot be undone. Type <span className="font-medium text-foreground">{clientName}</span> to
@@ -1767,8 +1702,8 @@ function DangerZoneSection({ clientId, clientName }: { clientId: string; clientN
             {mutation.isPending ? "Deleting…" : "Delete this client"}
           </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1776,55 +1711,92 @@ function DangerZoneSection({ clientId, clientName }: { clientId: string; clientN
 // choice over a real client-role login). Regenerating overwrites/revokes the
 // previous token immediately; the link's actual page is /share/[token], outside
 // this app's login gate entirely (see app-shell.tsx's PUBLIC_PATH_PREFIXES).
+const CHANNEL_STATUS: Record<SlackChannelStatus["status"], string> = {
+  created: "Created just now",
+  found: "Ready",
+  webhook: "Posting through a webhook",
+  needs_invite: "Exists, but Kado isn't in it. Invite the Kado app to the channel.",
+};
+
+function SlackChannelsSection({ clientId }: { clientId: string }) {
+  const queryClient = useQueryClient();
+  const build = useMutation({
+    mutationFn: () => buildSlackChannels(clientId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations", clientId] }),
+  });
+  const rows = build.data ? [build.data.team, build.data.client] : [];
+  return (
+    <SettingsCard
+      icon={Hash}
+      title="Slack channels"
+      description="Kado builds two private channels per client: gcg-<brand> for the team and client-<brand> shared with the client. Safe to run again: it reuses channels that already exist and adds anyone missing."
+      footer={
+        <>
+          <SaveNote error={build.error} />
+          <Button size="sm" disabled={build.isPending} onClick={() => build.mutate()}>
+            <Hash />
+            {build.isPending ? "Building…" : "Build or check channels"}
+          </Button>
+        </>
+      }
+    >
+      {rows.length > 0 ? (
+        <ul className="flex flex-col gap-2">
+          {rows.map((r) => (
+            <li key={r.name} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm">
+              <span className="font-mono text-xs">#{r.name}</span>
+              <span className={cn("text-xs", r.status === "needs_invite" ? "text-status-warning" : "text-status-good")}>
+                {CHANNEL_STATUS[r.status]}
+              </span>
+            </li>
+          ))}
+          {build.data?.notes.map((n, i) => (
+            <li key={i} className="text-xs text-muted-foreground">
+              {n}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </SettingsCard>
+  );
+}
+
 function ShareLinkSection({ clientId, client }: { clientId: string; client: Client }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["client", clientId] });
   const generate = useMutation({ mutationFn: () => generateShareLink(clientId), onSuccess: invalidate });
   const revoke = useMutation({ mutationFn: () => revokeShareLink(clientId), onSuccess: invalidate });
-  const [copied, setCopied] = useState(false);
 
   const shareUrl = client.public_share_token
     ? `${typeof window !== "undefined" ? window.location.origin : ""}/share/${client.public_share_token}`
     : null;
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Public Share Link</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="Public Share Link" icon={Share2}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           A clean, read-only overview report this client can view with no login: cost, revenue, profit, ROAS/ROI.
           No integration or credential details are ever exposed through it.
         </p>
         {shareUrl ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <CodeBlock>{shareUrl}</CodeBlock>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                navigator.clipboard.writeText(shareUrl);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              }}
-            >
-              {copied ? "Copied!" : "Copy"}
-            </Button>
+          <div className="flex flex-col gap-2">
+            <CopyField value={shareUrl} />
+            <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={generate.isPending} onClick={() => generate.mutate()}>
               Regenerate (revokes old link)
             </Button>
             <Button size="sm" variant="outline" disabled={revoke.isPending} onClick={() => revoke.mutate()}>
               Revoke
             </Button>
+            </div>
           </div>
         ) : (
           <Button size="sm" disabled={generate.isPending} onClick={() => generate.mutate()}>
             {generate.isPending ? "Generating…" : "Generate share link"}
           </Button>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1851,11 +1823,8 @@ function BrandingSection({ clientId, client }: { clientId: string; client: Clien
   const accentDirty = accentColor !== (client.brand_accent_color ?? "");
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>White-Label Branding</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-0">
+    <SettingsCard title="White-Label Branding" icon={Palette}>
+      <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
           Replace this app&apos;s own logo/name on the public share link above with your own. Leave blank to use the
           default branding.
@@ -1890,8 +1859,8 @@ function BrandingSection({ clientId, client }: { clientId: string; client: Clien
           </Button>
         </div>
         {accentMutation.isError && <p className="text-xs text-status-critical">{(accentMutation.error as Error).message}</p>}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1908,7 +1877,6 @@ function UtmToolsSection({ clientId }: { clientId: string }) {
   const [campaign, setCampaign] = useState("");
   const [content, setContent] = useState("");
   const [term, setTerm] = useState("");
-  const [copied, setCopied] = useState(false);
 
   const { data: mismatches, isLoading } = useQuery({
     queryKey: ["utm-mismatches", clientId],
@@ -1931,11 +1899,8 @@ function UtmToolsSection({ clientId }: { clientId: string }) {
   }
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>UTM Builder & Naming Check</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4 px-0">
+    <SettingsCard title="UTM Builder & Naming Check" icon={LinkIcon}>
+      <div className="flex flex-col gap-4">
         <div className="flex flex-wrap gap-2">
           <div className="flex flex-col gap-1">
             <FieldLabel>Destination URL</FieldLabel>
@@ -1964,20 +1929,7 @@ function UtmToolsSection({ clientId }: { clientId: string }) {
         </div>
 
         {builtUrl && (
-          <div className="flex flex-wrap items-center gap-2">
-            <CodeBlock>{builtUrl}</CodeBlock>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                navigator.clipboard.writeText(builtUrl);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              }}
-            >
-              {copied ? "Copied!" : "Copy"}
-            </Button>
-          </div>
+          <CopyField value={builtUrl} />
         )}
 
         <div className="flex flex-col gap-2 border-t border-border pt-3">
@@ -1990,121 +1942,101 @@ function UtmToolsSection({ clientId }: { clientId: string }) {
             <div className="flex flex-col gap-1.5">
               {mismatches.map((m, i) => (
                 <p key={i} className="rounded-md border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
-                  Session tag "{m.sessionCampaign}" ({m.platform}) doesn't exactly match your ad platform's "{m.closestAdCostsCampaign}",
+                  Session tag &quot;{m.sessionCampaign}&quot; ({m.platform}) doesn&apos;t exactly match your ad platform&apos;s &quot;{m.closestAdCostsCampaign}&quot;,
                   likely just a typo ({m.editDistance} character{m.editDistance === 1 ? "" : "s"} different).
                 </p>
               ))}
             </div>
           )}
         </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-type TabKey = "general" | "integrations" | "sharing" | "advanced" | "danger";
-
-interface TabDef {
-  key: TabKey;
-  label: string;
-  icon: LucideIcon;
-  ownerOnly?: boolean;
-}
-
-// General/Integrations/Sharing/Danger used to be one continuous scroll — General
-// alone runs five sub-sections before Integrations (16 platform rows) even starts.
-// Splitting into tabs means "where do I turn off SMS alerts" is one click, not a
-// scroll past a dozen unrelated cards. "Advanced" holds the longer tail (call
-// tracking numbers, webhooks, identity links, UTM tools, the audit log) that
-// doesn't cleanly fit General/Integrations/Sharing but also isn't dangerous.
-const TABS: TabDef[] = [
-  { key: "general", label: "General", icon: SlidersHorizontal },
-  { key: "integrations", label: "Integrations", icon: Plug },
-  { key: "sharing", label: "People & sharing", icon: Users2 },
-  { key: "advanced", label: "Advanced", icon: Wrench },
-  { key: "danger", label: "Danger Zone", icon: AlertTriangle, ownerOnly: true },
-];
-
-function SettingsTabs({ active, onChange, showDanger }: { active: TabKey; onChange: (t: TabKey) => void; showDanger: boolean }) {
-  return (
-    <div className="max-w-full overflow-x-auto border-b border-border">
-      <div className="flex shrink-0 gap-1">
-        {TABS.filter((t) => !t.ownerOnly || showDanger).map((tab) => {
-          const Icon = tab.icon;
-          const isActive = tab.key === active;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => onChange(tab.key)}
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
-                isActive
-                  ? tab.key === "danger"
-                    ? "border-status-critical text-status-critical"
-                    : "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Icon className="size-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
       </div>
-    </div>
+    </SettingsCard>
   );
 }
+
+type TabKey = "general" | "tracking" | "integrations" | "sharing" | "advanced" | "danger";
+
+const TAB_INFO: Record<TabKey, { label: string; icon: LucideIcon; blurb: string }> = {
+  general: { label: "General", icon: SlidersHorizontal, blurb: "Profile, goals, margins and scheduled reports." },
+  tracking: { label: "Tracking setup", icon: Code2, blurb: "Install the Kado pixel and bring in past orders." },
+  integrations: { label: "Integrations", icon: Plug, blurb: "Ad platforms, payment processors, CRM and alerts." },
+  sharing: { label: "People & sharing", icon: Users2, blurb: "Who can see this client, their Slack channels, and the public report link." },
+  advanced: { label: "Advanced", icon: Wrench, blurb: "Call tracking, webhooks, identity links, UTMs and the audit log." },
+  danger: { label: "Danger zone", icon: AlertTriangle, blurb: "Actions that can't be undone." },
+};
 
 export function SettingsClient({ clientId }: { clientId: string }) {
   const { data: client, isLoading } = useQuery({ queryKey: ["client", clientId], queryFn: () => getClient(clientId) });
   const [tab, setTab] = useState<TabKey>("general");
+  const keys = (Object.keys(TAB_INFO) as TabKey[]).filter((k) => k !== "danger" || client?.is_owner);
+  const info = TAB_INFO[tab];
 
   return (
-    <div className="flex flex-col gap-6 p-4 md:p-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-6">
       <div>
         <ClientKicker clientId={clientId} />
-        <h1 className="text-lg font-semibold">Settings</h1>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Client details, ad platform and processor connections, and integrations that reach outside this software.
-        </p>
+        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+        <p className="mt-0.5 text-sm text-muted-foreground">Manage how Kado tracks, reports on and connects to {client?.name ?? "this client"}.</p>
       </div>
 
-      {isLoading && <Skeleton className="h-64 w-full" />}
+      {isLoading && <Skeleton className="h-96 w-full rounded-xl" />}
       {client && (
-        <>
-          <SettingsTabs active={tab} onChange={setTab} showDanger={client.is_owner} />
+        <div className="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
+          <aside className="md:w-52 md:shrink-0">
+            <SettingsNav
+              items={keys.map((k) => ({ key: k, label: TAB_INFO[k].label, icon: TAB_INFO[k].icon, danger: k === "danger" }))}
+              active={tab}
+              onChange={setTab}
+            />
+          </aside>
 
-          {tab === "general" && <GeneralSection clientId={clientId} client={client} />}
-
-          {tab === "integrations" && (
-            <div className="flex flex-col gap-6">
-              <IntegrationsSection clientId={clientId} />
-              <WebhookStatusSection clientId={clientId} />
+          <div className="flex min-w-0 flex-1 flex-col gap-6">
+            <div>
+              <h2 className="text-base font-semibold">{info.label}</h2>
+              <p className="text-xs text-muted-foreground">{info.blurb}</p>
             </div>
-          )}
 
-          {tab === "sharing" && (
-            <div className="flex flex-col gap-6">
-              <ClientPeopleSection clientId={clientId} myRole={client.my_role ?? (client.is_owner ? "owner" : null)} />
-              <ShareLinkSection clientId={clientId} client={client} />
-              <BrandingSection clientId={clientId} client={client} />
-            </div>
-          )}
+            {tab === "general" && (
+              <>
+                <ProfileSection clientId={clientId} client={client} />
+                <GoalsSection clientId={clientId} client={client} />
+                <ProfitSection clientId={clientId} client={client} />
+                <ReportsSection clientId={clientId} client={client} />
+              </>
+            )}
 
-          {tab === "advanced" && (
-            <div className="flex flex-col gap-6">
-              <TrackingNumbersSection clientId={clientId} />
-              <TagWebhookSection clientId={clientId} />
-              <OutboundWebhooksSection clientId={clientId} />
-              <IdentityLinksSection clientId={clientId} />
-              <UtmToolsSection clientId={clientId} />
-              <AuditLogSection queryKey={["client-audit-log", clientId]} fetcher={() => getClientAuditLog(clientId)} />
-            </div>
-          )}
+            {tab === "tracking" && <TrackingSection clientId={clientId} client={client} />}
 
-          {tab === "danger" && client.is_owner && <DangerZoneSection clientId={clientId} clientName={client.name} />}
-        </>
+            {tab === "integrations" && (
+              <>
+                <IntegrationsSection clientId={clientId} />
+                <WebhookStatusSection clientId={clientId} />
+              </>
+            )}
+
+            {tab === "sharing" && (
+              <>
+                <ClientPeopleSection clientId={clientId} myRole={client.my_role ?? (client.is_owner ? "owner" : null)} />
+                <SlackChannelsSection clientId={clientId} />
+                <ShareLinkSection clientId={clientId} client={client} />
+                <BrandingSection clientId={clientId} client={client} />
+              </>
+            )}
+
+            {tab === "advanced" && (
+              <>
+                <TrackingNumbersSection clientId={clientId} />
+                <TagWebhookSection clientId={clientId} />
+                <OutboundWebhooksSection clientId={clientId} />
+                <IdentityLinksSection clientId={clientId} />
+                <UtmToolsSection clientId={clientId} />
+                <AuditLogSection queryKey={["client-audit-log", clientId]} fetcher={() => getClientAuditLog(clientId)} />
+              </>
+            )}
+
+            {tab === "danger" && client.is_owner && <DangerZoneSection clientId={clientId} clientName={client.name} />}
+          </div>
+        </div>
       )}
     </div>
   );

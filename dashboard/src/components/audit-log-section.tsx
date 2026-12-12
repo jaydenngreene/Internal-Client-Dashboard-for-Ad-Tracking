@@ -2,7 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { AuditLogEntry } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SettingsCard } from "@/components/settings-ui";
+import { History } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -30,11 +31,8 @@ export function AuditLogSection({
   const { data, isLoading } = useQuery({ queryKey, queryFn: fetcher });
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>Audit Log</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 px-0">
+    <SettingsCard title="Audit Log" icon={History}>
+      <div className="flex flex-col gap-2">
         {isLoading && <Skeleton className="h-32 w-full" />}
         {!isLoading && (!data || data.length === 0) && (
           <p className="text-xs text-muted-foreground">Nothing recorded yet.</p>
@@ -61,7 +59,7 @@ export function AuditLogSection({
             ))}
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }

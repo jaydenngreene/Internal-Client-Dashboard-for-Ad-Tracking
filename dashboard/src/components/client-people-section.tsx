@@ -13,7 +13,8 @@ import {
   type EffectiveRole,
   type Role,
 } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SettingsCard } from "@/components/settings-ui";
+import { Users2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldLabel } from "@/components/ui/field-label";
@@ -66,11 +67,8 @@ export function ClientPeopleSection({ clientId, myRole }: { clientId: string; my
   const error = (addMutation.error ?? roleMutation.error ?? removeMutation.error) as Error | null;
 
   return (
-    <Card className="px-4">
-      <CardHeader className="px-0">
-        <CardTitle>People &amp; roles</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4 px-0">
+    <SettingsCard title="People &amp; roles" icon={Users2}>
+      <div className="flex flex-col gap-4">
         <p className="text-xs text-muted-foreground">
           Everyone who can see this client. People marked <span className="font-medium text-foreground">All clients</span> get
           access from the <Link href="/team" className="underline underline-offset-2">Team page</Link>; give them a different role
@@ -179,7 +177,7 @@ export function ClientPeopleSection({ clientId, myRole }: { clientId: string; my
           </div>
         )}
         {error && <p className="text-xs text-status-critical">{error.message}</p>}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsCard>
   );
 }

@@ -18,7 +18,7 @@ export function ShareReportClient({ token }: { token: string }) {
   });
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-4xl flex-col gap-6 p-6">
+    <div className="mx-auto flex min-h-dvh max-w-4xl flex-col gap-5 px-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 sm:gap-6 sm:p-6">
       <div className="flex items-center gap-2 pt-4">
         {data?.brandLogoUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- agency-hosted URL, not a local asset Next can optimize
@@ -33,7 +33,7 @@ export function ShareReportClient({ token }: { token: string }) {
       </div>
 
       {isLoading && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={i} className="h-24 w-full" />
           ))}
@@ -61,41 +61,41 @@ export function ShareReportClient({ token }: { token: string }) {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">Revenue</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatCurrency(data.revenue)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.revenue)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">Profit</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatCurrency(data.profit)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.profit)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">Ad Spend</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatCurrency(data.cost)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.cost)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">ROAS</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatRoas(data.roas)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatRoas(data.roas)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">ROI</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatPercent(data.roi)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatPercent(data.roi)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
                 <p className="text-xs font-medium text-muted-foreground">Sales</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums">{formatNumber(data.sales)}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatNumber(data.sales)}</p>
               </CardContent>
             </Card>
           </div>

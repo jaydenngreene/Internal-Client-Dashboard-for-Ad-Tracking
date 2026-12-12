@@ -2833,3 +2833,13 @@ export async function downloadIcaFile(clientId: string, runId: string, kind: "pd
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export type SlackChannelStatus =
+  | { status: "created" | "found"; id: string; name: string }
+  | { status: "webhook"; name: string }
+  | { status: "needs_invite"; name: string };
+
+/** Build (or find) the client's private gcg-<brand> and client-<brand> Slack channels. */
+export function buildSlackChannels(clientId: string): Promise<{ team: SlackChannelStatus; client: SlackChannelStatus; notes: string[] }> {
+  return mutateJson(`/clients/${clientId}/slack-channels`, "POST");
+}

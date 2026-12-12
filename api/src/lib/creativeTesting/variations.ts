@@ -107,6 +107,9 @@ async function saveImages(cfg: MetaCfg, s: RawSource): Promise<Pick<VariationSou
   if (!found.length && s.url) found = [{ url: s.url, width: 1, height: 1 }]
   const tall = found.find((i) => i.width / i.height < 0.65)
   const feed = found.find((i) => i !== tall)
+  // Railway sets its own public domain; API_URL wins when it's set.
+  const base = (process.env.API_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '')
+  if (!base) throw new Error("Kado doesn't know its own web address (API_URL), so the agent couldn't open the images.")
   const keep = async (i: { url: string } | undefined) => {
     if (!i) return null
     const res = await fetch(i.url)
@@ -116,7 +119,7 @@ async function saveImages(cfg: MetaCfg, s: RawSource): Promise<Pick<VariationSou
       type.startsWith('image/') ? type : 'image/png',
       Buffer.from(await res.arrayBuffer()),
     ])
-    return `${(process.env.API_URL ?? '').replace(/\/+$/, '')}/uploads/${rows[0].id}`
+    return `${base}/uploads/${rows[0].id}`
   }
   const out = { image_url: await keep(feed), image_url_916: await keep(tall) }
   if (!out.image_url && !out.image_url_916) throw new Error('Meta did not return an image for this ad.')

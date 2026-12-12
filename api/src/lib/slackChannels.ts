@@ -168,7 +168,9 @@ export async function ensureClientChannels(clientId: string): Promise<ClientChan
     [clientId]
   )
   const welcomed: Record<string, string> = {}
-  const clientName = rows[0].name
+  // "oko" -> "OKO", "acme brand" -> "Acme Brand"; names with capitals stay as typed.
+  const raw = rows[0].name.trim()
+  const clientName = raw !== raw.toLowerCase() ? raw : raw.length <= 4 ? raw.toUpperCase() : raw.replace(/\b\w/g, (c) => c.toUpperCase())
   if (client.status === 'created' || client.status === 'found') {
     if (flags[0]?.client_w !== client.id && (await madeByKado(client.id))) {
       await postPinned(client.id, clientWelcome(clientName))

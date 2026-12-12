@@ -2,6 +2,7 @@ import { db } from '../../db'
 import { getOverviewSummary } from '../../lib/overviewSummary'
 import { sendScheduledReportEmail } from '../../lib/email'
 import { getPaceReport, paceSummaryLines } from '../../lib/pace'
+import { hasSpend } from '../../lib/liveAds'
 import { todayIn } from '../../lib/recommendations/performance'
 
 interface ScheduledClient {
@@ -55,6 +56,7 @@ async function sendReportsFor(frequency: 'weekly' | 'monthly', from: string, to:
   let sent = 0
   for (const client of clients) {
     try {
+      if (!(await hasSpend(client.id, from, to))) continue // not running ads: nothing to report
       const summary = await getOverviewSummary(client.id, from, to)
       await sendScheduledReportEmail(client.email, {
         clientName: client.name,

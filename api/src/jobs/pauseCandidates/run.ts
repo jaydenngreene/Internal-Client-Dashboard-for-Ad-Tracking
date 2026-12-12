@@ -12,6 +12,7 @@ import {
   salesOf,
 } from '../../lib/recommendations/performance'
 import { getClientTarget } from '../../lib/recommendations/targets'
+import { getLiveMeta, isOff } from '../../lib/liveAds'
 import { shouldPause, RULES, holdForRevenueFloor } from '../../lib/recommendations/rules'
 
 // Pause candidates, rebuilt (2026-12-04). Replaces the old one-day check in
@@ -45,10 +46,12 @@ export async function detectPauseCandidates(): Promise<number> {
       getDaysLiveMaps(clientId),
     ])
     if (target.targetRoas === null) continue
+    const live = await getLiveMeta(clientId)
 
     const stillFlagged = new Set<string>()
     for (const [key, ad] of longPerf.ads) {
       if (!ad.adId) continue // can't pause what we can't address
+      if (isOff(live, 'ads', ad.platform, ad.adId)) continue // already paused, archived or deleted in Meta
       // Creative test ads are judged by the creative testing rules (lib/creativeTesting/results.ts), not here.
       if (/^TEST_/i.test(ad.campaignName ?? '')) continue
       const r = recentPerf.ads.get(key)

@@ -512,6 +512,7 @@ export interface ActiveFacebookAd {
   name: string
   adsetId: string
   adsetName: string | null
+  campaignId?: string | null
   createdTime: string | null
 }
 
@@ -520,20 +521,20 @@ export async function fetchFacebookActiveAds(accessToken: string, adAccountId: s
   const out: ActiveFacebookAd[] = []
   let url: string | null =
     `https://graph.facebook.com/${GRAPH_VERSION}/${account}/ads` +
-    `?fields=${encodeURIComponent('id,name,adset_id,adset{name},created_time')}` +
+    `?fields=${encodeURIComponent('id,name,adset_id,campaign_id,adset{name},created_time')}` +
     `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}` +
     `&limit=500&access_token=${encodeURIComponent(accessToken)}`
   for (let page = 0; url && page < 10; page++) {
     const res: Response = await fetch(url)
     const body = (await res.json()) as {
-      data?: { id: string; name?: string; adset_id?: string; adset?: { name?: string }; created_time?: string }[]
+      data?: { id: string; name?: string; adset_id?: string; campaign_id?: string; adset?: { name?: string }; created_time?: string }[]
       paging?: { next?: string }
       error?: { message?: string }
     }
     if (!res.ok || body.error) throw new Error(`Facebook ads request failed: ${body.error?.message ?? res.statusText}`)
     for (const a of body.data ?? []) {
       if (!a.adset_id) continue
-      out.push({ adId: a.id, name: a.name ?? a.id, adsetId: a.adset_id, adsetName: a.adset?.name ?? null, createdTime: a.created_time ?? null })
+      out.push({ adId: a.id, name: a.name ?? a.id, adsetId: a.adset_id, adsetName: a.adset?.name ?? null, campaignId: a.campaign_id ?? null, createdTime: a.created_time ?? null })
     }
     url = body.paging?.next ?? null
   }

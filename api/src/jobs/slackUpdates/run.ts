@@ -5,6 +5,7 @@ import { getPaceReport } from '../../lib/pace'
 import { deliverClientMessage, getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
 import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
+import { hasSpend } from '../../lib/liveAds'
 import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
 
 // 8am (each client's own timezone) Slack runner, checked hourly (2026-12-08):
@@ -201,7 +202,8 @@ export async function runSlackUpdates(): Promise<number> {
     try {
       const cfg = await getSlackConfig(client.id)
 
-      if (weekday === 'Mon' && cfg.teamUrl && (await claim(client.id, 'weekly_update', today, 'weekly update'))) {
+      // No ad spend last week: no weekly update (it would be zeros and empty charts).
+      if (weekday === 'Mon' && cfg.teamUrl && (await hasSpend(client.id, addDays(today, -7), addDays(today, -1))) && (await claim(client.id, 'weekly_update', today, 'weekly update'))) {
         try {
           await sendWeeklyUpdate(client.id)
           sent++

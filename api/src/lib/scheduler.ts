@@ -19,6 +19,7 @@ import { detectCreativeFatigue } from '../jobs/creativeFatigue/run'
 import { refreshCostPerPurchase } from '../jobs/costPerPurchase/run'
 import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
 import { detectReallocationOpportunities } from '../lib/budgetReallocation'
+import { closeOffRecommendationsForAll } from './liveAds'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
 import { runSlackUpdates } from '../jobs/slackUpdates/run'
@@ -170,6 +171,12 @@ export function startScheduledJobs(): void {
   cron.schedule('2 7 * * *', () => {
     console.log('[scheduler] running pause candidate detection')
     runAndRecord('pause_candidates', detectPauseCandidates)
+  })
+
+  // Closes recommendations about ads that were paused, archived or deleted in
+  // Meta. Every 15 minutes, off the hour so it lands before the hourly Slack posts.
+  cron.schedule('10,25,40,55 * * * *', () => {
+    runAndRecord('close_off_recommendations', closeOffRecommendationsForAll)
   })
 
   // Scores confirmed recommendations once their 7-day after-window has passed.

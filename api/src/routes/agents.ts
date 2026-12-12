@@ -8,6 +8,7 @@ import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudge
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
 import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
+import { getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
 import { listOpenTodos } from '../lib/briefTodos'
 import { creativeAgentRoutes } from './creativeAgent'
 
@@ -60,12 +61,14 @@ export function validatePost(b: PostBody | undefined): { ok: true; color: string
   return { ok: true, color: SLACK_COLORS[b.color as ColorKey], title, body: b.body }
 }
 
-function adRow(e: Parameters<typeof revenueOf>[0]) {
+function adRow(e: Parameters<typeof revenueOf>[0], liveMeta: LiveMeta | null) {
   const ctr = e.impressions > 0 ? (e.clicks / e.impressions) * 100 : null
   return {
     name: e.adName ?? e.adId ?? '(unnamed ad)',
     adId: e.adId,
     platform: e.platform,
+    // false = paused, archived or deleted in Meta now; null = can't tell.
+    live: liveMeta && e.platform === 'facebook_ads' && e.adId ? !isOff(liveMeta, 'ads', e.platform, e.adId) : null,
     campaign: e.campaignName,
     campaignId: e.campaignId,
     adset: e.adsetName,
@@ -87,11 +90,11 @@ const nullableRound = (v: number | null) => (v === null || !Number.isFinite(v) ?
 
 type WindowPerf = Awaited<ReturnType<typeof getWindowPerformance>>
 
-async function topAds(clientId: string, from: string, to: string, limit: number) {
-  return topAdsFrom(await getWindowPerformance(clientId, from, to), limit)
+async function topAds(clientId: string, from: string, to: string, limit: number, liveMeta: LiveMeta | null) {
+  return topAdsFrom(await getWindowPerformance(clientId, from, to), limit, liveMeta)
 }
 
-function topAdsFrom(perf: WindowPerf, limit: number) {
+function topAdsFrom(perf: WindowPerf, limit: number, liveMeta: LiveMeta | null) {
   return {
     storeRevenue: round(perf.storeRevenue),
     storeOrders: perf.storeOrders,
@@ -99,7 +102,7 @@ function topAdsFrom(perf: WindowPerf, limit: number) {
       .filter((e) => e.spend > 0 || revenueOf(e) > 0)
       .sort((a, b) => b.spend - a.spend)
       .slice(0, limit)
-      .map(adRow),
+      .map((e) => adRow(e, liveMeta)),
   }
 }
 
@@ -254,14 +257,16 @@ export async function agentRoutes(app: FastifyInstance) {
     const fortnightFrom = addDays(day, -13)
     const monthFrom = addDays(day, -29)
 
+    const liveMeta = await getLiveMeta(id)
+    const spending = await hasSpend(id, weekFrom, day)
     const [dayPace, weekPace, monthPace, dayAds, weekPerf, fortnightAds, thirtyAds, target, dayCart, weekCart, recs, tracking] = await Promise.all([
       getPaceReport(id, day, day, 'days'),
       getPaceReport(id, weekFrom, day, 'days'),
       getPaceReport(id, monthStart, day, 'months'),
-      topAds(id, day, day, 10),
+      topAds(id, day, day, 10, liveMeta),
       getWindowPerformance(id, weekFrom, day),
-      topAds(id, fortnightFrom, day, 20),
-      topAds(id, monthFrom, day, 40),
+      topAds(id, fortnightFrom, day, 20, liveMeta),
+      topAds(id, monthFrom, day, 40, liveMeta),
       getClientTarget(id),
       getCartStats(id, day, day),
       getCartStats(id, weekFrom, day),
@@ -280,7 +285,7 @@ export async function agentRoutes(app: FastifyInstance) {
     ])
 
     // All ads with spend (not just the top 15) so every losing ad is visible.
-    const weekAds = topAdsFrom(weekPerf, 100)
+    const weekAds = topAdsFrom(weekPerf, 100, liveMeta)
     let starved: Awaited<ReturnType<typeof starvedAds>> | null = null
     let starvedError: string | null = null
     try {
@@ -313,6 +318,8 @@ export async function agentRoutes(app: FastifyInstance) {
     return reply.send({
       client: { id, name: client.name, timezone: client.timezone },
       date: day,
+      // True = no ad spend in the 7 days: Kado won't post a brief for this client.
+      skipBrief: !spending,
       notes: [
         'Revenue and ROAS are blended (store revenue / ad spend). Ad-level revenue and purchases are scaled to match store totals.',
         'yesterday.previous is the day before; last7Days.previous is the 7 days before that.',
@@ -413,6 +420,11 @@ export async function agentRoutes(app: FastifyInstance) {
       // Check the channel before saving any to-dos, so a 409 leaves nothing behind.
       const { teamUrl } = await getSlackConfig(req.params.id)
       if (!teamUrl) return reply.code(409).send({ error: 'No team Slack channel set for this client' })
+      // Not running ads: a brief would be zeros and empty charts, so none is posted.
+      const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [req.params.id])
+      if (!rows[0]) return reply.code(404).send({ error: 'Client not found' })
+      const day = req.body.date ?? addDays(todayIn(rows[0].timezone), -1)
+      if (!(await hasSpend(req.params.id, addDays(day, -6), day))) return reply.send({ posted: false, skipped: 'no_ad_spend' })
       const brief = await buildDailyBrief(req.params.id, req.body, { persist: true })
       if (!brief) return reply.code(404).send({ error: 'Client not found' })
       await postColored(teamUrl, {

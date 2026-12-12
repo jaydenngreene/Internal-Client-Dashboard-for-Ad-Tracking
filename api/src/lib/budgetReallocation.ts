@@ -1,3 +1,4 @@
+import { getLiveMeta, isOff } from './liveAds'
 import { db } from '../db'
 import { getCostContext, evaluateGate } from './recommendationGate'
 import { getDailyBudgetBase } from './adBudget'
@@ -90,6 +91,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
       ),
     ])
     if (target.targetRoas === null) continue
+    const live = await getLiveMeta(clientId)
     const configByPlatform = new Map(integrations.rows.map((r) => [r.platform, r.config]))
 
     const judge = (e: EntityPerf, r: EntityPerf | undefined, days: number): BudgetVerdict | null => {
@@ -108,11 +110,13 @@ export async function detectReallocationOpportunities(): Promise<number> {
 
     for (const [cKey, camp] of longPerf.campaigns) {
       if (!camp.campaignId) continue
+      if (isOff(live, 'campaigns', camp.platform, camp.campaignId)) continue // nothing running in it
       const campVerdict = judge(camp, recentPerf.campaigns.get(cKey), daysLive.campaigns.get(cKey) ?? 0)
       const setVerdicts: Candidate[] = []
       const campSets: Array<{ set: EntityPerf; recent: EntityPerf; days: number }> = []
       for (const [sKey, set] of longPerf.adsets) {
         if (set.campaignId !== camp.campaignId || set.platform !== camp.platform || !set.adsetId) continue
+        if (isOff(live, 'adsets', set.platform, set.adsetId)) continue
         const r = recentPerf.adsets.get(sKey)
         if (r && r.spend > 0) campSets.push({ set, recent: r, days: daysLive.adsets.get(sKey) ?? 0 })
         const v = judge(set, r, daysLive.adsets.get(sKey) ?? 0)

@@ -2,7 +2,7 @@ import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
-import { fetchFacebookActiveAds } from '../jobs/adCosts/facebook'
+import { closeOffRecommendations, getLiveMeta } from './liveAds'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { listRecItems, recBlocks } from './recActions'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
@@ -107,23 +107,6 @@ export function chartAdName(name: string, platform: string, adId: string | null,
   return `[OFF] ${name}`
 }
 
-async function liveMetaAdIds(clientId: string): Promise<Set<string> | null> {
-  try {
-    const { rows } = await db.query<{ config: Record<string, string> }>(
-      `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
-      [clientId]
-    )
-    const ids = new Set<string>()
-    for (const r of rows) {
-      if (!r.config?.access_token || !r.config?.ad_account_id) continue
-      for (const a of await fetchFacebookActiveAds(r.config.access_token, r.config.ad_account_id)) ids.add(a.adId)
-    }
-    return ids
-  } catch {
-    return null
-  }
-}
-
 export async function buildDailyBrief(
   clientId: string,
   input: BriefInput,
@@ -144,6 +127,11 @@ export async function buildDailyBrief(
   const weekPace = await getPaceReport(clientId, weekFrom, day, 'days')
   const monthPace = await getPaceReport(clientId, monthStart, day, 'months')
   const perf = await getWindowPerformance(clientId, weekFrom, day)
+  // Ads turned off or deleted in Meta since the last check drop out before
+  // the recommendations are counted and listed.
+  const live = await getLiveMeta(clientId)
+  const liveIds = live?.ads ?? null
+  await closeOffRecommendations(clientId, live)
   const { rows: recRows } = await db.query<{ kind: string; n: string }>(
     `SELECT 'pause' AS kind, COUNT(*) n FROM pause_candidates WHERE client_id = $1 AND status = 'pending'
      UNION ALL SELECT 'budget', COUNT(*) FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'
@@ -285,7 +273,6 @@ export async function buildDailyBrief(
     blocks.push(section(`*:dart: Ads to look at*\n${ads.map((a) => `• \`${esc(a.name.trim())}\` · ${esc(a.note.trim())}`).join('\n')}`))
     text.push('Ads to look at', ...ads.map((a) => `- ${a.name}: ${a.note}`), '')
   }
-  const liveIds = await liveMetaAdIds(clientId)
   const adRows = [...perf.ads.values()].map((e) => {
     const revenue = revenueOf(e)
     return {

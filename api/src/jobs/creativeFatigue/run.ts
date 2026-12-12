@@ -1,6 +1,7 @@
 import { db } from '../../db'
 import { getCostContext, evaluateGate, CostContext } from '../../lib/recommendationGate'
 import { GUARDRAIL_CONFIG } from '../../config/recommendationGuardrails'
+import { getLiveMeta, isOff, LiveMeta, closeOffRecommendations } from '../../lib/liveAds'
 import { getWindowPerformance, clientsWithSpend, EntityPerf, revenueOf, salesOf } from '../../lib/recommendations/performance'
 
 // Phase 1 rebuild (2026-07-27) of Step 47's original CTR-only fatigue detector,
@@ -215,8 +216,13 @@ export async function detectCreativeFatigue(): Promise<number> {
     [...distinctClientIds].map(async (id) => costCtxByClient.set(id, await getCostContext(id)))
   )
 
+  // Only ads still running in Meta can be flagged (2026-12-12).
+  const liveByClient = new Map<string, LiveMeta | null>()
+  for (const id of distinctClientIds) liveByClient.set(id, await getLiveMeta(id))
+
   let flagged = 0
   for (const [key, rs] of recentShort) {
+    if (isOff(liveByClient.get(rs.client_id) ?? null, 'ads', rs.platform, rs.ad_id)) continue
     const ps = priorShort.get(key)
     const rl = recentLong.get(key)
     const pl = priorLong.get(key)
@@ -309,5 +315,6 @@ export async function detectCreativeFatigue(): Promise<number> {
     )
     if (rowCount && rowCount > 0) flagged++
   }
+  for (const [id, live] of liveByClient) await closeOffRecommendations(id, live)
   return flagged
 }

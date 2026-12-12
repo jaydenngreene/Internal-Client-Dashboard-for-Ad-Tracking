@@ -111,6 +111,8 @@ describe('agent API', () => {
     expect(dry.statusCode).toBe(200)
     expect(dry.json()).toMatchObject({ posted: false, text: 'plain' })
     expect(postColored).not.toHaveBeenCalled()
+    const { db } = await import('../../db')
+    vi.mocked(db.query).mockResolvedValueOnce({ rows: [{ timezone: null }] } as never).mockResolvedValueOnce({ rows: [{ spent: true }] } as never)
     const res = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload })
     expect(res.statusCode).toBe(200)
     expect(postColored).toHaveBeenCalledWith('https://team', expect.objectContaining({ color: SLACK_COLORS.daily, title: 'T', body: 'plain', blocks: built.blocks, openTag: expect.any(String) }))

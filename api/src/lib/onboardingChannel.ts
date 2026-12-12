@@ -23,20 +23,68 @@ export const SOP_INFO: Record<string, { title: string; what: string; when: strin
   Client_Onboarding_SOP: {
     order: 1,
     title: 'Client Onboarding SOP',
-    what: 'Every step from signed contract to first ads live: Slack channels, Kado setup, access, client folder, ICA, rules, launch gate.',
+    what: 'Every step from signed contract to first ads live: add the client in Kado, Slack guest invite (Kado posts the ICA, kickoff link and checklist), ICA first, access, rules file, Kado setup, launch gate.',
     when: 'Right after a client signs. Work through it top to bottom.',
   },
   Client_Onboarding_Access_Checklist: {
     order: 2,
     title: 'Client Onboarding Access Checklist',
-    what: 'The client-facing list of what we need access to (Meta, Shopify, Klaviyo, TikTok, Google) and how to grant it.',
-    when: "Post it in the client's #client- channel on day one.",
+    what: "The client-facing list of what we need and how to grant it. Kado posts it as a live checklist in the client's #client- channel.",
+    when: 'Use it to walk a client through any access step.',
+  },
+  Kado_Shopify_App_Install_SOP: {
+    order: 3,
+    title: 'Kado Shopify App Install SOP',
+    what: "Connecting a Shopify client's store to Kado with the read-only Kado app, checking it worked, and fixing common errors. Done internally.",
+    when: 'Onboarding step 9 for every Shopify client, or when Kado says the Shopify app broke.',
   },
   Client_Offboarding_SOP: {
-    order: 3,
+    order: 4,
     title: 'Client Offboarding SOP',
-    what: 'Ending a client cleanly: final invoice, hand over everything, remove our access, archive Slack, Kado and files.',
+    what: 'Ending a client cleanly: final invoice, pull the creative archive, hand over everything, remove our access, archive Slack, Kado and files.',
     when: 'As soon as a client or GCG gives notice.',
+  },
+  Ad_Creative_Framework_SOP: {
+    order: 5,
+    title: 'Direct Response Ad Creative Framework',
+    what: 'How we write and structure ads that get one specific action (video and static): who the ad is for, its structure, and what goes in each part. Ecom, info and local services.',
+    when: 'Every time you write a new ad concept, script or static.',
+  },
+  Hooks_Headlines_Swipe_File_SOP: {
+    order: 6,
+    title: 'Hooks & Headlines Swipe File',
+    what: '18 hook patterns with GCG examples by niche, plus which content video formats to use for cold and warm traffic.',
+    when: 'When you write the first line of any ad: a static headline, the first 1 to 3 seconds of a video, or card 1 of a carousel.',
+  },
+  Ad_Creative_Production_SOP: {
+    order: 7,
+    title: 'Ad Creative Production Workflow',
+    what: 'The weekly production line: brief, script, shoot, edit, approve and upload new ads, with roles and naming.',
+    when: 'For every batch of new ads.',
+  },
+  Ad_to_Landing_Page_Match_SOP: {
+    order: 8,
+    title: 'Ad to Landing Page Match',
+    what: 'Making the page after the click deliver exactly what the ad promised. Friction and qualifiers by niche.',
+    when: 'When launching a new angle, building or changing a landing page, or when ads get cheap clicks but few sales, opt-ins or bookings.',
+  },
+  Media_Buying_Decision_Rules_SOP: {
+    order: 9,
+    title: 'Media Buying Decision Rules',
+    what: 'If this, then that rules for when to kill, watch, scale or fix, so no decision is made on gut feel.',
+    when: 'On the daily check of every account, whenever a Kado alert lands in #gcg-<brand>, and before any budget change.',
+  },
+  Funnel_Bottleneck_Diagnosis_SOP: {
+    order: 10,
+    title: 'Funnel Bottleneck Diagnosis',
+    what: 'Finding the one step losing the most people when the ads look healthy. Separate sections for ecom, info offers and local services.',
+    when: 'When conversions are low but CTR and CPM look normal, or the decision rules point you here.',
+  },
+  Warm_Audience_Content_Funnel_SOP: {
+    order: 11,
+    title: 'Warm Audience Content Funnel',
+    what: 'Cheap value content to cold traffic, then offers only to the people who watched. Best for info offers; partial fit for planned local services and higher-priced ecom.',
+    when: 'When setting up or running warm and retargeting campaigns.',
   },
 }
 

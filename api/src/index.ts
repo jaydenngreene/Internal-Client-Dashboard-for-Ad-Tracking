@@ -35,6 +35,7 @@ import { pauseCandidateRoutes } from './routes/pauseCandidates'
 import { creativeTestingRoutes } from './routes/creativeTesting'
 import { clientSetupRoutes } from './routes/clientSetup'
 import { publicShareRoutes } from './routes/publicShare'
+import { icaRoutes, publicIcaRoutes } from './routes/ica'
 import { incrementalityRoutes } from './routes/incrementality'
 import { creativeFatigueRoutes } from './routes/creativeFatigue'
 import { trackingHealthRoutes } from './routes/trackingHealth'
@@ -191,6 +192,7 @@ app.register(async (instance) => {
   instance.addHook('onRequest', requireDashboardOrigin)
   instance.register(authRoutes)
   instance.register(publicShareRoutes)
+  instance.register(publicIcaRoutes)
 })
 
 // Dashboard-facing routes — every one of these requires a valid login (authenticate)
@@ -227,6 +229,7 @@ app.register(
     instance.register(pauseCandidateRoutes)
     instance.register(creativeTestingRoutes)
     instance.register(clientSetupRoutes)
+    instance.register(icaRoutes)
     instance.register(incrementalityRoutes)
     instance.register(creativeFatigueRoutes)
     instance.register(trackingHealthRoutes)

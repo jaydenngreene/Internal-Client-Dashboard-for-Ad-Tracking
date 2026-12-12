@@ -45,7 +45,7 @@ export function brandSlug(name: string): string {
 
 interface Channel { id: string; name: string; is_private: boolean; is_member: boolean }
 
-async function allChannels(): Promise<Channel[]> {
+export async function allChannels(): Promise<Channel[]> {
   const out: Channel[] = []
   let cursor = ''
   for (let i = 0; i < 20; i++) {
@@ -169,4 +169,68 @@ export async function ensureClientChannels(clientId: string): Promise<ClientChan
     [clientId, JSON.stringify(patch)]
   )
   return { team, client, notes }
+}
+
+/** The id of a channel Kado can post files to, by name (ignoring hyphens), or null. */
+export async function findChannelId(name: string): Promise<string | null> {
+  const norm = (n: string) => n.replace(/[^a-z0-9]/g, '')
+  const list = await allChannels()
+  const hit = list.find((c) => c.name === name) ?? list.find((c) => norm(c.name) === norm(name))
+  return hit && hit.is_member ? hit.id : null
+}
+
+/** Upload a file into a channel (Kado app needs files:write and must be in the channel). */
+export async function uploadFile(channelId: string, filename: string, title: string, data: Buffer, comment?: string): Promise<void> {
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token) throw new SlackError('files.upload', 'KADO_SLACK_BOT_TOKEN not set')
+  const url = await slackCall('files.getUploadURLExternal', { filename, length: String(data.length) }, true)
+  const up = await fetch(url.upload_url as string, { method: 'POST', body: new Uint8Array(data) })
+  if (!up.ok) throw new SlackError('files.upload', `HTTP ${up.status}`)
+  await slackCall('files.completeUploadExternal', {
+    files: [{ id: url.file_id, title }],
+    channel_id: channelId,
+    ...(comment ? { initial_comment: comment } : {}),
+  })
+}
+
+const mentionCache = new Map<string, { text: string; at: number }>()
+
+/**
+ * Who to @ at the top of every message Kado posts in a client channel
+ * (2026-12-11, Jayden: the client must get the notification). In order:
+ * the Slack people set on the client (alerts config `slack_client_mention_ids`,
+ * comma-separated member ids), else the guests in the client- channel (the
+ * client's people; GCG staff are full members), else @channel.
+ */
+export async function clientMention(clientId: string): Promise<string> {
+  const hit = mentionCache.get(clientId)
+  if (hit && Date.now() - hit.at < 60 * 60 * 1000) return hit.text
+  const { rows } = await db.query<{ ids: string | null; ch: string | null; slug: string | null; name: string }>(
+    `SELECT ci.config->>'slack_client_mention_ids' AS ids, ci.config->>'slack_client_channel_id' AS ch, ci.config->>'slack_slug' AS slug, c.name
+     FROM clients c LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts' WHERE c.id = $1`,
+    [clientId]
+  )
+  const r = rows[0]
+  let text = '<!channel>'
+  const explicit = (r?.ids ?? '').split(/[\s,]+/).map((s) => s.trim()).filter((s) => /^[UW][A-Z0-9]+$/.test(s))
+  if (explicit.length) text = explicit.map((id) => `<@${id}>`).join(' ')
+  else if (r && process.env.KADO_SLACK_BOT_TOKEN) {
+    try {
+      const channel = r.ch ?? (await findChannelId(`client-${r.slug || brandSlug(r.name)}`))
+      if (channel) {
+        const m = await slackCall('conversations.members', { channel, limit: '200' }, true)
+        const guests: string[] = []
+        for (const id of (m.members as string[]) ?? []) {
+          const u = await slackCall('users.info', { user: id }, true).catch(() => null)
+          const user = u?.user as { is_bot?: boolean; deleted?: boolean; is_restricted?: boolean; is_ultra_restricted?: boolean } | undefined
+          if (user && !user.is_bot && !user.deleted && (user.is_restricted || user.is_ultra_restricted)) guests.push(id)
+        }
+        if (guests.length) text = guests.map((id) => `<@${id}>`).join(' ')
+      }
+    } catch (err) {
+      console.warn('[slack] client mention lookup failed, using @channel', err)
+    }
+  }
+  mentionCache.set(clientId, { text, at: Date.now() })
+  return text
 }

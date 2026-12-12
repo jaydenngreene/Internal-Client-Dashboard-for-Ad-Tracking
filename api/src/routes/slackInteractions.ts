@@ -6,6 +6,7 @@ import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { slackActor } from '../lib/budgetChanges'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
+import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -38,7 +39,9 @@ interface SlackAttachment {
 }
 interface InteractionPayload {
   type?: string
-  user?: { id?: string }
+  trigger_id?: string
+  view?: { callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } }
+  user?: { id?: string; name?: string; username?: string }
   actions?: SlackAction[]
   response_url?: string
   message?: { text?: string; attachments?: SlackAttachment[]; blocks?: { block_id?: string }[] }
@@ -93,6 +96,18 @@ export function replaceTodoBlock(message: NonNullable<InteractionPayload['messag
   return { replace_original: true, text: message.text ?? '', blocks: top, ...(tags.length ? { attachments: tags } : {}) }
 }
 
+async function slackName(userId: string, fallback: string): Promise<string> {
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token || !userId) return fallback
+  try {
+    const res = await fetch(`https://slack.com/api/users.info?user=${encodeURIComponent(userId)}`, { headers: { Authorization: `Bearer ${token}` } })
+    const j = (await res.json()) as { ok?: boolean; user?: { real_name?: string; profile?: { real_name?: string; display_name?: string } } }
+    return (j.ok && (j.user?.profile?.real_name || j.user?.real_name || j.user?.profile?.display_name)) || fallback
+  } catch {
+    return fallback
+  }
+}
+
 export async function slackInteractionRoutes(app: FastifyInstance) {
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body))
 
@@ -109,9 +124,37 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     } catch {
       return reply.code(400).send({ error: 'Bad payload' })
     }
+    const userId = payload.user?.id ?? ''
+
+    // ICA clarification answers (the Slack form). Slack wants an empty 200
+    // within 3 seconds to close the form, so the work runs afterwards.
+    if (payload.type === 'view_submission' && (payload.view?.callback_id ?? '').startsWith(`${ICA_VIEW}:`)) {
+      const runId = (payload.view?.callback_id ?? '').slice(ICA_VIEW.length + 1)
+      let responseUrl: string | null = null
+      try {
+        responseUrl = JSON.parse(payload.view?.private_metadata ?? '{}').responseUrl ?? null
+      } catch {
+        // no metadata
+      }
+      setImmediate(async () => {
+        const who = await slackName(userId, payload.user?.name ?? payload.user?.username ?? 'the client')
+        receiveAnswers(runId, payload.view?.state?.values ?? {}, who, responseUrl).catch((err) => console.error('[ica] answers failed', err))
+      })
+      return reply.send()
+    }
+
     if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
 
-    const userId = payload.user?.id ?? ''
+    // ICA "Answer these questions" button: anyone in the channel may answer.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${ICA_ACTION}:`)) {
+      const runId = (payload.actions[0].action_id ?? '').slice(ICA_ACTION.length + 1)
+      const msg = await openAnswersModal(runId, payload.trigger_id ?? '', payload.response_url).catch((err) => {
+        console.error('[ica] modal failed', err)
+        return 'Something went wrong opening the questions. Please try again in a minute.'
+      })
+      if (msg) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: msg })
+      return reply.send()
+    }
 
     // Creative test approvals (lib/creativeTesting/slackApproval.ts). Dropdown
     // changes also arrive here; only Approve / Reject do anything.

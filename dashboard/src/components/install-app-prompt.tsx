@@ -145,7 +145,7 @@ export function InstallAppPrompt() {
   const offerable =
     !!platform && (mobile || platform === "mac-safari" || (platform === "desktop-chromium" && !!deferred));
   const visible =
-    !!device && offerable && !device.standalone && !device.dismissed && !hidden && !pathname.startsWith("/share/");
+    !!device && offerable && !device.standalone && !device.dismissed && !hidden && !pathname.startsWith("/share/") && !pathname.startsWith("/ica/");
 
   async function install() {
     const outcome = await runNativePrompt();

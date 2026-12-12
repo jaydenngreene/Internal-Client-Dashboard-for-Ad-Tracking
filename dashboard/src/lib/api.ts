@@ -2760,3 +2760,76 @@ export function recheckClientSetup(clientId: string): Promise<ClientSetup> {
 export function setClientSetupItem(clientId: string, key: string, status: "done" | "not_needed" | "todo"): Promise<ClientSetup> {
   return sendJson<ClientSetup>(`/clients/${clientId}/setup/items/${key}`, "PATCH", { status });
 }
+
+// ---------- ICA Intelligence System (2026-12-11) ----------
+
+export interface IcaQuestion { id: string; label: string; help: string }
+export interface IcaSection { title: string; intro: string; questions: IcaQuestion[] }
+export interface PublicIcaForm { clientName: string; submitted: boolean; sections: IcaSection[] }
+
+// Public: the token in the link is the credential (no login), like /share.
+export async function getPublicIcaForm(token: string): Promise<PublicIcaForm> {
+  const res = await fetch(`${API_URL}/public/ica/${encodeURIComponent(token)}`);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
+  return body;
+}
+
+export async function submitPublicIcaForm(token: string, respondent: string, answers: Record<string, string>): Promise<void> {
+  const res = await fetch(`${API_URL}/public/ica/${encodeURIComponent(token)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ respondent, answers }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `Request failed (${res.status})`);
+  }
+}
+
+export interface IcaRun {
+  id: string;
+  status: "awaiting_form" | "intake" | "questions_scheduled" | "awaiting_answers" | "generating" | "done" | "failed";
+  questions_send_at: string | null;
+  respondent: string | null;
+  answered_by: string | null;
+  error: string | null;
+  attempts: number;
+  created_at: string;
+  submitted_at: string | null;
+  answered_at: string | null;
+  finished_at: string | null;
+  questions: string[] | null;
+  parts_done: number;
+  form_url: string;
+}
+
+export function getIcaRuns(clientId: string): Promise<IcaRun[]> {
+  return fetchJson<IcaRun[]>(`/clients/${clientId}/ica`);
+}
+
+export async function createIcaRun(clientId: string): Promise<{ id: string; url: string }> {
+  const res = await apiRequest(`${API_URL}/clients/${clientId}/ica`, { method: "POST" });
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json();
+}
+
+export async function retryIcaRun(clientId: string, runId: string): Promise<void> {
+  const res = await apiRequest(`${API_URL}/clients/${clientId}/ica/${runId}/retry`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `Request failed (${res.status})`);
+  }
+}
+
+/** Downloads the finished PDF or Markdown (needs the login token, so not a plain link). */
+export async function downloadIcaFile(clientId: string, runId: string, kind: "pdf" | "md", filename: string): Promise<void> {
+  const res = await apiRequest(`${API_URL}/clients/${clientId}/ica/${runId}/file/${kind}`);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}

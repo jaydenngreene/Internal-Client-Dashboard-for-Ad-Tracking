@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { clientMention } from './slackChannels'
 import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
@@ -391,7 +392,8 @@ function clientBlock(p: PacePeriod, prev: PacePeriod, prevLabel: string): string
 export async function deliverClientMessage(clientId: string, text: string): Promise<'channel' | 'team' | 'skipped'> {
   const cfg = await getSlackConfig(clientId)
   if (cfg.clientUrl && cfg.clientAutoSend) {
-    await postSlack(cfg.clientUrl, text)
+    // Every message in the client channel @s the client (2026-12-11).
+    await postSlack(cfg.clientUrl, `${await clientMention(clientId)} ${text}`)
     return 'channel'
   }
   if (!cfg.teamUrl) return 'skipped'
@@ -418,8 +420,9 @@ export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean 
   // A test never posts to the client's channel.
   // Client versions are plain (no color bar), wherever they're posted.
   if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    await postSlack(cfg.clientUrl, ping + joinSection(u.client), u.clientImages)
-    if (u.clientRecap) await postSlack(cfg.clientUrl, joinSection(u.clientRecap))
+    const at = await clientMention(clientId)
+    await postSlack(cfg.clientUrl, `${at} ${joinSection(u.client)}`, u.clientImages)
+    if (u.clientRecap) await postSlack(cfg.clientUrl, `${at} ${joinSection(u.clientRecap)}`)
     await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
     return { team: true, client: 'channel' }
   }

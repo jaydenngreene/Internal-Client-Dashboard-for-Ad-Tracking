@@ -131,6 +131,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { slug: "experiments", label: "Experiments", icon: FlaskConical, enabled: true },
       // 2026-12-11 — weekly static ad tests: Slack approvals, Kado builds and judges them.
       { slug: "creative-testing", label: "Creative Testing", icon: Images, enabled: true },
+      // 2026-12-11 — ICA questionnaire form link, status and the finished ICA.
+      { slug: "ica", label: "ICA", icon: Users, enabled: true },
     ],
   },
   {

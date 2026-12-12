@@ -20,6 +20,7 @@ import { detectReallocationOpportunities } from '../lib/budgetReallocation'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
 import { runSlackUpdates } from '../jobs/slackUpdates/run'
+import { resumeStuckIcaRuns, sendDueIcaQuestions } from './ica/pipeline'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
@@ -76,6 +77,13 @@ export function startScheduledJobs(): void {
   cron.schedule('15 8 * * *', () => {
     runAndRecord('client_health', runHealthChecks)
   }, { timezone: 'America/New_York' })
+
+  // ICA: send follow-up questions that are due (10 AM ET the day after the
+  // form), and carry on runs a restart stopped.
+  cron.schedule('*/10 * * * *', () => {
+    sendDueIcaQuestions().catch((err) => console.error('[ica] question send failed', err))
+    resumeStuckIcaRuns().catch((err) => console.error('[ica] resume failed', err))
+  })
 
   cron.schedule('30 11 * * *', () => {
     runAndRecord('creative_results', judgeAllClients)

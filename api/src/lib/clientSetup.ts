@@ -32,8 +32,7 @@ export interface SetupItemDef {
 export const SETUP_ITEMS: SetupItemDef[] = [
   // Kickoff
   { key: 'onboarding_call', group: 'Kickoff', label: 'Onboarding call done', kind: 'manual', fix: 'Book it from the client channel (GHL onboarding calendar).' },
-  { key: 'ica_questionnaire', group: 'Kickoff', label: 'ICA questionnaire filled out', kind: 'manual', fix: 'Send the ICA questionnaire and save the answers to the client folder (context/ica.md).' },
-  { key: 'discovery_questionnaire', group: 'Kickoff', label: 'Discovery questionnaire filled out', kind: 'manual', fix: 'Send the client discovery questionnaire.', canSkip: true },
+  { key: 'ica_questionnaire', group: 'Kickoff', label: 'ICA questionnaire filled out (same as the discovery questionnaire)', kind: 'manual', fix: 'Send the ICA questionnaire and save the answers to the client folder (context/ica.md).' },
   // Access the client grants
   { key: 'access_shopify', group: 'Access', label: 'Shopify collaborator access', kind: 'manual', fix: 'Client adds GCG as a collaborator (Settings, Users and permissions, Collaborators).' },
   { key: 'access_meta', group: 'Access', label: 'Meta Business Manager: partner access with full control (ad account, pixel, page, Instagram, catalog)', kind: 'manual', fix: 'Client shares each asset with GCG as a partner, with full control.' },

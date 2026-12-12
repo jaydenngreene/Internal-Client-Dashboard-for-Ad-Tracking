@@ -186,7 +186,7 @@ export function CodeSnippet({
 /** One-line value (URL, ID, secret) with a Copy button. */
 export function CopyField({ value, mono = true }: { value: string; mono?: boolean }) {
   return (
-    <div className="flex w-full items-center gap-2">
+    <div className="flex w-full min-w-0 max-w-full items-center gap-2">
       <div
         className={cn(
           "min-w-0 flex-1 truncate rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs",

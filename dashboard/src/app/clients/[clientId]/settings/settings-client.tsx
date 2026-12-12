@@ -789,12 +789,12 @@ function TrackingSection({ clientId, client }: { clientId: string; client: Clien
                 Shopify Admin → Settings → Notifications → Webhooks. Format JSON. Then paste the signing secret Shopify shows into
                 the Shopify row under Integrations.
               </p>
-              <div className="grid w-full gap-2">
-                <div className="flex flex-col gap-1">
+              <div className="grid w-full min-w-0 grid-cols-1 gap-2">
+                <div className="flex min-w-0 flex-col gap-1">
                   <span className="text-[11px] text-muted-foreground">Order creation</span>
                   <CopyField value={`${apiUrl}/webhooks/shopify/${clientId}/orders`} />
                 </div>
-                <div className="flex flex-col gap-1">
+                <div className="flex min-w-0 flex-col gap-1">
                   <span className="text-[11px] text-muted-foreground">Order refund</span>
                   <CopyField value={`${apiUrl}/webhooks/shopify/${clientId}/refunds`} />
                 </div>

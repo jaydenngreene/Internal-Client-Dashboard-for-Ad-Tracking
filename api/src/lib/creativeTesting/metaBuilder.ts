@@ -1,5 +1,6 @@
 import { slackSend } from '../slackPost'
 import { db } from '../../db'
+import { META_EVENT, testingProfile } from './businessType'
 import { addTodo, openTodoBlock } from '../briefTodos'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -116,12 +117,14 @@ export interface BuildContext {
   countries: string[]
   minAge: number
   urlTags: string
+  /** Conversion the test optimizes for, from the client's business type. */
+  metaEvent: 'PURCHASE' | 'LEAD' | 'SCHEDULE'
 }
 
-export function campaignParams(name: string): Params {
+export function campaignParams(name: string, metaEvent: BuildContext['metaEvent'] = 'PURCHASE'): Params {
   return {
     name,
-    objective: 'OUTCOME_SALES',
+    objective: metaEvent === 'PURCHASE' ? 'OUTCOME_SALES' : 'OUTCOME_LEADS',
     buying_type: 'AUCTION',
     special_ad_categories: [],
     // ABO: each ad set has its own budget; no campaign budget.
@@ -138,7 +141,7 @@ export function adsetParams(ctx: BuildContext, a: { name: string; campaignId: st
     billing_event: 'IMPRESSIONS',
     optimization_goal: 'OFFSITE_CONVERSIONS',
     bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-    promoted_object: { pixel_id: ctx.pixelId, custom_event_type: 'PURCHASE' },
+    promoted_object: { pixel_id: ctx.pixelId, custom_event_type: ctx.metaEvent },
     // Advantage+ audience, country and minimum age only. No placements listed = Advantage+ placements.
     targeting: { geo_locations: { countries: ctx.countries }, age_min: ctx.minAge, targeting_automation: { advantage_audience: 1 } },
     attribution_spec: [
@@ -257,9 +260,12 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
   const urlTags = s.url_tags || STANDARD_URL_TAGS
   const tagProblems = checkUrlTags(urlTags)
   if (tagProblems.length) throw new MetaError(`Link tags in Creative settings are wrong: ${tagProblems.join('; ')}.`, null, false)
+  const { rows: nrows } = await db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [clientId])
+  const profile = testingProfile(nrows[0]?.niche, s.conversion_event)
   return {
     token: cfg.access_token, account, pixelId, pageId, instagramId,
     countries: s.countries?.length ? s.countries : ['US'], minAge: Number(s.min_age ?? 18), urlTags,
+    metaEvent: META_EVENT[profile.conversion],
   }
 }
 
@@ -273,7 +279,7 @@ async function ensureTestCampaign(clientId: string, ctx: BuildContext): Promise<
     const c = await graph('GET', r.test_cold_campaign_id, ctx.token, { fields: 'id,effective_status' }).catch(() => null)
     if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.test_cold_campaign_id
   }
-  const created = await withRetry(() => graph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(testCampaignName('COLD', r.brand_code || r.name))))
+  const created = await withRetry(() => graph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(testCampaignName('COLD', r.brand_code || r.name), ctx.metaEvent)))
   await db.query(`UPDATE creative_settings SET test_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, created.id])
   return String(created.id)
 }

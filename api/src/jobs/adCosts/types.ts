@@ -34,6 +34,8 @@ export interface AdCostRow {
   // The platform's own reported purchases / purchase value (Meta's
   // attribution). Facebook-only for now.
   platform_purchases?: number | null
+  platform_leads?: number | null
+  platform_schedules?: number | null
   platform_purchase_value?: number | null
   // Creative testing (2026-12-11): link clicks and add to carts, the static
   // metrics the weekly review judges on. Facebook-only for now.

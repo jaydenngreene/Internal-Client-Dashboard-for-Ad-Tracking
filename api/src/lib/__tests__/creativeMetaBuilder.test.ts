@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { adsetParams, checkUrlTags, cleanLandingUrl, creativeParams, etMidnight, manualAdText, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 
-const ctx = { token: 't', account: 'act_1', pixelId: 'px', pageId: 'pg', instagramId: null, countries: ['US'], minAge: 18, urlTags: STANDARD_URL_TAGS }
+const ctx = { token: 't', account: 'act_1', pixelId: 'px', pageId: 'pg', instagramId: null, countries: ['US'], minAge: 18, urlTags: STANDARD_URL_TAGS , metaEvent: 'PURCHASE' as const}
 
 describe('Meta builder', () => {
   it('starts at 12AM Eastern with the right offset, DST included', () => {

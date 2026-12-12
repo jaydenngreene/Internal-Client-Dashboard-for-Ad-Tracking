@@ -221,3 +221,43 @@ describe('volume mode: ~2x what the budget can judge, weekly, Meta picks', () =>
     expect(nextAngleStatus('testing', [{ winners: 0 }, { winners: 0 }])).toBe('retired')
   })
 })
+
+describe('business type rules (lead gen, local service, info)', () => {
+  const base = { targetCpa: 30, targetRoas: null, medianLinkCtr: 1.5, today: '2026-12-20' }
+  const lead = { ...base, minDaysBeforeKill: 3, words: ['lead', 'leads'] as [string, string] }
+  const r = (o: Partial<Parameters<typeof judge>[0]>) => ({ spend: 0, purchases: 0, revenue: 0, impressions: 10000, linkClicks: 150, addToCarts: 0, watchSince: null, ...o })
+
+  it('waits out the lag before any kill, then kills', () => {
+    const d = judge(r({ spend: 60, launchDate: '2026-12-18' }), lead)
+    expect(d.verdict).toBe('pending')
+    expect(d.reason).toContain('Earliest kill 2026-12-21')
+    expect(judge(r({ spend: 60, launchDate: '2026-12-16' }), lead).verdict).toBe('kill')
+  })
+  it('ecommerce is unchanged (no wait)', () => {
+    expect(judge(r({ spend: 60, launchDate: '2026-12-19' }), base).verdict).toBe('kill')
+  })
+  it('names the real conversion in the reason', () => {
+    expect(judge(r({ spend: 60, launchDate: '2026-12-01' }), lead).reason).toContain('0 leads')
+  })
+  it('cheap leads that never show are not winners', () => {
+    const q = { ...lead, qualityRate: 0.4, qualityTag: 'showed' }
+    const cheap = r({ spend: 90, purchases: 6, launchDate: '2026-12-01', quality: { leads: 6, good: 0 } })
+    expect(judge(cheap, q).verdict).toBe('watch')
+    expect(judge({ ...cheap, watchSince: '2026-12-16' }, q).verdict).toBe('kill')
+    expect(judge(r({ spend: 90, purchases: 6, launchDate: '2026-12-01', quality: { leads: 6, good: 3 } }), q).verdict).toBe('winner')
+    // Too few traced leads to judge quality: volume decides.
+    expect(judge(r({ spend: 90, purchases: 6, launchDate: '2026-12-01', quality: { leads: 3, good: 0 } }), q).verdict).toBe('winner')
+  })
+})
+
+import { testingProfile } from '../creativeTesting/businessType'
+describe('testingProfile', () => {
+  it('routes by business type', () => {
+    expect(testingProfile('ecommerce').conversion).toBe('purchase')
+    expect(testingProfile('info_product').conversion).toBe('schedule')
+    expect(testingProfile('call').conversion).toBe('lead')
+    expect(testingProfile('call').minDaysBeforeKill).toBe(4)
+    expect(testingProfile('info_product', 'purchase').conversion).toBe('purchase')
+    expect(testingProfile(null).type).toBe('other')
+  })
+})

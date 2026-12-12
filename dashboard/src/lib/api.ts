@@ -2668,12 +2668,26 @@ export interface CreativeTestingSettings {
   scale_daily_budget: number | null;
   auto_pause_kills: boolean;
   paused_at?: string | null;
+  conversion_event?: "purchase" | "lead" | "schedule" | null;
+  quality_tag?: string | null;
 }
 
 export interface CreativeTestingData {
   settings: CreativeTestingSettings;
   /** What Kado uses when a field is empty. */
-  defaults?: { pixel_id: string | null; url_tags: string };
+  defaults?: {
+    pixel_id: string | null;
+    url_tags: string;
+    business?: {
+      type: string;
+      label: string;
+      default_conversion: "purchase" | "lead" | "schedule";
+      conversion: "purchase" | "lead" | "schedule";
+      min_days_before_kill: number;
+      recheck_hours: number;
+      checks_lead_quality: boolean;
+    };
+  };
   plan: {
     inputs: { targetCpa: number | null; testBudget: number | null; notes?: string[]; [k: string]: unknown };
     plan: {

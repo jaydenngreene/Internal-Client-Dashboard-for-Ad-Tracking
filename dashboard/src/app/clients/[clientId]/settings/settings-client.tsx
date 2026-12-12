@@ -2,8 +2,8 @@
 
 import { ClientPeopleSection } from "@/components/client-people-section";
 import { WebhookStatusSection } from "@/components/webhook-status-section";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   SlidersHorizontal,
   Plug,
@@ -432,6 +432,7 @@ function ProfileSection({ clientId, client }: { clientId: string; client: Client
 
   return (
     <SettingsCard
+      id="profile"
       icon={Building2}
       title="Client profile"
       description="The basics Kado uses to label, report on and attribute this client."
@@ -569,6 +570,7 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
 
   return (
     <SettingsCard
+      id="goals"
       icon={Target}
       title="Goals & targets"
       description="What success looks like for this client. Powers pacing, alerts and the Pause and Budget recommendations."
@@ -1225,8 +1227,17 @@ function IntegrationRow({
   const checkboxes = def.fields.filter((f) => f.type === "checkbox");
   const inputs = def.fields.filter((f) => f.type !== "checkbox");
 
+  // Deep link from the setup checklist (?focus=integration-<platform>): open this row.
+  const focus = useSearchParams().get("focus");
+  useEffect(() => {
+    // A link click opens the row: state set from the URL on purpose.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (focus === `integration-${def.platform}` && !open) openRow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
   return (
-    <li className={cn("transition-colors", open && "bg-muted/20")}>
+    <li id={`integration-${def.platform}`} className={cn("scroll-mt-20 transition-colors", open && "bg-muted/20")}>
       <div className="flex items-center gap-3 px-5 py-3">
         <PlatformIcon platform={iconKey} size="lg" />
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -1727,6 +1738,7 @@ function SlackChannelsSection({ clientId }: { clientId: string }) {
   const rows = build.data ? [build.data.team, build.data.client] : [];
   return (
     <SettingsCard
+      id="slack-channels"
       icon={Hash}
       title="Slack channels"
       description="Kado builds two private channels per client: gcg-<brand> for the team and client-<brand> shared with the client. Safe to run again: it reuses channels that already exist and adds anyone missing."
@@ -1969,6 +1981,28 @@ export function SettingsClient({ clientId }: { clientId: string }) {
   const { data: client, isLoading } = useQuery({ queryKey: ["client", clientId], queryFn: () => getClient(clientId) });
   const [tab, setTab] = useState<TabKey>("general");
   const keys = (Object.keys(TAB_INFO) as TabKey[]).filter((k) => k !== "danger" || client?.is_owner);
+  // Deep links (setup checklist): ?tab=<tab>&focus=<element id>. Opens the tab,
+  // scrolls to the card or integration and outlines it for a moment.
+  const params = useSearchParams();
+  const wantTab = params.get("tab");
+  const focus = params.get("focus");
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (wantTab && wantTab in TAB_INFO) setTab(wantTab as TabKey);
+  }, [wantTab]);
+  useEffect(() => {
+    if (!focus) return;
+    let tries = 0;
+    const t = setInterval(() => {
+      const el = document.getElementById(focus);
+      if (el || ++tries > 20) clearInterval(t);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("ring-2", "ring-primary");
+      setTimeout(() => el.classList.remove("ring-2", "ring-primary"), 2500);
+    }, 150);
+    return () => clearInterval(t);
+  }, [focus, wantTab]);
   const info = TAB_INFO[tab];
 
   return (

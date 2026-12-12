@@ -297,6 +297,8 @@ export async function fetchFacebookAdCosts(
         platform_purchase_value: purchaseValue(r.action_values),
         link_clicks: r.inline_link_clicks ? parseInt(r.inline_link_clicks, 10) || 0 : null,
         add_to_carts: addToCartCount(r.actions),
+        platform_leads: leadCount(r.actions),
+        platform_schedules: scheduleCount(r.actions),
       })
     }
 
@@ -374,6 +376,22 @@ export function addToCartCount(actions?: FacebookActionValue[]): number {
   const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_add_to_cart')
   return pixel ? parseInt(pixel.value, 10) || 0 : 0
 }
+
+// Leads and booked calls (2026-12-11), for lead gen, local service and info
+// clients judged on those instead of purchases. First match wins so one lead
+// isn't counted twice under its pixel and its on-Facebook form name.
+function firstAction(actions: FacebookActionValue[] | undefined, types: string[]): number {
+  if (!actions || actions.length === 0) return 0
+  for (const t of types) {
+    const a = actions.find((x) => x.action_type === t)
+    if (a) return parseInt(a.value, 10) || 0
+  }
+  return 0
+}
+export const leadCount = (actions?: FacebookActionValue[]) =>
+  firstAction(actions, ['lead', 'omni_lead', 'offsite_conversion.fb_pixel_lead', 'onsite_conversion.lead_grouped'])
+export const scheduleCount = (actions?: FacebookActionValue[]) =>
+  firstAction(actions, ['schedule_total', 'omni_schedule', 'schedule_website', 'offsite_conversion.fb_pixel_schedule'])
 
 // Same omni-first rule as purchaseCount, for the purchase value.
 function purchaseValue(values?: FacebookActionValue[]): number {

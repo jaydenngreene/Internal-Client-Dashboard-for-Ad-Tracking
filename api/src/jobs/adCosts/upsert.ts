@@ -36,8 +36,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
           creative_thumbnail_url, creative_asset_url, creative_type,
           creative_headline, creative_primary_text, creative_description, creative_landing_page_url,
           video_plays, video_p25_watched, video_p50_watched, video_p75_watched, video_p100_watched, frequency,
-          platform_purchases, platform_purchase_value, link_clicks, add_to_carts)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
+          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
        ON CONFLICT (client_id, platform, ad_id, date)
        DO UPDATE SET
          campaign_id               = EXCLUDED.campaign_id,
@@ -64,7 +64,9 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
          platform_purchases        = EXCLUDED.platform_purchases,
          platform_purchase_value   = EXCLUDED.platform_purchase_value,
          link_clicks               = EXCLUDED.link_clicks,
-         add_to_carts              = EXCLUDED.add_to_carts`,
+         add_to_carts              = EXCLUDED.add_to_carts,
+         platform_leads            = EXCLUDED.platform_leads,
+         platform_schedules        = EXCLUDED.platform_schedules`,
       [
         clientId,
         platform,
@@ -95,6 +97,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
         platformValue,
         row.link_clicks ?? null,
         row.add_to_carts ?? null,
+        row.platform_leads ?? null,
+        row.platform_schedules ?? null,
       ]
     )
   }

@@ -50,10 +50,10 @@ export const SETUP_ITEMS: SetupItemDef[] = [
   { key: 'shopify_app', group: 'Kado', label: 'Kado Shopify app installed (read orders + read reports)', kind: 'auto', health: true, fix: 'Install the Kado app on the store with read_orders and read_reports, release the new version, and approve it on the store.', owner: 'Jayden or the store owner' },
   { key: 'kado_pixel', group: 'Kado', label: 'Kado pixel seeing visits', kind: 'auto', health: true, fix: 'Add the Kado pixel (Shopify Customer Events snippet) from Kado Settings.' },
   { key: 'klaviyo_connected', group: 'Kado', label: 'Klaviyo connected to Kado', kind: 'auto', fix: 'Add the Klaviyo private API key in Kado Settings.' },
-  { key: 'slack_team', group: 'Kado', label: 'Team Slack channel hooked up (gcg-)', kind: 'auto', fix: 'Add the gcg- channel webhook in Kado Settings, Slack updates.' },
-  { key: 'slack_client', group: 'Kado', label: 'Client Slack channel hooked up (client-)', kind: 'auto', fix: 'Add the client- channel webhook in Kado Settings, Slack updates.' },
-  { key: 'start_date', group: 'Kado', label: 'GCG start date set', kind: 'auto', fix: 'Set it in Kado Settings (admins).' },
-  { key: 'targets', group: 'Kado', label: 'Target ROAS or CPA set', kind: 'auto', fix: 'Set the target in Kado Settings, Targets.' },
+  { key: 'slack_team', group: 'Kado', label: 'Team Slack channel hooked up (gcg-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
+  { key: 'slack_client', group: 'Kado', label: 'Client Slack channel hooked up (client-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
+  { key: 'start_date', group: 'Kado', label: 'GCG start date set', kind: 'auto', fix: 'Set it in Kado Settings, General, Client profile (admins).' },
+  { key: 'targets', group: 'Kado', label: 'Target ROAS or CPA set', kind: 'auto', fix: 'Set it in Kado Settings, General, Goals & targets.' },
   // Overnight agents
   { key: 'agent_rules', group: 'Agents', label: 'Client rules added to gcg-agents', kind: 'manual', fix: 'Add clients/<client>/rules.md and client.json (with the Kado client id) to gcg-agents.' },
 ]

@@ -1,10 +1,11 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
-import { getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed } from '../lib/creativeTesting/store'
+import { getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed } from '../lib/creativeTesting/store'
 import { elementStats } from '../lib/creativeTesting/elements'
 import { checkUrlTags, STANDARD_URL_TAGS } from '../lib/creativeTesting/metaBuilder'
 import { setTestingEnabled } from '../lib/creativeTesting/toggle'
+import { testingProfile } from '../lib/creativeTesting/businessType'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
@@ -23,7 +24,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
     const settings = await getSettings(id)
     const { rows: extra } = await db.query(
-      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at
+      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at, conversion_event, quality_tag
        FROM creative_settings WHERE client_id = $1`,
       [id]
     )
@@ -32,7 +33,18 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform IN ('facebook_capi', 'facebook-capi') LIMIT 1`,
       [id]
     )
-    const defaults = { pixel_id: capi[0]?.pixel_id ?? null, url_tags: STANDARD_URL_TAGS }
+    const tc = await testingContext(id)
+    const { rows: nr } = await db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [id])
+    const base = testingProfile(nr[0]?.niche)
+    const defaults = {
+      pixel_id: capi[0]?.pixel_id ?? null,
+      url_tags: STANDARD_URL_TAGS,
+      // The client's business type and what it means for testing.
+      business: {
+        type: base.type, label: base.label, default_conversion: base.conversion, conversion: tc.profile.conversion,
+        min_days_before_kill: base.minDaysBeforeKill, recheck_hours: base.recheckHours, checks_lead_quality: base.checksLeadQuality,
+      },
+    }
     const cold = await getPlan(id, settings, 'COLD')
     const concepts = judgeAll(
       await listConcepts(id),
@@ -40,7 +52,8 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
         COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
         RT: { targetCpa: null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
-      todayIn(cr[0]?.timezone ?? 'America/New_York')
+      todayIn(cr[0]?.timezone ?? 'America/New_York'),
+      await testingContext(id)
     )
     const { rows: adsets } = await db.query(
       `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.daily_budget::float AS daily_budget,
@@ -134,6 +147,16 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       const problems = v ? checkUrlTags(v) : []
       if (problems.length) errors.push(`url_tags: ${problems.join('; ')}`)
       else sets.url_tags = v || null
+    }
+    if ('conversion_event' in b) {
+      const v = String(b.conversion_event ?? '').trim()
+      if (v && !['purchase', 'lead', 'schedule'].includes(v)) errors.push('conversion_event: purchase, lead or schedule (or empty for the business type default)')
+      else sets.conversion_event = v || null
+    }
+    if ('quality_tag' in b) {
+      const v = String(b.quality_tag ?? '').trim()
+      if (v.length > 60) errors.push('quality_tag: at most 60 characters')
+      else sets.quality_tag = v || null
     }
     if (errors.length) return reply.code(422).send({ error: errors.join('. '), errors })
     const keys = Object.keys(sets)

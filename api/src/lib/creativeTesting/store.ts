@@ -1,3 +1,4 @@
+import { CONVERSION_COLUMN, CONVERSION_WORD, ConversionEvent, QUALITY_MIN_LEADS, TestingProfile, testingProfile } from './businessType'
 import { checkElements, checkElementVariety } from './elements'
 import { db } from '../../db'
 import { getClientTarget } from '../recommendations/targets'
@@ -177,7 +178,48 @@ export interface ConceptRow {
 // Results come from Meta's own numbers on the ad (what Ads Manager shows),
 // matched by Meta ad id, or by ad name for an ad the media buyer uploaded by
 // hand under the same name.
+/** The client's business type rules for testing, and its lead quality tag. */
+export async function testingContext(clientId: string): Promise<{ profile: TestingProfile; qualityTag: string | null }> {
+  const { rows } = await db.query<{ niche: string | null; conversion_event: ConversionEvent | null; quality_tag: string | null }>(
+    `SELECT c.niche, s.conversion_event, NULLIF(TRIM(s.quality_tag), '') AS quality_tag
+     FROM clients c LEFT JOIN creative_settings s ON s.client_id = c.id WHERE c.id = $1`,
+    [clientId]
+  )
+  const profile = testingProfile(rows[0]?.niche, rows[0]?.conversion_event)
+  return { profile, qualityTag: profile.checksLeadQuality ? rows[0]?.quality_tag ?? null : null }
+}
+
+/**
+ * Leads traced to each Meta ad (the lead's last ad click before it opted in,
+ * through the visitor's sessions) and how many got the quality tag in
+ * GoHighLevel (sent through Kado's tag webhook). Last 90 days.
+ */
+export async function leadQualityByAd(clientId: string, tag: string): Promise<Map<string, { leads: number; good: number }>> {
+  const { rows } = await db.query<{ ad_id: string; leads: string; good: string }>(
+    `WITH traced AS (
+       SELECT DISTINCT ON (l.email) l.email, s.utm_content AS ad_id
+       FROM leads l
+       JOIN identities i ON i.client_id = l.client_id AND i.email = l.email
+       JOIN sessions s ON s.visitor_id = i.visitor_id AND s.utm_content IS NOT NULL
+         AND s.started_at <= l.created_at AND s.started_at >= l.created_at - INTERVAL '30 days'
+       WHERE l.client_id = $1 AND l.created_at >= NOW() - INTERVAL '90 days'
+       ORDER BY l.email, s.started_at DESC
+     )
+     SELECT t.ad_id, COUNT(*) AS leads,
+            COUNT(*) FILTER (WHERE EXISTS (
+              SELECT 1 FROM lead_tags lt JOIN tags g ON g.id = lt.tag_id
+              WHERE lt.client_id = $1 AND lt.email = t.email AND LOWER(g.name) = LOWER($2))) AS good
+     FROM traced t GROUP BY t.ad_id`,
+    [clientId, tag]
+  )
+  return new Map(rows.map((r) => [r.ad_id, { leads: Number(r.leads), good: Number(r.good) }]))
+}
+
 export async function listConcepts(clientId: string) {
+  const { profile, qualityTag } = await testingContext(clientId)
+  // Whitelisted column: purchases, leads or booked calls, by business type.
+  const conv = CONVERSION_COLUMN[profile.conversion]
+  const quality = qualityTag ? await leadQualityByAd(clientId, qualityTag) : null
   const { rows } = await db.query<ConceptRow & Record<string, unknown>>(
     `SELECT c.*, c.watch_since::text AS watch_since, c.launch_date::text AS launch_date, a.name AS angle, s.name AS adset_name, s.status AS adset_status,
             COALESCE(r.spend, 0) AS spend, COALESCE(r.impressions, 0) AS impressions, COALESCE(r.link_clicks, 0) AS link_clicks,
@@ -188,9 +230,9 @@ export async function listConcepts(clientId: string) {
      LEFT JOIN creative_adsets s ON s.id = c.adset_id
      LEFT JOIN LATERAL (
        SELECT SUM(spend) AS spend, SUM(impressions) AS impressions, SUM(link_clicks) AS link_clicks,
-              SUM(add_to_carts) AS add_to_carts, SUM(platform_purchases) AS purchases, SUM(platform_purchase_value) AS revenue,
+              SUM(add_to_carts) AS add_to_carts, SUM(${conv}) AS purchases, SUM(platform_purchase_value) AS revenue,
               SUM(spend) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_spend,
-              SUM(platform_purchases) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_purchases,
+              SUM(${conv}) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_purchases,
               SUM(platform_purchase_value) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_revenue
        FROM ad_costs ac
        WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads'
@@ -213,6 +255,7 @@ export async function listConcepts(clientId: string) {
       purchases,
       revenue: Number(r.revenue),
       recent: { spend: Number(r.recent_spend), purchases: Number(r.recent_purchases), revenue: Number(r.recent_revenue) },
+      quality: quality && r.meta_ad_id ? quality.get(String(r.meta_ad_id)) ?? null : null,
       link_ctr: linkCtr({ linkClicks: clicks, impressions: Number(r.impressions) }),
       cpc: clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : null,
       cpm: Number(r.impressions) > 0 ? Math.round((spend / Number(r.impressions)) * 100000) / 100 : null,
@@ -225,8 +268,15 @@ export async function listConcepts(clientId: string) {
 export function judgeAll(
   concepts: Awaited<ReturnType<typeof listConcepts>>,
   bars: Record<'COLD' | 'RT', { targetCpa: number | null; targetRoas: number | null; mode?: TestMode }>,
-  today: string
+  today: string,
+  ctx?: { profile: TestingProfile; qualityTag: string | null }
 ): (Awaited<ReturnType<typeof listConcepts>>[number] & { decision: Decision | null })[] {
+  // Account-wide share of traced leads that got the quality tag (the bar an ad is compared with).
+  const q = concepts.reduce((a, c) => (c.quality ? { leads: a.leads + c.quality.leads, good: a.good + c.quality.good } : a), { leads: 0, good: 0 })
+  const qualityRate = ctx?.qualityTag && q.leads >= QUALITY_MIN_LEADS * 2 ? q.good / q.leads : null
+  const extra = ctx
+    ? { minDaysBeforeKill: ctx.profile.minDaysBeforeKill, words: CONVERSION_WORD[ctx.profile.conversion], qualityRate, qualityTag: ctx.qualityTag }
+    : {}
   const byGroup = (a: string) => (a === 'COLD' ? 'COLD' : 'RT') as 'COLD' | 'RT'
   const medians: Record<string, number | null> = {}
   for (const g of ['COLD', 'RT'] as const) {
@@ -245,9 +295,9 @@ export function judgeAll(
       decision: judge(
         {
           spend: c.spend, purchases: c.purchases, revenue: c.revenue, impressions: c.impressions, linkClicks: c.link_clicks,
-          addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null, launchDate: c.launch_date ?? null, recent: c.recent,
+          addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null, launchDate: c.launch_date ?? null, recent: c.recent, quality: c.quality,
         },
-        { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today, mode: bar.mode }
+        { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today, mode: bar.mode, ...extra }
       ),
     }
   })

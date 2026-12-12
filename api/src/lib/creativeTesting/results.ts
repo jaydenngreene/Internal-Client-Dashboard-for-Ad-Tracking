@@ -6,7 +6,8 @@ import { todayIn } from '../recommendations/performance'
 import { nextAngleStatus, TEST_DAYS } from './decisions'
 import { BuildContext, buildContext, cleanLandingUrl, MetaError, metaGraph, verifyAd } from './metaBuilder'
 import { scaleCampaignName, winnerAdsetName } from './naming'
-import { getPlan, getSettings, judgeAll, listConcepts } from './store'
+import { getPlan, getSettings, judgeAll, listConcepts, testingContext } from './store'
+import { CONVERSION_WORD } from './businessType'
 
 // Creative test results (2026-12-11). Every morning Kado judges each launched
 // test ad on Meta's own numbers (decisions.ts) and records it:
@@ -45,25 +46,45 @@ export interface JudgeSummary {
   unread: string[]
   winners: string[]
   ended: string[]
+  /** Killed ads brought back by the late-conversion re-check. */
+  revived: string[]
   angles: { name: string; from: string; to: string }[]
   errors: string[]
 }
 
 /** Judge one client's live test ads and record the results. */
 export async function judgeClient(clientId: string, todayOverride?: string): Promise<JudgeSummary> {
-  const out: JudgeSummary = { clientId, watch: [], killed: [], unread: [], winners: [], ended: [], angles: [], errors: [] }
+  const out: JudgeSummary = { clientId, watch: [], killed: [], unread: [], winners: [], ended: [], revived: [], angles: [], errors: [] }
   const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
   const today = todayOverride ?? todayIn(cr[0]?.timezone ?? 'America/New_York')
   const s = await getSettings(clientId)
   const cold = await getPlan(clientId, s, 'COLD')
   const rt = s.rt_enabled ? await getPlan(clientId, s, 'RT') : null
+  const tctx = await testingContext(clientId)
+  // Late-conversion re-check (2026-12-11): ads Kado killed at least 18 hours
+  // ago get judged again with the conversions that came in since. Sales and
+  // leads are often credited to the ad a day or more after the click. A kill
+  // that no longer holds is undone. Each ad is re-checked until its business
+  // type's window (24h ecom, 48h leads and booked calls) has passed.
+  const { rows: rc } = await db.query<{ id: string; hours: string }>(
+    `SELECT id, EXTRACT(EPOCH FROM NOW() - result_at) / 3600 AS hours FROM creative_concepts
+     WHERE client_id = $1 AND result = 'killed' AND result_by = 'kado' AND rechecked_at IS NULL AND revived_at IS NULL
+       AND result_at <= NOW() - INTERVAL '18 hours'`,
+    [clientId]
+  )
+  const recheck = new Map(rc.map((r) => [r.id, Number(r.hours)]))
+  const concepts = (await listConcepts(clientId)).map((c) => {
+    const id = (c as { id?: unknown }).id as string
+    return recheck.has(id) ? { ...c, result: null } : c
+  })
   const judged = judgeAll(
-    await listConcepts(clientId),
+    concepts,
     {
       COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: s.target_roas, mode: s.test_mode },
       RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: s.target_roas, mode: s.test_mode },
     },
-    today
+    today,
+    tctx
   )
   const { rows: pr } = await db.query<{ auto_pause_kills: boolean | null }>(`SELECT auto_pause_kills FROM creative_settings WHERE client_id = $1`, [clientId])
   const autoPause = pr[0]?.auto_pause_kills !== false
@@ -77,6 +98,39 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     const d = c.decision
     if (!d || d.verdict === 'pending') continue
     const id = (c as { id?: unknown }).id as string
+    if (recheck.has(id)) {
+      if (d.verdict === 'winner' || d.verdict === 'watch') {
+        const words = CONVERSION_WORD[tctx.profile.conversion][1]
+        await db.query(
+          `UPDATE creative_concepts SET result = $2, result_reason = $3, watch_since = CASE WHEN $2 = 'watch' THEN $4::date ELSE watch_since END,
+             result_at = NOW(), result_by = 'kado', revived_at = NOW(), rechecked_at = NOW(), paused_at = NULL
+           WHERE id = $1 AND result = 'killed'`,
+          [id, d.verdict, `Back on: late ${words} came in after Kado paused it. ${d.reason}`, today]
+        )
+        if (c.meta_ad_id && (c as { paused_at?: unknown }).paused_at) {
+          try {
+            const m = await meta()
+            await metaGraph('POST', c.meta_ad_id, m.token, { status: 'ACTIVE' })
+            // Its ad set may have ended (every ad was finished): run it again.
+            const { rows: as } = await db.query<{ id: string; meta_adset_id: string | null; status: string }>(
+              `SELECT s.id, s.meta_adset_id, s.status FROM creative_adsets s JOIN creative_concepts c ON c.adset_id = s.id WHERE c.id = $1`,
+              [id]
+            )
+            if (as[0]?.status === 'ended' && as[0].meta_adset_id) {
+              await metaGraph('POST', as[0].meta_adset_id, m.token, { status: 'ACTIVE' })
+              await db.query(`UPDATE creative_adsets SET status = 'live' WHERE id = $1`, [as[0].id])
+            }
+          } catch (e) {
+            out.errors.push(`${c.concept_id}: couldn't turn back on (${(e as Error).message})`)
+          }
+        }
+        out.revived.push(c.concept_id)
+        if (d.verdict === 'winner') out.winners.push(c.concept_id)
+      } else if ((recheck.get(id) ?? 0) >= tctx.profile.recheckHours) {
+        await db.query(`UPDATE creative_concepts SET rechecked_at = NOW() WHERE id = $1`, [id])
+      }
+      continue
+    }
     if (d.verdict === 'watch') {
       if (c.result === 'watch') continue
       await db.query(
@@ -124,6 +178,7 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     out.ended.push(a.name)
   }
 
+  if (out.revived.length) await postRevived(clientId, out.revived).catch((e) => out.errors.push(`revived post: ${(e as Error).message}`))
   out.angles = await updateAngleStatuses(clientId, today)
   if (out.winners.length) await postWinners(clientId).catch((e) => out.errors.push(`winner post: ${(e as Error).message}`))
   return out
@@ -257,15 +312,15 @@ async function ensureScaleCampaign(clientId: string, ctx: BuildContext, startBud
     if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.scale_cold_campaign_id
   }
   const budget = r.scale_daily_budget ? Number(r.scale_daily_budget) : startBudget
-  const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget))
+  const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget, ctx.metaEvent))
   await db.query(`UPDATE creative_settings SET scale_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, made.id])
   return String(made.id)
 }
 
-export function scaleCampaignParams(name: string, dailyBudget: number): Record<string, unknown> {
+export function scaleCampaignParams(name: string, dailyBudget: number, metaEvent: BuildContext['metaEvent'] = 'PURCHASE'): Record<string, unknown> {
   return {
     name,
-    objective: 'OUTCOME_SALES',
+    objective: metaEvent === 'PURCHASE' ? 'OUTCOME_SALES' : 'OUTCOME_LEADS',
     buying_type: 'AUCTION',
     special_ad_categories: [],
     // CBO: Meta splits the campaign budget across the WIN_ ad sets.
@@ -281,7 +336,7 @@ export function winnerAdsetParams(ctx: BuildContext, name: string, campaignId: s
     campaign_id: campaignId,
     billing_event: 'IMPRESSIONS',
     optimization_goal: 'OFFSITE_CONVERSIONS',
-    promoted_object: { pixel_id: ctx.pixelId, custom_event_type: 'PURCHASE' },
+    promoted_object: { pixel_id: ctx.pixelId, custom_event_type: ctx.metaEvent },
     targeting: { geo_locations: { countries: ctx.countries }, age_min: ctx.minAge, targeting_automation: { advantage_audience: 1 } },
     attribution_spec: [
       { event_type: 'CLICK_THROUGH', window_days: 7 },
@@ -356,6 +411,23 @@ export function graduatedMessage(message: { text?: string; blocks?: { block_id?:
   const blocks = (message.blocks ?? []).filter((b) => !String(b.block_id ?? '').startsWith(`${GRAD_PREFIX}_`))
   blocks.push({ type: 'section', text: { type: 'mrkdwn', text: summary } } as never)
   return { replace_original: true, text: message.text ?? '', blocks, ...(message.attachments ? { attachments: message.attachments } : {}) }
+}
+
+/** Tell the team which killed ads came back, and why. */
+async function postRevived(clientId: string, conceptIds: string[]): Promise<void> {
+  const cfg = await getSlackConfig(clientId)
+  if (!cfg.teamUrl) return
+  const { rows } = await db.query<{ concept_id: string; result: string; result_reason: string }>(
+    `SELECT concept_id, result, result_reason FROM creative_concepts WHERE client_id = $1 AND concept_id = ANY($2)`,
+    [clientId, conceptIds]
+  )
+  const lines = rows.map((r) => `• \`${esc(r.concept_id)}\` back on as *${r.result === 'winner' ? 'Winner' : 'Watch'}*. ${esc(r.result_reason)}`)
+  const text = `:arrows_counterclockwise: *Creative tests: ${rows.length} killed ad${rows.length === 1 ? '' : 's'} turned back on*\n${lines.join('\n')}`
+  await slackSend(cfg.teamUrl, {
+    text: `${rows.length} killed test ad(s) turned back on`, unfurl_links: false,
+    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: text.slice(0, 2900) } }],
+    attachments: [{ color: SLACK_COLORS.fyi, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Late conversions came in after the kill' }] }] }],
+  })
 }
 
 /** Scheduler: every enabled client. */

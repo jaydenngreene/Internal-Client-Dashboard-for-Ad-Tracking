@@ -2,10 +2,26 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardCheck, X } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, ClipboardCheck, X } from "lucide-react";
 import { getClientSetup, recheckClientSetup, setClientSetupItem, type ClientSetup, type SetupItem } from "@/lib/api";
 import { useCanEdit } from "@/lib/use-can-edit";
 import { Button } from "@/components/ui/button";
+
+/** Where in Kado each item gets fixed. Items done outside Kado (client access, calls) have none. */
+const ITEM_LINK: Record<string, (clientId: string) => string> = {
+  ica_questionnaire: (id) => `/clients/${id}/ica`,
+  meta_connected: (id) => `/clients/${id}/settings?tab=integrations&focus=integration-facebook-ads`,
+  meta_spend: (id) => `/clients/${id}/settings?tab=integrations&focus=integration-facebook-ads`,
+  shopify_connected: (id) => `/clients/${id}/settings?tab=integrations&focus=integration-shopify`,
+  shopify_app: (id) => `/clients/${id}/settings?tab=integrations&focus=integration-shopify`,
+  kado_pixel: (id) => `/clients/${id}/settings?tab=tracking`,
+  klaviyo_connected: (id) => `/clients/${id}/settings?tab=integrations&focus=integration-klaviyo`,
+  slack_team: (id) => `/clients/${id}/settings?tab=sharing&focus=slack-channels`,
+  slack_client: (id) => `/clients/${id}/settings?tab=sharing&focus=slack-channels`,
+  start_date: (id) => `/clients/${id}/settings?tab=general&focus=profile`,
+  targets: (id) => `/clients/${id}/settings?tab=general&focus=goals`,
+};
 
 const GROUPS: SetupItem["group"][] = ["Kickoff", "Access", "Kado", "Agents"];
 const GROUP_LABEL: Record<SetupItem["group"], string> = {
@@ -99,7 +115,18 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                             />
                           )}
                           <div className="min-w-0 flex-1">
-                            <p className={i.status === "done" || i.status === "not_needed" ? "text-muted-foreground line-through" : ""}>{i.label}</p>
+                            {ITEM_LINK[i.key] && i.status !== "done" && i.status !== "not_needed" ? (
+                              <Link
+                                href={ITEM_LINK[i.key](clientId)}
+                                onClick={() => setOpen(false)}
+                                className="group inline-flex items-start gap-1 font-medium text-primary hover:underline"
+                              >
+                                {i.label}
+                                <ArrowRight className="mt-0.5 size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                              </Link>
+                            ) : (
+                              <p className={i.status === "done" || i.status === "not_needed" ? "text-muted-foreground line-through" : ""}>{i.label}</p>
+                            )}
                             {i.kind === "auto" && i.detail && (
                               <p className="text-xs text-muted-foreground">
                                 {i.status === "not_yet" ? "Doesn't apply yet: " : ""}

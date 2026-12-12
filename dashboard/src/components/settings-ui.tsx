@@ -21,7 +21,10 @@ export function SettingsCard({
   children,
   className,
   flush,
+  id,
 }: {
+  /** Anchor for deep links (?focus=<id>). */
+  id?: string;
   title: React.ReactNode;
   description?: React.ReactNode;
   icon?: LucideIcon;
@@ -35,8 +38,9 @@ export function SettingsCard({
 }) {
   return (
     <section
+      id={id}
       className={cn(
-        "overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm",
+        "scroll-mt-20 overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm transition-shadow",
         tone === "danger" ? "border-status-critical/40" : "border-border",
         className
       )}

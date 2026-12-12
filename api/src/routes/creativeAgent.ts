@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
 import {
-  AngleInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed, RedoInput,
+  AngleInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
 } from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
@@ -42,7 +42,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
         RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
-      todayIn(client.timezone)
+      todayIn(client.timezone),
+      await testingContext(id)
     )
     const { rows: adsets } = await db.query(
       `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text, s.daily_budget, s.status, s.meta_adset_id, s.reject_note, s.error

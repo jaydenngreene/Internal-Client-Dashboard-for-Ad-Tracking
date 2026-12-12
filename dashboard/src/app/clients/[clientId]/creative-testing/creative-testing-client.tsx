@@ -270,6 +270,8 @@ const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["def
   // Shown filled in with Kado's standard tags, so you can see what goes on every ad.
   url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
+  conversion_event: s.conversion_event ?? "",
+  quality_tag: s.quality_tag ?? "",
 });
 
 function Field({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
@@ -363,6 +365,7 @@ function TestingSwitch({ clientId, data, canEdit }: { clientId: string; data: Cr
 }
 
 const DAYS_PER_MONTH = 30.4;
+const CONV_LABEL = { purchase: "purchases", lead: "leads", schedule: "booked calls" } as const;
 
 /** What the typed daily budget buys, updated as you type, before saving. */
 function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; daily: string; cpa: string; mode: "standard" | "volume"; saved: boolean }) {
@@ -455,6 +458,7 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
   const set = (k: DraftKey) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft((d) => ({ ...d, [k]: e.target.value }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const integrationPixel = data.defaults?.pixel_id ?? null;
+  const biz = data.defaults?.business;
 
   return (
     <div className="flex max-w-3xl flex-col gap-5">
@@ -509,6 +513,43 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
               <Input inputMode="decimal" value={draft.scale_daily_budget as string} onChange={set("scale_daily_budget")} placeholder="Kado default" />
             </Field>
           </div>
+          {biz && (
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3 text-sm">
+              <p>
+                <span className="font-medium">Business type: {biz.label}.</span>{" "}
+                <span className="text-muted-foreground">
+                  Ads are judged on {CONV_LABEL[biz.conversion]}
+                  {biz.min_days_before_kill > 0 ? `, never killed in their first ${biz.min_days_before_kill} days (conversions come in late)` : ""}, and
+                  killed ads are re-checked for late {CONV_LABEL[biz.conversion]} for {biz.recheck_hours} hours. Change the business type in
+                  Settings &gt; General.
+                </span>
+              </p>
+              {biz.type !== "ecommerce" && (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="Judge ads on" hint={`Default for ${biz.label}: ${CONV_LABEL[biz.default_conversion]}.`}>
+                    <select
+                      className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                      value={draft.conversion_event as string}
+                      onChange={(e) => setDraft((d) => ({ ...d, conversion_event: e.target.value }))}
+                    >
+                      <option value="">Default ({CONV_LABEL[biz.default_conversion]})</option>
+                      <option value="purchase">Purchases</option>
+                      <option value="lead">Leads</option>
+                      <option value="schedule">Booked calls</option>
+                    </select>
+                  </Field>
+                  {biz.checks_lead_quality && (
+                    <Field
+                      label="Good lead tag (GoHighLevel)"
+                      hint="The tag GoHighLevel sends Kado when a lead shows, qualifies or books a job. Ads whose leads rarely get it can't be winners."
+                    >
+                      <Input value={draft.quality_tag as string} onChange={set("quality_tag")} placeholder="e.g. showed" />
+                    </Field>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 text-sm">
             <input
               type="checkbox"

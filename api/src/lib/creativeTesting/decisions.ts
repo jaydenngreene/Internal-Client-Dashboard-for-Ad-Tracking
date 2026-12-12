@@ -2,6 +2,8 @@
 // weekly, the day before the new batch launches, once an ad has spent 2x
 // target CPA (1x for the early kill).
 
+import { QUALITY_LOW_RATIO, QUALITY_MIN_LEADS } from './businessType'
+
 export type Verdict = 'pending' | 'early_kill' | 'kill' | 'watch' | 'winner' | 'unread'
 
 export interface AdResult {
@@ -17,6 +19,8 @@ export interface AdResult {
   launchDate?: string | null
   /** The last 3 days only: a winner must still be hitting the bar now. */
   recent?: { spend: number; purchases: number; revenue: number }
+  /** Lead quality (lead gen, local service, info): leads traced to this ad, and how many got the client's quality tag. */
+  quality?: { leads: number; good: number } | null
 }
 
 export interface Bar {
@@ -26,6 +30,13 @@ export interface Bar {
   medianLinkCtr: number | null
   today: string
   mode?: 'standard' | 'volume'
+  /** Business type rules (businessType.ts). Leave out for ecommerce defaults. */
+  minDaysBeforeKill?: number
+  /** What "purchases" means for this client: [singular, plural], e.g. ['booked call', 'booked calls']. */
+  words?: [string, string]
+  /** Share of all traced leads that got the quality tag, across this client's tests. */
+  qualityRate?: number | null
+  qualityTag?: string | null
 }
 
 /** A test ad set runs 7 days; volume mode calls under-spent ads after that. */
@@ -49,7 +60,41 @@ export interface Decision {
   reason: string
 }
 
+/** Judge one test ad, then apply the business type's rules (kill wait, lead quality, wording). */
 export function judge(r: AdResult, bar: Bar): Decision {
+  let d = judgeCore(r, bar)
+
+  // Lead quality: plenty of leads but few show up or qualify = not a winner.
+  const q = r.quality
+  if (bar.qualityRate && q && q.leads >= QUALITY_MIN_LEADS) {
+    const rate = q.good / q.leads
+    if (rate < bar.qualityRate * QUALITY_LOW_RATIO) {
+      const note = `Only ${q.good} of ${q.leads} traced leads (${Math.round(rate * 100)}%) got "${bar.qualityTag ?? 'quality'}", vs ${Math.round(bar.qualityRate * 100)}% across this client's tests.`
+      if (d.verdict === 'winner') {
+        d = r.watchSince && daysBetween(r.watchSince, bar.today) >= WATCH_DAYS
+          ? { verdict: 'kill', reason: `Cheap leads, low quality. ${note}` }
+          : { verdict: 'watch', reason: `On target for volume, but lead quality is low. ${note} Winner only if quality picks up; decide in ${WATCH_DAYS} days.` }
+      } else if (d.verdict === 'watch') {
+        d = { ...d, reason: `${d.reason} ${note}` }
+      }
+    }
+  }
+
+  // Leads and booked calls arrive days after the click: no kill before the wait is up.
+  const floor = bar.minDaysBeforeKill ?? 0
+  if (floor > 0 && (d.verdict === 'kill' || d.verdict === 'early_kill') && r.launchDate && daysBetween(r.launchDate, bar.today) < floor) {
+    const earliest = new Date(Date.parse(`${r.launchDate}T00:00:00Z`) + floor * 86400000).toISOString().slice(0, 10)
+    d = { verdict: 'pending', reason: `Would be a kill (${d.reason.replace(/\.$/, '')}), but conversions for this business come in late. Earliest kill ${earliest}.` }
+  }
+
+  if (bar.words && bar.words[1] !== 'purchases') {
+    const [one, many] = bar.words
+    d = { ...d, reason: d.reason.replace(/purchase\(s\)/g, `${one}(s)`).replace(/\bpurchases\b/g, many).replace(/\bpurchase\b/g, one) }
+  }
+  return d
+}
+
+function judgeCore(r: AdResult, bar: Bar): Decision {
   const cpa = r.purchases > 0 ? r.spend / r.purchases : null
   const roas = r.spend > 0 ? r.revenue / r.spend : null
   const ctr = linkCtr(r)

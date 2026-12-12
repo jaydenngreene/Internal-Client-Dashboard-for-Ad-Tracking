@@ -3,6 +3,7 @@ import { pauseAd } from './adPause'
 import { executeBudgetStep, getDailyBudgetBase } from './adBudget'
 import { Actor, recordBudgetChange, whoChangedBudget } from './budgetChanges'
 import { pauseScope, recordConfirmation } from './recommendations/outcomes'
+import { explainClosed } from './recClosed'
 import { isKeeper } from './recommendations/rules'
 import { getClientTarget } from './recommendations/targets'
 
@@ -65,7 +66,7 @@ export async function turnOffPauseCandidate(id: string): Promise<RecResult & { r
     [id]
   )
   const c = rows[0]
-  if (!c) return { ok: false, message: 'Already handled (turned off, dismissed or expired).' }
+  if (!c) return { ok: false, message: await explainClosed('p', id) }
   const fail = async (message: string) => {
     const { rows: failed } = await db.query(
       `UPDATE pause_candidates SET status = 'failed', error = $2, resolved_at = NOW() WHERE id = $1 RETURNING *`,
@@ -97,7 +98,7 @@ export async function dismissPauseCandidate(id: string): Promise<RecResult & { r
     `UPDATE pause_candidates SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' RETURNING *`,
     [id]
   )
-  if (!rows[0]) return { ok: false, message: 'Already handled (turned off, dismissed or expired).' }
+  if (!rows[0]) return { ok: false, message: await explainClosed('p', id) }
   return { ok: true, adName: rows[0].ad_name ?? rows[0].ad_id, clientId: rows[0].client_id, row: rows[0] }
 }
 
@@ -108,7 +109,7 @@ export async function turnOffFatigued(id: string): Promise<RecResult> {
     [id]
   )
   const s = rows[0]
-  if (!s) return { ok: false, message: 'Already handled.' }
+  if (!s) return { ok: false, message: await explainClosed('f', id) }
   const config = await metaConfig(s.client_id, s.platform)
   try {
     if (!config) throw new Error(`No ${s.platform} integration configured for this client`)
@@ -125,7 +126,7 @@ export async function dismissFatigued(id: string): Promise<RecResult> {
     `UPDATE creative_fatigue_signals SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'active' RETURNING *`,
     [id]
   )
-  if (!rows[0]) return { ok: false, message: 'Already handled.' }
+  if (!rows[0]) return { ok: false, message: await explainClosed('f', id) }
   return { ok: true, adName: rows[0].ad_name ?? rows[0].ad_id, clientId: rows[0].client_id }
 }
 
@@ -185,7 +186,7 @@ export async function stepSingleBudget(id: string, kind: 'increase' | 'decrease'
     [id, pct / 100, kind]
   )
   const s = rows[0]
-  if (!s) return { ok: false, message: 'Already handled (applied, dismissed or expired).' }
+  if (!s) return { ok: false, message: await explainClosed(kind === 'increase' ? 'b' : 'd', id) }
   const side: Side = kind === 'increase' ? 'to' : 'from'
   const err = await stepBudget(s, side, pct, by)
   if (err) {
@@ -219,7 +220,10 @@ export async function decidePairSide(id: string, side: Side, pct: number | null,
     [id]
   )
   const s = rows[0]
-  if (!s) return { ok: false, message: 'Already decided (or the recommendation expired).' }
+  if (!s) {
+    const { rows: now } = await db.query<{ status: string }>(`SELECT status FROM budget_reallocation_suggestions WHERE id = $1`, [id])
+    return { ok: false, message: now[0]?.status === 'pending' ? 'This side was already decided. Nothing was changed this time.' : await explainClosed('s', id) }
+  }
   const { name } = sideOf(s, side)
   if (pct !== null) {
     const err = await stepBudget(s, side, pct, by)
@@ -268,7 +272,10 @@ export async function dismissBudget(id: string): Promise<RecResult> {
     `UPDATE budget_reallocation_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = $1 AND status = 'pending' AND kind <> 'pair' RETURNING *`,
     [id]
   )
-  if (!rows[0]) return { ok: false, message: 'Already handled.' }
+  if (!rows[0]) {
+    const { rows: k } = await db.query<{ kind: string }>(`SELECT kind FROM budget_reallocation_suggestions WHERE id = $1`, [id])
+    return { ok: false, message: await explainClosed(k[0]?.kind === 'increase' ? 'b' : k[0]?.kind === 'decrease' ? 'd' : 's', id) }
+  }
   return { ok: true, adName: rows[0].to_campaign_name ?? rows[0].from_campaign_name ?? '', clientId: rows[0].client_id }
 }
 

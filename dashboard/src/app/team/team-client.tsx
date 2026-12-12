@@ -9,13 +9,14 @@ import {
   inviteTeamMember,
   removeTeamMember,
   ROLE_LABEL,
+  updateAccessIds,
   updateTeamMember,
   type Role,
   type TeamData,
   type TeamMember,
 } from "@/lib/api";
 import { SettingsCard } from "@/components/settings-ui";
-import { UserPlus, Users2, MailOpen, BookOpen, Upload } from "lucide-react";
+import { UserPlus, Users2, MailOpen, BookOpen, Upload, KeyRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,6 +42,100 @@ function Avatar({ name, tone = "default" }: { name: string; tone?: "default" | "
     >
       {initials || "?"}
     </span>
+  );
+}
+
+// The email clients invite on Shopify, Klaviyo, Google and TikTok, and the Meta
+// Business ID for partner requests. Kado lists these in a client's Slack
+// welcome so they know who to add. Each person edits their own; the owner can
+// edit anyone's.
+function AccessIds({
+  userId,
+  loginEmail,
+  accessEmail,
+  metaBusinessId,
+  canEdit,
+}: {
+  userId: string;
+  loginEmail: string;
+  accessEmail: string | null;
+  metaBusinessId: string | null;
+  canEdit: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [email, setEmail] = useState(accessEmail ?? "");
+  const [bizId, setBizId] = useState(metaBusinessId ?? "");
+  const save = useMutation({
+    mutationFn: () => updateAccessIds(userId, { access_email: email.trim(), meta_business_id: bizId.trim() }),
+    onSuccess: () => {
+      setEditing(false);
+      queryClient.invalidateQueries({ queryKey: ["team"] });
+    },
+  });
+
+  if (!editing) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1">
+          <KeyRound className="size-3" />
+          Access email: {accessEmail || `${loginEmail} (login email)`}
+        </span>
+        <span>Meta Business ID: {metaBusinessId || "not set"}</span>
+        {canEdit && (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              setEmail(accessEmail ?? "");
+              setBizId(metaBusinessId ?? "");
+              setEditing(true);
+            }}
+          >
+            Edit
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <p className="text-xs text-muted-foreground">
+        Clients add these when they give GCG access. Kado lists them in each client&apos;s Slack welcome.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <FieldLabel>Access email</FieldLabel>
+          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={loginEmail} />
+          <p className="text-xs text-muted-foreground">
+            The email clients invite on Shopify, Klaviyo, Google and TikTok. Leave blank to use your login email.
+          </p>
+        </div>
+        <div className="flex flex-col gap-1">
+          <FieldLabel>Meta Business ID</FieldLabel>
+          <Input inputMode="numeric" value={bizId} onChange={(e) => setBizId(e.target.value)} placeholder="Digits only" />
+          <p className="text-xs text-muted-foreground">
+            For Meta partner requests. Where to find it: business.facebook.com &gt; Settings &gt; Business info.
+          </p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="xs" disabled={save.isPending}>
+          {save.isPending ? "Saving…" : "Save"}
+        </Button>
+        <Button type="button" size="xs" variant="ghost" onClick={() => setEditing(false)}>
+          Cancel
+        </Button>
+        {save.isError && <p className="text-xs text-status-critical">{(save.error as Error).message}</p>}
+      </div>
+    </form>
   );
 }
 
@@ -282,6 +377,15 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
           </div>
         </div>
       )}
+      <div className="sm:ml-12">
+        <AccessIds
+          userId={member.user_id}
+          loginEmail={member.email}
+          accessEmail={member.access_email}
+          metaBusinessId={member.meta_business_id}
+          canEdit={member.user_id === team.my_user_id || team.my_role === "owner"}
+        />
+      </div>
       {error && <p className="text-xs text-status-critical">{error.message}</p>}
     </li>
   );
@@ -370,16 +474,27 @@ export function TeamClient() {
             <div>
               <ul className="flex flex-col divide-y divide-border">
                 {team.owner && (
-                  <li className="flex items-center justify-between gap-3 px-5 py-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Avatar name={team.owner.name} tone="owner" />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{team.owner.name}</p>
-                        <p className="truncate text-xs text-muted-foreground">{team.owner.email}</p>
-                        <p className="truncate text-[11px] text-muted-foreground/80">All clients</p>
+                  <li className="flex flex-col gap-3 px-5 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar name={team.owner.name} tone="owner" />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{team.owner.name}</p>
+                          <p className="truncate text-xs text-muted-foreground">{team.owner.email}</p>
+                          <p className="truncate text-[11px] text-muted-foreground/80">All clients</p>
+                        </div>
                       </div>
+                      <Badge>Owner</Badge>
                     </div>
-                    <Badge>Owner</Badge>
+                    <div className="sm:ml-12">
+                      <AccessIds
+                        userId={team.owner.user_id}
+                        loginEmail={team.owner.email}
+                        accessEmail={team.owner.access_email}
+                        metaBusinessId={team.owner.meta_business_id}
+                        canEdit={team.owner.user_id === team.my_user_id}
+                      />
+                    </div>
                   </li>
                 )}
                 {team.members.map((m) => (

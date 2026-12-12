@@ -1144,6 +1144,8 @@ export interface TeamMember {
   all_clients: boolean;
   added_at: string;
   clients: { client_id: string; name: string; role: Role }[];
+  access_email: string | null;
+  meta_business_id: string | null;
 }
 
 export interface TeamInvite {
@@ -1160,8 +1162,16 @@ export interface TeamInvite {
 
 export interface TeamData {
   my_role: EffectiveRole;
+  my_user_id: string;
   can_manage: boolean;
-  owner: { user_id: string; email: string; name: string; agency_name: string | null } | null;
+  owner: {
+    user_id: string;
+    email: string;
+    name: string;
+    agency_name: string | null;
+    access_email: string | null;
+    meta_business_id: string | null;
+  } | null;
   members: TeamMember[];
   invites: TeamInvite[];
   clients: { id: string; name: string }[];
@@ -1195,6 +1205,11 @@ export const updateTeamMember = (userId: string, body: { role?: Role; all_client
   sendJson<{ ok: true }>(`/team/members/${userId}`, "PATCH", body);
 
 export const removeTeamMember = (userId: string) => sendJson<void>(`/team/members/${userId}`, "DELETE");
+
+// The email clients invite on their platforms and the Meta Business ID for
+// partner requests. Your own, or anyone's if you're the owner. Blank clears.
+export const updateAccessIds = (userId: string, body: { access_email?: string | null; meta_business_id?: string | null }) =>
+  sendJson<{ access_email: string | null; meta_business_id: string | null }>(`/team/access/${userId}`, "PATCH", body);
 
 // Public (no login): the invite link.
 export interface InviteInfo {

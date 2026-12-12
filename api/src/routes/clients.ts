@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify'
 import { ensureClientChannels } from '../lib/slackChannels'
+import { ensureIcaRun } from '../lib/ica/pipeline'
 import { db } from '../db'
 import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
@@ -103,9 +104,14 @@ export async function clientRoutes(app: FastifyInstance) {
       `INSERT INTO clients (name, pixel_key, timezone, niche, owner_user_id, attribution_model) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
       [name, pixelKey, timezone, niche, agency.ownerUserId, attributionModel]
     )
-    // 2026-12-11: build the client's Slack channels (gcg-<brand>, client-<brand>) in the background.
+    // 2026-12-11, in the background: the ICA form first (everything we build
+    // starts from it, and the Slack welcome links it as step 1), then the
+    // client's Slack channels (gcg-<brand>, client-<brand>).
     setImmediate(() => {
-      ensureClientChannels(rows[0].id)
+      ensureIcaRun(rows[0].id)
+        .then((r) => req.log.info({ created: r.created }, 'ica form ready'))
+        .catch((err) => req.log.warn({ err }, 'ica form setup failed'))
+        .then(() => ensureClientChannels(rows[0].id))
         .then((r) => req.log.info({ team: r.team.status, client: r.client.status, notes: r.notes }, 'slack channels set up'))
         .catch((err) => req.log.warn({ err }, 'slack channel setup failed'))
     })

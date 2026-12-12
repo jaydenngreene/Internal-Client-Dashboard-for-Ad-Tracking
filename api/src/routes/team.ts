@@ -24,12 +24,14 @@ export async function teamRoutes(app: FastifyInstance) {
     const ctx = await getAgencyContext(req.userId!)
     const [owner, members, invites, clients] = await Promise.all([
       db.query(
-        `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name, u.agency_name
+        `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name, u.agency_name,
+                u.access_email, u.meta_business_id
          FROM users u WHERE u.id = $1`,
         [ctx.ownerUserId]
       ),
       db.query(
         `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name,
+                u.access_email, u.meta_business_id,
                 tm.role, tm.all_clients, tm.added_at,
                 COALESCE((SELECT json_agg(json_build_object('client_id', c.id, 'name', c.name, 'role', cc.role) ORDER BY c.name)
                           FROM client_collaborators cc JOIN clients c ON c.id = cc.client_id
@@ -52,6 +54,7 @@ export async function teamRoutes(app: FastifyInstance) {
     ])
     return reply.send({
       my_role: ctx.role,
+      my_user_id: req.userId,
       can_manage: atLeast(ctx.role, 'admin'),
       owner: owner.rows[0] ?? null,
       members: members.rows,
@@ -190,4 +193,66 @@ export async function teamRoutes(app: FastifyInstance) {
     )
     return reply.code(204).send()
   })
+
+  // Access identities (2026-12-11): the email clients invite on their platforms
+  // and the Meta Business ID for partner requests. The Slack join welcome lists
+  // them. Each person edits their own; the owner can edit anyone's.
+  app.patch<{ Params: { userId: string }; Body: { access_email?: string | null; meta_business_id?: string | null } }>(
+    '/team/access/:userId',
+    async (req, reply) => {
+      const ctx = await getAgencyContext(req.userId!)
+      const { userId } = req.params
+      const self = userId === req.userId
+      if (!self && ctx.role !== 'owner') {
+        return reply.code(403).send({ error: 'You can only change your own access details. The owner can change anyone’s.' })
+      }
+      if (!self) {
+        const { rows } = await db.query(
+          `SELECT 1 FROM team_members WHERE owner_user_id = $1 AND user_id = $2`,
+          [ctx.ownerUserId, userId]
+        )
+        if (!rows[0]) return reply.code(404).send({ error: 'Not on this team' })
+      }
+      const parsed = parseAccessIds(req.body ?? {})
+      if ('error' in parsed) return reply.code(400).send({ error: parsed.error })
+      const sets: string[] = []
+      const vals: (string | null)[] = [userId]
+      for (const [col, v] of Object.entries(parsed.values)) {
+        vals.push(v)
+        sets.push(`${col} = $${vals.length}`)
+      }
+      if (!sets.length) return reply.code(400).send({ error: 'Nothing to update' })
+      const { rows } = await db.query(
+        `UPDATE users SET ${sets.join(', ')} WHERE id = $1 RETURNING access_email, meta_business_id`,
+        vals
+      )
+      return reply.send(rows[0])
+    }
+  )
+}
+
+/**
+ * Checks the access identity fields. A key that's present updates (blank
+ * clears it); a missing key is left alone. Spaces and dashes in a Business ID
+ * are dropped, since people paste it formatted.
+ */
+export function parseAccessIds(body: {
+  access_email?: unknown
+  meta_business_id?: unknown
+}): { values: { access_email?: string | null; meta_business_id?: string | null } } | { error: string } {
+  const values: { access_email?: string | null; meta_business_id?: string | null } = {}
+  if (body.access_email !== undefined) {
+    if (body.access_email !== null && typeof body.access_email !== 'string') return { error: 'Access email must be text' }
+    const email = (body.access_email ?? '').trim().toLowerCase()
+    if (email && !isValidEmail(email)) return { error: 'Enter a valid access email, or leave it blank to use your login email' }
+    values.access_email = email || null
+  }
+  if (body.meta_business_id !== undefined) {
+    // Text only: a 16-digit ID sent as a JSON number can lose digits.
+    if (body.meta_business_id !== null && typeof body.meta_business_id !== 'string') return { error: 'Send the Meta Business ID as text' }
+    const id = String(body.meta_business_id ?? '').replace(/[\s-]/g, '')
+    if (id && !/^[0-9]{5,20}$/.test(id)) return { error: 'Meta Business ID is digits only (find it in business.facebook.com > Settings > Business info)' }
+    values.meta_business_id = id || null
+  }
+  return { values }
 }

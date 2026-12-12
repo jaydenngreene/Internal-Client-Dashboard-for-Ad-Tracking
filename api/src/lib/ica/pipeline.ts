@@ -115,6 +115,21 @@ export async function createIcaRun(clientId: string, createdBy: string | null): 
   return { id: rows[0].id, token, url: formUrl(token) }
 }
 
+/**
+ * The client's open ICA form, made if they have none (or only failed ones).
+ * Called when a client is added, so the questionnaire is ready before anything
+ * else, and again by the Slack join welcome. url is null once it's been filled out.
+ */
+export async function ensureIcaRun(clientId: string): Promise<{ url: string | null; created: boolean }> {
+  const { rows } = await db.query<{ token: string; status: string }>(
+    `SELECT token, status FROM ica_runs WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    [clientId]
+  )
+  if (rows[0]?.status === 'awaiting_form') return { url: formUrl(rows[0].token), created: false }
+  if (rows[0] && rows[0].status !== 'failed') return { url: null, created: false }
+  return { url: (await createIcaRun(clientId, null)).url, created: true }
+}
+
 export async function publicForm(token: string) {
   const { rows } = await db.query<{ status: string; client_name: string; answers: Record<string, string> | null }>(
     `SELECT r.status, c.name AS client_name, r.answers FROM ica_runs r JOIN clients c ON c.id = r.client_id WHERE r.token = $1`,

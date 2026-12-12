@@ -1,12 +1,14 @@
 import { db } from '../db'
-import { createIcaRun, formUrl } from './ica/pipeline'
+import { ensureIcaRun } from './ica/pipeline'
 import { slackCall } from './slackChannels'
 import { testingProfile } from './creativeTesting/businessType'
+import { EffectiveRole, highestRole, isRole, ROLE_LABEL } from './access'
 
 // Client joins their #client- channel (2026-12-11). The account lead invites
 // the client as a guest by hand (Slack has no guest-invite API on Pro). When
-// they land, Kado posts one welcome that tags them, with the kickoff booking
-// link, the access checklist for their business type, and their ICA form.
+// they land, Kado posts one welcome that tags them: 1. their ICA form, 2. the
+// kickoff booking link, 3. the access checklist for their business type, then
+// who on the team to add on each platform (access email, Meta Business ID).
 // Only in #client- channels Kado made itself (GCG Ops posts its own in the
 // ones it made at "Contract Signed"), only for guests or people from another
 // workspace (never GCG staff), and once per person per channel.
@@ -39,33 +41,108 @@ export function accessChecklist(niche: string | null | undefined): string[] {
   return out
 }
 
-/** The open ICA form for this client, made if there isn't one. Null once it's been filled out. */
-async function icaLink(clientId: string): Promise<string | null> {
-  const { rows } = await db.query<{ token: string; status: string }>(
-    `SELECT token, status FROM ica_runs WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1`,
+/** One GCG person the client should add on their platforms. */
+export type AccessPerson = { name: string; role: string; email: string | null; metaBusinessId: string | null }
+
+/**
+ * GCG's people on this client: the owner, plus everyone with access to it
+ * (per-client assignments and agency-wide team members), with their role on
+ * it. Viewers are left out (they don't need platform access), and so is anyone
+ * who hasn't filled in an access email or Meta Business ID on the Team page.
+ * The email shown is their access email, or their login email if that's empty.
+ */
+export async function clientPeople(clientId: string): Promise<AccessPerson[]> {
+  const { rows } = await db.query<{
+    user_id: string
+    role: string
+    first_name: string | null
+    last_name: string | null
+    email: string
+    access_email: string | null
+    meta_business_id: string | null
+  }>(
+    `SELECT p.user_id, p.role, u.first_name, u.last_name, u.email, u.access_email, u.meta_business_id
+     FROM clients c
+     JOIN LATERAL (
+       SELECT c.owner_user_id AS user_id, 'owner' AS role
+       UNION ALL SELECT cc.user_id, cc.role FROM client_collaborators cc WHERE cc.client_id = c.id
+       UNION ALL SELECT tm.user_id, tm.role FROM team_members tm WHERE tm.owner_user_id = c.owner_user_id AND tm.all_clients
+     ) p ON p.user_id IS NOT NULL
+     JOIN users u ON u.id = p.user_id
+     WHERE c.id = $1`,
     [clientId]
   )
-  if (rows[0]?.status === 'awaiting_form') return formUrl(rows[0].token)
-  if (rows[0] && rows[0].status !== 'failed') return null
-  return (await createIcaRun(clientId, null)).url
+  return peopleToAdd(rows)
 }
 
-export function joinMessage(userId: string, firstName: string, brand: string, checklist: string[], ica: string | null): string {
+const ORDER: EffectiveRole[] = ['owner', 'admin', 'media_buyer', 'creative_strategist']
+
+/** Merges each person's roles (highest wins), drops viewers and empty profiles, owner first. */
+export function peopleToAdd(
+  rows: { user_id: string; role: string; first_name: string | null; last_name: string | null; email: string; access_email: string | null; meta_business_id: string | null }[]
+): AccessPerson[] {
+  const byUser = new Map<string, (typeof rows)[number] & { best: EffectiveRole | null }>()
+  for (const r of rows) {
+    const role = r.role === 'owner' || isRole(r.role) ? (r.role as EffectiveRole) : null
+    const cur = byUser.get(r.user_id)
+    byUser.set(r.user_id, { ...r, best: highestRole(cur?.best, role) })
+  }
+  return [...byUser.values()]
+    .filter((p) => p.best && p.best !== 'viewer' && (p.access_email?.trim() || p.meta_business_id?.trim()))
+    .sort((a, b) => ORDER.indexOf(a.best!) - ORDER.indexOf(b.best!))
+    .map((p) => ({
+      name: [p.first_name, p.last_name].filter((x) => x?.trim()).join(' ').trim() || p.email,
+      role: ROLE_LABEL[p.best!],
+      email: p.access_email?.trim() || p.email || null,
+      metaBusinessId: p.meta_business_id?.trim() || null,
+    }))
+}
+
+export function joinMessage(
+  userId: string,
+  firstName: string,
+  brand: string,
+  checklist: string[],
+  ica: string | null,
+  people: AccessPerson[] = [],
+  niche?: string | null
+): string {
   const steps = [
-    `1. <${KICKOFF_URL}|Book your kickoff call>`,
-    '2. Give us access (checklist below)',
-    ...(ica ? [`3. <${ica}|Fill out the ICA questionnaire> (about 15 minutes: who your best customers are and why they buy)`] : []),
+    ...(ica
+      ? [
+          `<${ica}|Fill out the ICA questionnaire> (about 15 minutes: who your best customers are and why they buy)`,
+          "   _Why it's first: it's how we learn your customers, everything we build starts from it._",
+        ]
+      : []),
+    `<${KICKOFF_URL}|Book your kickoff call>`,
+    'Give us access (checklist below)',
   ]
+  let n = 0
+  const numbered = steps.map((s) => (s.startsWith('   ') ? s : `${++n}. ${s}`))
+  const type = testingProfile(niche).type
+  const platforms = type === 'ecommerce' || type === 'other' ? 'Shopify, Klaviyo, Google and TikTok' : 'your CRM, website, Google and any other tools above'
+  const who = people.length
+    ? [
+        '',
+        ':busts_in_silhouette: *Who to add*',
+        `Add each of these on every platform above: Meta partner access with the Business IDs, and the emails for ${platforms}.`,
+        ...people.map((p) => {
+          const ids = [p.email, p.metaBusinessId ? `Meta Business ID ${p.metaBusinessId}` : null].filter(Boolean).join(', ')
+          return `• *${p.name}* (${p.role}): ${ids}`
+        }),
+      ]
+    : []
   return [
     `:tada: Hey <@${userId}>, welcome in${firstName ? `, ${firstName}` : ''}! This is ${brand}'s private channel with the GCG team.`,
     '',
     '*To get started:*',
-    ...steps,
+    ...numbered,
     '',
     ':key: *Access checklist*',
     ...checklist.map((c) => `• ${c}`),
+    ...who,
     '',
-    'Stuck on any of these? Post here and we\'ll walk you through it.',
+    "Stuck on any of these? Post here and we'll walk you through it.",
   ].join('\n')
 }
 
@@ -97,7 +174,14 @@ export async function onMemberJoined(event: { user?: string; channel?: string })
   const raw = c.name.trim()
   const brand = raw !== raw.toLowerCase() ? raw : raw.length <= 4 ? raw.toUpperCase() : raw.replace(/\b\w/g, (x) => x.toUpperCase())
   const first = u.profile?.first_name || (u.profile?.real_name ?? '').split(' ')[0] || ''
-  const ica = await icaLink(c.client_id).catch(() => null)
-  await slackCall('chat.postMessage', { channel, text: joinMessage(user, first, brand, accessChecklist(c.niche), ica), unfurl_links: false })
+  const ica = await ensureIcaRun(c.client_id)
+    .then((r) => r.url)
+    .catch(() => null)
+  const people = await clientPeople(c.client_id).catch(() => [])
+  await slackCall('chat.postMessage', {
+    channel,
+    text: joinMessage(user, first, brand, accessChecklist(c.niche), ica, people, c.niche),
+    unfurl_links: false,
+  })
   return 'posted'
 }

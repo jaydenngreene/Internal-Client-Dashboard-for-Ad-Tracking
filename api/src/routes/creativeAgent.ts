@@ -47,7 +47,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       await testingContext(id)
     )
     const { rows: adsets } = await db.query(
-      `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text, s.daily_budget, s.status, s.meta_adset_id, s.reject_note, s.error
+      `SELECT s.id, s.kind, s.is_iteration, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text, s.daily_budget, s.status, s.meta_adset_id, s.reject_note, s.error
        FROM creative_adsets s LEFT JOIN creative_angles a ON a.id = s.angle_id
        WHERE s.client_id = $1 ORDER BY s.launch_date DESC, s.slot`,
       [id]
@@ -74,9 +74,16 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
           [id]
         )
       ).rows,
-      // Winners from the last 14 days not yet iterated. Make 2-3 new hooks on
-      // each one's same image in the next batch, with iterates_concept_id set.
-      iterate: await listIterationsDue(id),
+      // Ads to iterate: test winners from the last 14 days and SCALE ads proven
+      // over the last 14 days, none iterated in the last 21 days, each with the
+      // reason it qualified. Make 2-3 new hooks on each one's same image and
+      // submit them in the batch's iterations list (their own ad set), with
+      // iterates_concept_id set. plan.cold.plan.iterations says how many fit.
+      iterate: await listIterationsDue(id, {
+        targetCpa: { COLD: cold.inputs.targetCpa, RT: rt?.inputs.targetCpa ?? null },
+        targetRoas: settings.target_roas,
+        iterateMinRoas: settings.iterate_min_roas,
+      }),
       angles,
       adsets,
       concepts,

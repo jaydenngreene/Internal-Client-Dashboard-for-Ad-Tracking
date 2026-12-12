@@ -60,16 +60,26 @@ export interface Decision {
   reason: string
 }
 
+/**
+ * Lead quality: plenty of leads but few show up or qualify. Returns the note
+ * when an ad's traced leads got the quality tag at under half the client's
+ * rate (with enough leads to tell), else null.
+ */
+export function lowLeadQuality(q: { leads: number; good: number } | null | undefined, qualityRate: number | null | undefined, qualityTag?: string | null): string | null {
+  if (!qualityRate || !q || q.leads < QUALITY_MIN_LEADS) return null
+  const rate = q.good / q.leads
+  if (rate >= qualityRate * QUALITY_LOW_RATIO) return null
+  return `Only ${q.good} of ${q.leads} traced leads (${Math.round(rate * 100)}%) got "${qualityTag ?? 'quality'}", vs ${Math.round(qualityRate * 100)}% across this client's tests.`
+}
+
 /** Judge one test ad, then apply the business type's rules (kill wait, lead quality, wording). */
 export function judge(r: AdResult, bar: Bar): Decision {
   let d = judgeCore(r, bar)
 
   // Lead quality: plenty of leads but few show up or qualify = not a winner.
-  const q = r.quality
-  if (bar.qualityRate && q && q.leads >= QUALITY_MIN_LEADS) {
-    const rate = q.good / q.leads
-    if (rate < bar.qualityRate * QUALITY_LOW_RATIO) {
-      const note = `Only ${q.good} of ${q.leads} traced leads (${Math.round(rate * 100)}%) got "${bar.qualityTag ?? 'quality'}", vs ${Math.round(bar.qualityRate * 100)}% across this client's tests.`
+  {
+    const note = lowLeadQuality(r.quality, bar.qualityRate, bar.qualityTag)
+    if (note) {
       if (d.verdict === 'winner') {
         d = r.watchSince && daysBetween(r.watchSince, bar.today) >= WATCH_DAYS
           ? { verdict: 'kill', reason: `Cheap leads, low quality. ${note}` }

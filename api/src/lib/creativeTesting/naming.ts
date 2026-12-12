@@ -82,6 +82,42 @@ export function testAdName(p: { launchDate: string; audience: Audience; slot: nu
   return `T_${weekCode(p.launchDate)}_${p.audience}_A${p.slot}_${String(p.n).padStart(2, '0')}_${FORMATS[p.format]}_${HOOKS[p.hook]}`
 }
 
+/**
+ * Iterations (2026-12-11): new hooks on a proven ad's same image, in their own
+ * ad set in the TEST campaign. One per week per audience: T_26W51_COLD_ITER.
+ */
+export const ITERATION_MARKER = 'ITER'
+export function iterationAdsetName(p: { launchDate: string; audience: Audience }): string {
+  return `T_${weekCode(p.launchDate)}_${p.audience}_${ITERATION_MARKER}`
+}
+
+/**
+ * An iteration ad: I<k> in place of A<slot>, where k numbers the source ads in
+ * the week's iteration ad set and nn the hooks on that source:
+ * T_26W51_COLD_I1_02_Native_UGC_Objection_Flip.
+ */
+export function iterationAdName(p: { launchDate: string; audience: Audience; source: number; n: number; format: Format; hook: Hook }): string {
+  return `T_${weekCode(p.launchDate)}_${p.audience}_I${p.source}_${String(p.n).padStart(2, '0')}_${FORMATS[p.format]}_${HOOKS[p.hook]}`
+}
+
+const AUDIENCE_RE = AUDIENCES.join('|')
+const TEST_AD_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_(A|I)([1-9])_(\\d{2})_[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`)
+const TEST_ADSET_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_(A[1-9]_[A-Za-z0-9]+(_[A-Za-z0-9]+)*|${ITERATION_MARKER})$`)
+
+/** A test ad name in Kado's format: an angle slot (A1) or an iteration (I1) ad. */
+export function isTestAdName(s: string): boolean {
+  return isValidName(s) && TEST_AD_RE.test(s)
+}
+/** A test ad set name: an angle slot (T_26W51_COLD_A1_Angle) or the week's iteration ad set (T_26W51_COLD_ITER). */
+export function isTestAdsetName(s: string): boolean {
+  return isValidName(s) && TEST_ADSET_RE.test(s)
+}
+/** Whether a test ad name is an iteration (I<k>) ad. */
+export function isIterationAdName(s: string): boolean {
+  const m = TEST_AD_RE.exec(s)
+  return !!m && m[2] === 'I'
+}
+
 /** Winner ad set: WIN_COLD_2612_W2 (year, month, week of the month). */
 export function winnerAdsetName(audience: Audience, date: string): string {
   const [y, m, d] = date.split('-')

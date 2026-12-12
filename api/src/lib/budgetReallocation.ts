@@ -11,12 +11,11 @@ import {
   getClientTimezone,
   clientsWithSpend,
   EntityPerf,
-  salesOf,
 } from './recommendations/performance'
 import { getClientTarget, ClientTarget, revenueBelowBaseline } from './recommendations/targets'
 import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor, pairVerdict, PairVerdict } from './recommendations/rules'
-import { cpaOf, roasOf } from './recommendations/performance'
-import { raiseReason, RaiseEvidence } from './recommendations/raiseCard'
+import { roasOf } from './recommendations/performance'
+import { cutReason, pairReason, raiseReason, CardEvidence } from './recommendations/budgetCard'
 
 // Budget recommendations, rebuilt (2026-12-04). The old version only ever
 // compared a client's single best and single worst campaign over 7 days of
@@ -29,6 +28,7 @@ import { raiseReason, RaiseEvidence } from './recommendations/raiseCard'
 //   - scale-ups need real sales and a stable CPA (not already saturating)
 //   - the recommendation lands on whichever object actually owns the daily
 //     budget: the campaign (CBO) or its ad sets (ABO), looked up live
+//   - early winners (strong 7 days, 14 not there yet) get a 10% raise only
 //   - increases/decreases are standalone and capped at 15-20% per step (big
 //     jumps push Meta back into learning)
 // Pending rows refresh each run and expire once they no longer apply.
@@ -40,35 +40,13 @@ interface Candidate {
   verdict: BudgetVerdict
 }
 
-function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null, raise?: Omit<RaiseEvidence, 'name'>): string {
-  const name = c.level === 'campaign' ? c.entity.campaignName ?? c.entity.campaignId : c.entity.adsetName ?? c.entity.adsetId
-  const pct = Math.round(c.verdict.step * 100)
-  const evidence =
-    `Blended ROAS ${c.verdict.longRoas.toFixed(2)}x over ${RULES.longDays} days (${c.verdict.recentRoas.toFixed(2)}x last ${RULES.recentDays}) ` +
-    `vs. ${target.label}; $${c.entity.spend.toFixed(2)} spent for ~${salesOf(c.entity).toFixed(1)} sales.`
-  const budget = currentDaily !== null ? ` Current budget $${currentDaily.toFixed(2)}/day.` : ''
+function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null, e: CardEvidence): string {
+  if (c.verdict.action === 'decrease') return cutReason(e, c.verdict, target, currentDaily)
   const pace =
     revenueBelowBaseline(target) && target.revenuePace30d !== null && target.baselineMonthlyRevenue !== null
-      ? ` Revenue is pacing $${Math.round(target.revenuePace30d).toLocaleString('en-US')}/mo vs. a $${Math.round(target.baselineMonthlyRevenue).toLocaleString('en-US')} baseline; scaling winners helps close that gap.`
+      ? `\n• Revenue is pacing $${Math.round(target.revenuePace30d).toLocaleString('en-US')}/mo vs. a $${Math.round(target.baselineMonthlyRevenue).toLocaleString('en-US')} baseline. Scaling winners helps close that gap.`
       : ''
-  if (c.verdict.action === 'increase' && raise) return raiseReason({ name: name ?? '', ...raise }, c.verdict, target, currentDaily) + (pace ? `\n•${pace}` : '')
-  return c.verdict.action === 'increase'
-    ? `${name} is beating target with steady CPA. Raise its daily budget ${pct}%. ${evidence}${budget}${pace}`
-    : `${name} is below target on both windows. Cut its daily budget ${pct}%. ${evidence}${budget}`
-}
-
-const usd = (n: number | null) => (n === null ? 'no sales' : `$${n.toFixed(2)}`)
-
-/** "Ad set A is slipping ... ad set B is climbing ... consider cutting A x% and raising B y%." */
-export function pairReason(a: EntityPerf, b: EntityPerf, v: PairVerdict): string {
-  const an = a.adsetName ?? a.adsetId, bn = b.adsetName ?? b.adsetId
-  return (
-    `${an} is slipping: ROAS ${v.a.longRoas.toFixed(2)}x over ${RULES.longDays} days but ${v.a.recentRoas.toFixed(2)}x the last ${RULES.recentDays}, ` +
-    `CPA ${usd(v.a.longCpa)} to ${usd(v.a.recentCpa)}. ` +
-    `${bn} is climbing: ROAS ${v.b.longRoas.toFixed(2)}x to ${v.b.recentRoas.toFixed(2)}x, CPA ${usd(v.b.longCpa)} to ${usd(v.b.recentCpa)}, ` +
-    `on less spend ($${v.b.recentSpend.toFixed(2)} vs $${v.a.recentSpend.toFixed(2)} the last ${RULES.recentDays} days). ` +
-    `Consider cutting ${an} ${Math.round(v.fromStep * 100)}% and raising ${bn} ${Math.round(v.toStep * 100)}%. Each side can be done on its own.`
-  )
+  return raiseReason(e, c.verdict, target, currentDaily) + pace
 }
 
 export async function detectReallocationOpportunities(): Promise<number> {
@@ -112,7 +90,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
     }
 
     const candidates: Array<Candidate & { ownerId: string; parentName: string | null; currentDaily: number | null }> = []
-    const pairs: Array<{ a: EntityPerf; b: EntityPerf; campaignName: string | null; aDaily: number; bDaily: number; v: PairVerdict }> = []
+    const pairs: Array<{ a: EntityPerf; aRecent: EntityPerf; b: EntityPerf; bRecent: EntityPerf; campaignName: string | null; aDaily: number; bDaily: number; v: PairVerdict }> = []
 
     for (const [cKey, camp] of longPerf.campaigns) {
       if (!camp.campaignId) continue
@@ -169,7 +147,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
               if (!v || (best && v.b.recentRoas / Math.max(v.a.recentRoas, 0.01) <= best.v.b.recentRoas / Math.max(best.v.a.recentRoas, 0.01))) continue
               const [aDaily, bDaily] = [await budgetOf(A.set.adsetId!), await budgetOf(B.set.adsetId!)]
               if (aDaily === null || bDaily === null) continue
-              best = { a: A.set, b: B.set, campaignName: camp.campaignName, aDaily, bDaily, v }
+              best = { a: A.set, aRecent: A.recent, b: B.set, bRecent: B.recent, campaignName: camp.campaignName, aDaily, bDaily, v }
             }
           }
           if (best) pairs.push(best)
@@ -179,18 +157,19 @@ export async function detectReallocationOpportunities(): Promise<number> {
       }
     }
 
-    // Ads with an open tired-creative flag, for the raise cards.
+    // Ads with an open tired-creative flag, for the budget cards.
     const { rows: tiredRows } = await db.query<{ ad_id: string }>(
       `SELECT ad_id FROM creative_fatigue_signals WHERE client_id = $1 AND status = 'active'`,
       [clientId]
     )
     const tired = new Set(tiredRows.map((t) => t.ad_id))
-    const evidenceFor = (c: Candidate): Omit<RaiseEvidence, 'name'> => {
+    const evidenceFor = (c: Pick<Candidate, 'entity' | 'recent' | 'level'>): CardEvidence => {
       const mine = [...recentPerf.ads.entries()].filter(([, a]) =>
         a.platform === c.entity.platform && a.spend > 0 && !isOff(live, 'ads', a.platform, a.adId) &&
         (c.level === 'adset' ? a.adsetId === c.entity.adsetId : a.campaignId === c.entity.campaignId)
       )
       return {
+        name: (c.level === 'campaign' ? c.entity.campaignName ?? c.entity.campaignId : c.entity.adsetName ?? c.entity.adsetId) ?? '',
         long: c.entity,
         recent: c.recent,
         last3: (c.level === 'adset' ? last3Perf.adsets : last3Perf.campaigns).get(c.entity.key) ?? null,
@@ -255,7 +234,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
           target.targetRoas,
           target.source,
           c.verdict.confidence,
-          reasonFor(c, target, c.currentDaily, isIncrease ? evidenceFor(c) : undefined),
+          reasonFor(c, target, c.currentDaily, evidenceFor(c)),
         ]
       )
       if (rows[0]?.inserted) created++
@@ -285,7 +264,12 @@ export async function detectReallocationOpportunities(): Promise<number> {
           clientId, pr.a.platform, fromId, pr.a.adsetName ?? fromId, pr.v.a.recentRoas, pr.campaignName, pr.v.a.recentSpend,
           toId, pr.b.adsetName ?? toId, pr.v.b.recentRoas, pr.v.b.recentSpend,
           pr.aDaily, pr.bDaily, pr.v.fromStep, pr.v.toStep,
-          target.targetRoas, target.source, pr.v.confidence, pairReason(pr.a, pr.b, pr.v),
+          target.targetRoas, target.source, pr.v.confidence, 
+          pairReason(
+            evidenceFor({ entity: pr.a, recent: pr.aRecent, level: 'adset' }),
+            evidenceFor({ entity: pr.b, recent: pr.bRecent, level: 'adset' }),
+            pr.v, target
+          ),
         ]
       )
       if (rows[0]?.inserted) created++

@@ -27,8 +27,9 @@ const when = (d: unknown) =>
 /** The 7-day ROAS the recommendation was made on. Budget rows only keep it in their text. */
 export function recentRoasOf(row: { recent_roas?: string | number | null; reasoning?: string | null }): number | null {
   if (row.recent_roas !== null && row.recent_roas !== undefined) return Number(row.recent_roas)
-  const m = /\((\d+(?:\.\d+)?)x last 7\)/.exec(row.reasoning ?? '')
-  return m ? Number(m[1]) : null
+  // Old cards: "(2.98x last 7)". New ones: "ROAS ...: 14 days 3.66x · 7 days 2.98x".
+  const m = /\((\d+(?:\.\d+)?)x last 7\)|ROAS[^\n]*? · 7 days (\d+(?:\.\d+)?)x/.exec(row.reasoning ?? '')
+  return m ? Number(m[1] ?? m[2]) : null
 }
 
 /** Plain words for a click on a recommendation that's already closed. Never throws. */
@@ -66,7 +67,11 @@ export async function explainClosed(kind: RecKind, id: string): Promise<string> 
       const w = clientWindow(RULES.paceDays, await getClientTimezone(r.client_id))
       const perf = await getWindowPerformance(r.client_id, w.from, w.to)
       const e = [...(r.level === 'adset' ? perf.adsets : perf.campaigns).values()].find((x) => (r.level === 'adset' ? x.adsetId : x.campaignId) === ids[0])
-      if (e && raisePace(e, target, Infinity) === 'wait') {
+      const pace = e ? raisePace(e, target, Infinity) : 'unknown'
+      if (e && pace === 'slow' && /Early winner/.test(r.reasoning ?? '')) {
+        return `${closed}: it was an early winner, and the last 3 days dipped under target to ${(roasOf(e) ?? 0).toFixed(2)}x ROAS, so it's waiting before adding money. Leave it on; the raise comes back if it recovers. Nothing was changed.`
+      }
+      if (e && pace === 'wait') {
         return `${closed}: the last 3 days dropped to ${(roasOf(e) ?? 0).toFixed(2)}x ROAS, under half of target, so it's waiting before adding money. Leave it on; the raise comes back if it recovers. Nothing was changed.`
       }
     }

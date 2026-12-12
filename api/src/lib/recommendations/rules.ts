@@ -44,6 +44,14 @@ export const RULES = {
   paceMinCpaMultiples: 3,
   paceWaitBelow: 0.5,
   scaleStepSlow: 0.1,
+  // Early winner (2026-12-12, Jayden): the 14-day average can sit low for a
+  // week after something takes off. A 7 days this strong earns a small raise;
+  // less history behind it, so any 3-day dip under target means wait. Backtest
+  // of 11 weeks: 55% held target the next week vs 78% for proven winners and
+  // 37% for any ad set.
+  earlyRecentMultiple: 1.2,
+  earlyMinBlendedSales: 5,
+  earlyMinTracedSales: 3,
   // Keep bar (2026-12-12, same for every client): 2.50x or better over the last
   // 7 days is making money, so it's never paused or cut, even when the client's
   // own target is far higher. The morning brief reads this number from Kado
@@ -104,6 +112,7 @@ export interface BudgetVerdict extends Verdict {
   action: 'increase' | 'decrease'
   step: number // fraction of current daily budget, e.g. 0.2
   pace?: Pace // raises only: how the last 3 days look
+  early?: boolean // raises only: strong 7 days, 14 days not there yet
 }
 
 export function budgetVerdict(
@@ -129,6 +138,18 @@ export function budgetVerdict(
     if (pace === 'slow') return { action: 'increase', step: RULES.scaleStepSlow, confidence: 'medium', longRoas, recentRoas, pace }
     const high = longRoas >= target.targetRoas * 1.5 && salesOf(long) >= 10
     return { action: 'increase', step: high ? RULES.scaleStepHigh : RULES.scaleStepMedium, confidence: high ? 'high' : 'medium', longRoas, recentRoas, pace }
+  }
+
+  // Early winner.
+  if (
+    longRoas < target.targetRoas * RULES.scaleLongMultiple &&
+    recentRoas >= target.targetRoas * RULES.earlyRecentMultiple &&
+    salesOf(recent) >= RULES.earlyMinBlendedSales &&
+    recent.tracedSales >= RULES.earlyMinTracedSales
+  ) {
+    const pace = raisePace(last3, target, gateSpendThreshold)
+    if (pace === 'slow' || pace === 'wait') return null
+    return { action: 'increase', step: RULES.scaleStepSlow, confidence: 'medium', longRoas, recentRoas, pace, early: true }
   }
 
   // Cut back.

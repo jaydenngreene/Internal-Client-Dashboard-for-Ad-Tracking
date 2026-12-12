@@ -229,6 +229,26 @@ describe('3-day brake on raises', () => {
   })
 })
 
+describe('early winner', () => {
+  // Target 2x / $30 CPA. 14 days at 1.9x, last 7 at 2.8x.
+  const early = (last3?: EntityPerf, recent = entity(500, 1400, 12)) => budgetVerdict(entity(1000, 1900, 18), recent, target, 90, last3)
+  it('a strong 7 days gets 10% even when the 14 days are not there yet', () => {
+    expect(early(entity(200, 450, 5))).toMatchObject({ action: 'increase', step: 0.1, early: true })
+    expect(early()).toMatchObject({ step: 0.1, early: true, pace: 'unknown' })
+  })
+  it('waits if the last 3 days are under target at all', () => {
+    expect(early(entity(200, 380, 4))).toBeNull()
+    expect(early(entity(200, 0, 0))).toBeNull()
+  })
+  it('needs 5+ sales and 1.2x target over 7 days', () => {
+    expect(early(undefined, entity(100, 300, 4))).toBeNull()
+    expect(early(undefined, entity(500, 1150, 12))).toBeNull()
+  })
+  it('a proven winner is not called early', () => {
+    expect(budgetVerdict(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90)?.early).toBeUndefined()
+  })
+})
+
 describe('keep bar (2.50x over 7 days is never paused or cut)', () => {
   // BlackB4U, 2026-12-12: 7.38x target, Howard_Hoodie 3.19x over 14 days and 2.94x over 7.
   const high: ClientTarget = { ...target, targetRoas: 7.38, targetCpa: 16.45, source: 'historical', breakEvenRoas: null }

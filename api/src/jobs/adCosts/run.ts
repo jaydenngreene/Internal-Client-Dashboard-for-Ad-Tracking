@@ -1,5 +1,5 @@
 import { db } from '../../db'
-import { fetchFacebookAdCosts, fetchFacebookAdBreakdowns } from './facebook'
+import { fetchFacebookAdCosts, fetchFacebookAdBreakdowns, fetchFacebookDeliveryStatus } from './facebook'
 import { fetchGoogleAdCosts } from './google'
 import { fetchBingAdCosts } from './bing'
 import { fetchTikTokAdCosts } from './tiktok'
@@ -7,7 +7,7 @@ import { fetchSnapchatAdCosts } from './snapchat'
 import { fetchPinterestAdCosts } from './pinterest'
 import { fetchLinkedInAdCosts } from './linkedin'
 import { fetchRedditAdCosts } from './reddit'
-import { upsertAdCosts, upsertAdBreakdowns } from './upsert'
+import { upsertAdCosts, upsertAdBreakdowns, upsertDeliveryStatus } from './upsert'
 import { withRetry } from '../../lib/retry'
 
 export type AdPlatform =
@@ -83,6 +83,16 @@ export async function syncOneIntegration(integration: ClientIntegration, sinceSt
       untilStr
     )
     await upsertAdBreakdowns(integration.client_id, integration.platform, breakdownRows)
+
+    // Diagnostic alerts (2026-12-11): 7-day frequency, learning stage and
+    // custom-audience targeting. Best effort: a failure here never fails the
+    // spend sync above.
+    try {
+      const status = await fetchFacebookDeliveryStatus(integration.config.access_token, integration.config.ad_account_id)
+      await upsertDeliveryStatus(integration.client_id, status)
+    } catch (err) {
+      console.error(`[adCosts] delivery status sync failed for client=${integration.client_id}:`, (err as Error).message)
+    }
   }
 
   return rows.length

@@ -352,6 +352,18 @@ export async function clientRoutes(app: FastifyInstance) {
     }
   )
 
+  // 2026-12-11: diagnostic alerts + warm campaign monitor in the team Slack
+  // channel (lib/diagnosticAlerts.ts). On by default.
+  app.patch<{ Params: { id: string }; Body: { diagnostic_alerts: boolean } }>('/clients/:id/diagnostic-alerts', async (req, reply) => {
+    const { id } = req.params
+    if (typeof req.body?.diagnostic_alerts !== 'boolean') {
+      return reply.code(400).send({ error: 'diagnostic_alerts must be true or false' })
+    }
+    const { rows } = await db.query('UPDATE clients SET diagnostic_alerts = $1 WHERE id = $2 RETURNING *', [req.body.diagnostic_alerts, id])
+    if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+    return reply.send(rows[0])
+  })
+
   // Step 58 — white-label branding for the public share link. Both fields are
   // nullable/clearable (send null to remove) so an agency can revert to this
   // app's own default branding at any time.

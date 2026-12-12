@@ -299,6 +299,7 @@ export async function fetchFacebookAdCosts(
         add_to_carts: addToCartCount(r.actions),
         platform_leads: leadCount(r.actions),
         platform_schedules: scheduleCount(r.actions),
+        video_3s_views: videoViewCount(r.actions),
       })
     }
 
@@ -390,6 +391,13 @@ function firstAction(actions: FacebookActionValue[] | undefined, types: string[]
 }
 export const leadCount = (actions?: FacebookActionValue[]) =>
   firstAction(actions, ['lead', 'omni_lead', 'offsite_conversion.fb_pixel_lead', 'onsite_conversion.lead_grouped'])
+// 3-second video plays (2026-12-11, hook rate). Meta reports them as the
+// "video_view" action; null (not 0) when the row has none, so image ads and
+// rows synced before this existed don't read as a 0% hook.
+export function videoViewCount(actions?: FacebookActionValue[]): number | null {
+  const a = actions?.find((x) => x.action_type === 'video_view')
+  return a ? parseInt(a.value, 10) || 0 : null
+}
 export const scheduleCount = (actions?: FacebookActionValue[]) =>
   firstAction(actions, ['schedule_total', 'omni_schedule', 'schedule_website', 'offsite_conversion.fb_pixel_schedule'])
 
@@ -644,4 +652,131 @@ export async function fetchFacebookAdsets(accessToken: string, adAccountId: stri
     url = body.paging?.next ?? null
   }
   return out
+}
+
+// Delivery status for the diagnostic alerts (2026-12-11): 7-day reach and
+// frequency per campaign and ad set (Meta's own, since frequency can't be
+// added up from daily rows), plus each active ad set's learning stage and
+// whether it targets custom audiences (a warm / retargeting ad set).
+export interface DeliveryStatusRow {
+  level: 'campaign' | 'adset'
+  entityId: string
+  name: string | null
+  campaignId: string | null
+  campaignName: string | null
+  effectiveStatus: string | null
+  learningStatus: string | null
+  usesCustomAudience: boolean | null
+  reach7d: number | null
+  frequency7d: number | null
+  impressions7d: number | null
+}
+
+// Lookalikes are listed under custom_audiences too, but they're cold
+// prospecting. Meta names them "Lookalike (US, 1%) - ...".
+const LOOKALIKE_RE = /lookalike|(^|[^a-z0-9])(lal|lla)([^a-z0-9]|$)/i
+export function targetsWarmAudience(targeting?: { custom_audiences?: { id?: string; name?: string }[] }): boolean {
+  return (targeting?.custom_audiences ?? []).some((a) => !LOOKALIKE_RE.test(a.name ?? ''))
+}
+
+async function graphPages<T>(firstUrl: string, what: string, maxPages = 10): Promise<T[]> {
+  const out: T[] = []
+  let url: string | null = firstUrl
+  for (let page = 0; url && page < maxPages; page++) {
+    const res: Response = await fetch(url)
+    const body = (await res.json()) as { data?: T[]; paging?: { next?: string }; error?: { message?: string } }
+    if (!res.ok || body.error) throw new Error(`Facebook ${what} request failed: ${body.error?.message ?? res.statusText}`)
+    out.push(...(body.data ?? []))
+    url = body.paging?.next ?? null
+  }
+  return out
+}
+
+export async function fetchFacebookDeliveryStatus(accessToken: string, adAccountId: string): Promise<DeliveryStatusRow[]> {
+  const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
+  const base = `https://graph.facebook.com/${GRAPH_VERSION}/${account}`
+  const token = `&access_token=${encodeURIComponent(accessToken)}`
+  type Adset = {
+    id: string
+    name?: string
+    campaign_id?: string
+    campaign?: { name?: string }
+    effective_status?: string
+    learning_stage_info?: { status?: string }
+    targeting?: { custom_audiences?: { id?: string; name?: string }[] }
+  }
+  type Insight = {
+    campaign_id?: string
+    campaign_name?: string
+    adset_id?: string
+    adset_name?: string
+    reach?: string
+    frequency?: string
+    impressions?: string
+  }
+  const adsets = await graphPages<Adset>(
+    `${base}/adsets?fields=${encodeURIComponent('id,name,campaign_id,campaign{name},effective_status,learning_stage_info,targeting')}` +
+      `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}&limit=200${token}`,
+    'ad sets'
+  )
+  const insights = (level: 'adset' | 'campaign') =>
+    graphPages<Insight>(
+      `${base}/insights?level=${level}&date_preset=last_7d` +
+        `&fields=${encodeURIComponent(`campaign_id,campaign_name,${level === 'adset' ? 'adset_id,adset_name,' : ''}reach,frequency,impressions`)}` +
+        `&limit=500${token}`,
+      `${level} insights`
+    )
+  const num = (v?: string) => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+  const blank = (level: 'campaign' | 'adset', entityId: string): DeliveryStatusRow => ({
+    level,
+    entityId,
+    name: null,
+    campaignId: null,
+    campaignName: null,
+    effectiveStatus: null,
+    learningStatus: null,
+    usesCustomAudience: null,
+    reach7d: null,
+    frequency7d: null,
+    impressions7d: null,
+  })
+  const rows = new Map<string, DeliveryStatusRow>()
+  for (const s of adsets) {
+    rows.set(`adset:${s.id}`, {
+      ...blank('adset', s.id),
+      name: s.name ?? null,
+      campaignId: s.campaign_id ?? null,
+      campaignName: s.campaign?.name ?? null,
+      effectiveStatus: s.effective_status ?? null,
+      learningStatus: s.learning_stage_info?.status ?? null,
+      usesCustomAudience: targetsWarmAudience(s.targeting),
+    })
+  }
+  for (const i of await insights('adset')) {
+    if (!i.adset_id) continue
+    const r = rows.get(`adset:${i.adset_id}`) ?? { ...blank('adset', i.adset_id), name: i.adset_name ?? null, campaignId: i.campaign_id ?? null }
+    r.campaignName = r.campaignName ?? i.campaign_name ?? null
+    r.reach7d = num(i.reach)
+    r.frequency7d = num(i.frequency)
+    r.impressions7d = num(i.impressions)
+    rows.set(`adset:${i.adset_id}`, r)
+  }
+  for (const i of await insights('campaign')) {
+    if (!i.campaign_id) continue
+    rows.set(`campaign:${i.campaign_id}`, {
+      ...blank('campaign', i.campaign_id),
+      name: i.campaign_name ?? null,
+      campaignId: i.campaign_id,
+      campaignName: i.campaign_name ?? null,
+      reach7d: num(i.reach),
+      frequency7d: num(i.frequency),
+      impressions7d: num(i.impressions),
+    })
+  }
+  return [...rows.values()]
+}
+
+/** Meta's "Learning limited": learning_stage_info.status FAIL (or any LIMITED status). */
+export function isLearningLimited(status: string | null | undefined): boolean {
+  return !!status && (status === 'FAIL' || /LIMITED/i.test(status))
 }

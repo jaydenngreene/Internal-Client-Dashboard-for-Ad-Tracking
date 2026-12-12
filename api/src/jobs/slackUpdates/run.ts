@@ -5,6 +5,7 @@ import { getPaceReport } from '../../lib/pace'
 import { deliverClientMessage, getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
 import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
+import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
 
 // 8am (each client's own timezone) Slack runner, checked hourly (2026-12-08):
 //   - Mondays: weekly update (team message + client-ready message).
@@ -211,6 +212,14 @@ export async function runSlackUpdates(): Promise<number> {
       }
 
       sent += await sendPaceAlertsFor(client)
+
+      // Diagnostic alerts + warm monitor (lib/diagnosticAlerts.ts): team
+      // channel only, each issue once a week, one message per client.
+      try {
+        sent += await sendDiagnosticAlertsFor(client, claim, release)
+      } catch (err) {
+        console.error(`[slackUpdates] diagnostic alerts failed for ${client.id}:`, (err as Error).message)
+      }
 
       // Reminders are batched into one message per client per day.
       const alerts = await evaluateTeamAlerts(client)

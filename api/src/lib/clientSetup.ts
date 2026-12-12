@@ -39,6 +39,10 @@ export const SETUP_ITEMS: SetupItemDef[] = [
   { key: 'access_meta', group: 'Access', label: 'Meta Business Manager: partner access with full control (ad account, pixel, page, Instagram, catalog)', kind: 'manual', fix: 'Client shares each asset with GCG as a partner, with full control.' },
   { key: 'access_klaviyo', group: 'Access', label: 'Klaviyo admin access', kind: 'manual', fix: 'Client invites GCG as an admin user (Settings, Users).', canSkip: true },
   { key: 'access_tiktok_shop', group: 'Access', label: 'TikTok Shop seller center access', kind: 'manual', fix: 'Client adds GCG in TikTok Shop Seller Center (Account, User management).', canSkip: true },
+  { key: 'access_google_ads', group: 'Access', label: 'Google Ads admin access', kind: 'manual', fix: 'Client adds GCG as an admin in Google Ads (Admin, Access and security).', canSkip: true },
+  { key: 'access_tiktok_ads', group: 'Access', label: 'TikTok Ads Manager access', kind: 'manual', fix: 'Client adds GCG to their TikTok Business Center ad account.', canSkip: true },
+  { key: 'brand_assets', group: 'Access', label: 'Brand assets shared (logo, fonts, brand guide, product photos)', kind: 'manual', fix: 'Client shares a folder with logo files, fonts, brand guide and product photos.' },
+  { key: 'product_samples', group: 'Access', label: 'Product samples sent for UGC', kind: 'manual', fix: 'Client ships samples to GCG or straight to the creators.', canSkip: true },
   { key: 'access_ga4', group: 'Access', label: 'Google Analytics (GA4) editor access', kind: 'manual', fix: 'Client adds GCG with editor access, or GCG sets GA4 up.', canSkip: true },
   // Kado connections (checked automatically)
   { key: 'meta_connected', group: 'Kado', label: 'Meta ad account connected to Kado', kind: 'auto', fix: 'Assign the ad account to the Kado system user in Business Manager, then add it in Kado Settings.', owner: 'Jayden (system user)' },

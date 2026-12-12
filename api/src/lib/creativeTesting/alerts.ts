@@ -141,12 +141,12 @@ async function checkBatchArrival(clientId: string, clientName: string, today: st
   const plan = await getPlan(clientId, s, 'COLD')
   const { rows: sets } = await db.query<{ status: string; redo_owed: boolean }>(
     `SELECT s.status, (s.status = 'rejected' AND NOT EXISTS (SELECT 1 FROM creative_adsets r WHERE r.redo_of = s.id)) AS redo_owed
-     FROM creative_adsets s WHERE s.client_id = $1 AND s.kind = 'test' AND s.audience = 'COLD' AND s.launch_date = $2::date`,
+     FROM creative_adsets s WHERE s.client_id = $1 AND s.kind = 'test' AND s.audience = 'COLD' AND s.launch_date = $2::date AND s.variation_request_id IS NULL`,
     [clientId, launch]
   )
   const { rows: last } = await db.query<{ d: string | null }>(
     `SELECT MAX(launch_date)::text AS d FROM creative_adsets
-     WHERE client_id = $1 AND kind = 'test' AND audience = 'COLD' AND status <> 'rejected' AND launch_date < $2::date`,
+     WHERE client_id = $1 AND kind = 'test' AND audience = 'COLD' AND status <> 'rejected' AND launch_date < $2::date AND variation_request_id IS NULL`,
     [clientId, launch]
   )
   const problem = checkExpectedBatch({

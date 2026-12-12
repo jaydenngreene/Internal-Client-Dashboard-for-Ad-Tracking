@@ -100,9 +100,20 @@ export function iterationAdName(p: { launchDate: string; audience: Audience; sou
   return `T_${weekCode(p.launchDate)}_${p.audience}_I${p.source}_${String(p.n).padStart(2, '0')}_${FORMATS[p.format]}_${HOOKS[p.hook]}`
 }
 
+/**
+ * New versions of one winning ad, asked for in Slack: their own ad set in the
+ * TEST campaign (T_26W51_COLD_V1_Ali_Hoodie), V<k> for the week's k-th ad.
+ */
+export function variationAdsetName(p: { launchDate: string; source: number; adName: string }): string {
+  return `T_${weekCode(p.launchDate)}_COLD_V${p.source}_${namePart(p.adName).slice(0, 80).replace(/_+$/, '') || 'Ad'}`
+}
+export function variationAdName(p: { launchDate: string; source: number; n: number; format: Format; hook: Hook }): string {
+  return `T_${weekCode(p.launchDate)}_COLD_V${p.source}_${String(p.n).padStart(2, '0')}_${FORMATS[p.format]}_${HOOKS[p.hook]}`
+}
+
 const AUDIENCE_RE = AUDIENCES.join('|')
-const TEST_AD_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_(A|I)([1-9])_(\\d{2})_[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`)
-const TEST_ADSET_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_(A[1-9]_[A-Za-z0-9]+(_[A-Za-z0-9]+)*|${ITERATION_MARKER})$`)
+const TEST_AD_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_(A|I|V)([1-9]\\d?)_(\\d{2})_[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`)
+const TEST_ADSET_RE = new RegExp(`^T_\\d{2}W\\d{2}_(${AUDIENCE_RE})_([AV][1-9]\\d?_[A-Za-z0-9]+(_[A-Za-z0-9]+)*|${ITERATION_MARKER})$`)
 
 /** A test ad name in Kado's format: an angle slot (A1) or an iteration (I1) ad. */
 export function isTestAdName(s: string): boolean {

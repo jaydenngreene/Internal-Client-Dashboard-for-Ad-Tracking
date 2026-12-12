@@ -5,6 +5,7 @@ import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf
 import { closeResolved, getLiveMeta } from './liveAds'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { listRecItems, recBlocks } from './recActions'
+import { listWinningAds, offerBlocks } from './creativeTesting/variations'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
@@ -266,8 +267,31 @@ export async function buildDailyBrief(
   })
   text.push(`Month so far: revenue ${money(m.totals.revenue)}, spend ${money(m.totals.spend)}, ROAS ${roasX(m.blendedRoas)}. Goal: ${goalText}`, '')
 
+  // Winning ads: Kado lists them itself with their numbers and the buttons to
+  // make new versions. The agent's notes below cover the rest.
+  const recItems = await listRecItems(clientId)
+  const tiredIds = new Set(recItems.flatMap((r) => (r.adId ? [r.adId] : [])))
+  const winners = await listWinningAds(clientId, tiredIds, live).catch((err) => {
+    console.error('[brief] winning ads failed', err)
+    return []
+  })
+  if (winners.length) {
+    blocks.push(divider)
+    winners.forEach((a, i) => {
+      const head = i ? '' : '*:trophy: Winning ads*\n'
+      blocks.push(section(`${head}\`${esc(a.name)}\`\n${a.lines.map(esc).join('\n')}`.slice(0, 2900)), ...offerBlocks(a.offer))
+    })
+    text.push('Winning ads')
+    for (const a of winners) {
+      text.push(`- ${a.name}`, ...a.lines)
+      if (a.offer?.daily.length) text.push(`New versions, extra budget a day for 7 days: ${a.offer.daily.map((d, i) => `${i + 1} = $${d}`).join(', ')}`)
+    }
+    text.push('')
+  }
+
   // Ads
-  const ads = input.ads ?? []
+  const won = new Set(winners.map((a) => a.name.trim().toLowerCase()))
+  const ads = (input.ads ?? []).filter((a) => !won.has(a.name.trim().toLowerCase()))
   if (ads.length) {
     blocks.push(divider)
     blocks.push(section(`*:dart: Ads to look at*\n${ads.map((a) => `• \`${esc(a.name.trim())}\` · ${esc(a.note.trim())}`).join('\n')}`))
@@ -324,7 +348,6 @@ export async function buildDailyBrief(
     .filter(Boolean)
     .join('   ·   ')
   // Each pause recommendation and tired creative, with Turn off (asks first) and Dismiss.
-  const recItems = await listRecItems(clientId)
   if (recItems.length) {
     blocks.push(divider)
     blocks.push(section('*:hourglass_flowing_sand: Your call* (admins and media buyers)'))
@@ -335,5 +358,8 @@ export async function buildDailyBrief(
   blocks.push(context(footer))
   text.push(waiting.length ? `Waiting in Kado: ${waiting.join(', ')}` : 'Nothing waiting in Kado')
 
-  return { title, body: text.join('\n').trim(), blocks, images }
+  // Slack takes 50 blocks and the title is one. A huge brief drops the new
+  // version buttons first, so it still posts with its layout.
+  const fits = blocks.length < 50 ? blocks : blocks.filter((b) => !/^var(act)?:/.test((b as { block_id?: string }).block_id ?? ''))
+  return { title, body: text.join('\n').trim(), blocks: fits, images }
 }

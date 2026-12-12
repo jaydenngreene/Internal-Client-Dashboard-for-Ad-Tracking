@@ -2,12 +2,13 @@ import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
 import {
-  AngleInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
+  AngleInput, BatchAdInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
 } from '../lib/creativeTesting/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
+import { failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage, verifyAdText } from '../lib/creativeTesting/productImages'
@@ -128,6 +129,34 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: (err as Error).message })
     }
   })
+
+  // New versions of a winning ad, asked for with the buttons in the brief
+  // (lib/creativeTesting/variations.ts). Every client, whether or not weekly
+  // creative testing is on: a person asked for each one.
+  app.get('/creative/variation-requests', async (_req, reply) =>
+    reply.send({
+      requests: await listVariationRequests(),
+      vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS, elements: ELEMENTS },
+    })
+  )
+
+  app.post<{ Params: { id: string; requestId: string }; Querystring: { dryRun?: string }; Body: { ads?: BatchAdInput[] } }>(
+    '/clients/:id/creative/variations/:requestId',
+    async (req, reply) => {
+      const r = await saveVariations(req.params.id, req.params.requestId, req.body?.ads ?? [], req.query.dryRun === '1')
+      return reply.code(r.ok ? 200 : 422).send(r)
+    }
+  )
+
+  app.post<{ Params: { id: string; requestId: string }; Body: { reason?: string } }>(
+    '/clients/:id/creative/variations/:requestId/fail',
+    async (req, reply) => {
+      const reason = String(req.body?.reason ?? '').trim()
+      if (!reason) return reply.code(400).send({ error: 'reason required' })
+      const r = await failVariationRequest(req.params.id, req.params.requestId, reason)
+      return r ? reply.send({ closed: true, ...r }) : reply.code(404).send({ error: 'No open request with that id for this client' })
+    }
+  )
 
   // Redo a rejected ad set: same slot, launch date and number of ads, and
   // clearly different from what the team rejected. ?dryRun=1 saves nothing.

@@ -4,6 +4,7 @@ import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo }
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
+import { decodeVariation, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
 import { slackActor } from '../lib/budgetChanges'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
@@ -256,6 +257,29 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
                 ? `:pushpin: \`${r.adName}\` budget *kept as is* by <@${userId}>.`
                 : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
         const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line, d.kind === 's' ? d.side : undefined) : null
+        if (update) await respond(payload.response_url, update)
+      })
+      return reply.send()
+    }
+
+    // Make 1 / 2 / 3 new versions of a winning ad (lib/creativeTesting/variations.ts).
+    if ((payload.actions[0].action_id ?? '').startsWith(`${VAR_PREFIX}:`)) {
+      const c = decodeVariation(payload.actions[0].action_id ?? '', payload.actions[0].value)
+      if (!c) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can ask for new versions.' })
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await requestVariations(c, userId || null).catch((err) => {
+          console.error('[variations] request failed', err)
+          return { ok: false as const, message: 'Kado hit an error reading that ad from Meta. Nothing was started. Try again in a minute.' }
+        })
+        if (!r.ok) {
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: r.message })
+          return
+        }
+        const update = payload.message ? requestedMessage(payload.message, c.adId, r.summary) : null
         if (update) await respond(payload.response_url, update)
       })
       return reply.send()

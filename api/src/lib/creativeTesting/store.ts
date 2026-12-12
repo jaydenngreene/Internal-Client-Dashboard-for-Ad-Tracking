@@ -412,6 +412,36 @@ export interface BatchCheck {
 
 const dateWeekday = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay()
 
+/** Checks on one ad's own fields, the same for weekly tests, iterations and new versions of a winner. */
+export function checkAdFields(
+  ad: BatchAdInput, at: string, s: Pick<CreativeSettings, 'regulated' | 'comparison_approved'>
+): { errors: string[]; warnings: string[]; unusable: boolean } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (!(ad?.format in FORMATS)) { errors.push(`${at}: unknown format "${ad?.format}".`); return { errors, warnings, unusable: true } }
+  if (!(ad.hook in HOOKS)) { errors.push(`${at}: unknown hook "${ad.hook}".`); return { errors, warnings, unusable: true } }
+  if (!PRESENTATIONS.includes(ad.presentation)) errors.push(`${at}: presentation must be one of ${PRESENTATIONS.join(', ')}.`)
+  const blocked = formatAllowed(ad.format, { regulated: s.regulated, comparisonApproved: s.comparison_approved })
+  if (blocked) errors.push(`${at}: ${blocked}`)
+  for (const f of ['concept', 'on_image_headline', 'primary_text', 'ad_headline', 'ad_description', 'landing_url'] as const) {
+    if (typeof ad[f] !== 'string' || !ad[f].trim()) errors.push(`${at}: ${f} required.`)
+  }
+  if (typeof ad.on_image_headline === 'string' && words(ad.on_image_headline) > 8) errors.push(`${at}: on-image headline is ${words(ad.on_image_headline)} words; 8 at most.`)
+  if (typeof ad.primary_text === 'string' && ad.primary_text.split('\n').filter((l) => l.trim()).length > 3) warnings.push(`${at}: primary text runs past 3 lines before "See more".`)
+  if (!ad.scene && !(ad.background_hex && HEX_RE.test(ad.background_hex))) errors.push(`${at}: a solid background needs background_hex like #0B1D4F (or set a scene).`)
+  if (!/^https:\/\//.test(ad.landing_url ?? '')) errors.push(`${at}: landing_url must be an https link.`)
+  if (!Array.isArray(ad.products) || ad.products.length === 0) errors.push(`${at}: products required (the real product shown).`)
+  if (!['pass', 'revised', 'needs_client_approval'].includes(ad.compliance)) errors.push(`${at}: compliance must be pass, revised or needs_client_approval.`)
+  if (ad.compliance === 'revised' && !ad.compliance_note) errors.push(`${at}: say what changed in compliance_note.`)
+  if (ad.compliance === 'needs_client_approval') warnings.push(`${at}: needs client approval before launch.`)
+  const extra = Array.isArray(ad.on_image_extra) ? ad.on_image_extra.map((l) => String(l).trim()).filter(Boolean) : []
+  if (ad.on_image_extra !== undefined && !Array.isArray(ad.on_image_extra)) errors.push(`${at}: on_image_extra must be a list of lines.`)
+  if (extra.length > 4) errors.push(`${at}: ${extra.length} extra lines on the image; 4 at most besides the headline.`)
+  for (const l of extra) if (words(l) > 8) errors.push(`${at}: on-image line "${l}" is ${words(l)} words; 8 at most.`)
+  for (const e of checkElements(ad.elements, extra, ad.landing_url ?? '')) errors.push(`${at}: ${e}.`)
+  return { errors, warnings, unusable: false }
+}
+
 /** Runs every hard check from the spec. Saves nothing. */
 export async function checkBatch(clientId: string, b: BatchInput): Promise<BatchCheck> {
   const errors: string[] = []
@@ -447,7 +477,7 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
     warnings.push(`Budget is too low for weekly testing, so this client tests 2 angles x 3 ads every two weeks. Weekly needs a test budget of $${p.tooLow!.budgetFor2x3Weekly}/month.`)
     const { rows: recent } = await db.query<{ launch_date: string }>(
       `SELECT DISTINCT launch_date::text AS launch_date FROM creative_adsets
-       WHERE client_id = $1 AND kind = 'test' AND status <> 'rejected' AND audience = $2
+       WHERE client_id = $1 AND kind = 'test' AND status <> 'rejected' AND audience = $2 AND variation_request_id IS NULL
          AND launch_date <> $3::date AND ABS(launch_date - $3::date) < 14`,
       [clientId, b.audience, b.launch_date]
     )
@@ -539,27 +569,10 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
     const elementSets: string[][] = []
     ;set.ads.forEach((ad, i) => {
       const at = set.iteration ? `Iteration ${i + 1}` : `${where} ad ${i + 1}`
-      if (!(ad?.format in FORMATS)) { errors.push(`${at}: unknown format "${ad?.format}".`); return }
-      if (!(ad.hook in HOOKS)) { errors.push(`${at}: unknown hook "${ad.hook}".`); return }
-      if (!PRESENTATIONS.includes(ad.presentation)) errors.push(`${at}: presentation must be one of ${PRESENTATIONS.join(', ')}.`)
-      const blocked = formatAllowed(ad.format, { regulated: s.regulated, comparisonApproved: s.comparison_approved })
-      if (blocked) errors.push(`${at}: ${blocked}`)
-      for (const f of ['concept', 'on_image_headline', 'primary_text', 'ad_headline', 'ad_description', 'landing_url'] as const) {
-        if (typeof ad[f] !== 'string' || !ad[f].trim()) errors.push(`${at}: ${f} required.`)
-      }
-      if (typeof ad.on_image_headline === 'string' && words(ad.on_image_headline) > 8) errors.push(`${at}: on-image headline is ${words(ad.on_image_headline)} words; 8 at most.`)
-      if (typeof ad.primary_text === 'string' && ad.primary_text.split('\n').filter((l) => l.trim()).length > 3) warnings.push(`${at}: primary text runs past 3 lines before "See more".`)
-      if (!ad.scene && !(ad.background_hex && HEX_RE.test(ad.background_hex))) errors.push(`${at}: a solid background needs background_hex like #0B1D4F (or set a scene).`)
-      if (!/^https:\/\//.test(ad.landing_url ?? '')) errors.push(`${at}: landing_url must be an https link.`)
-      if (!Array.isArray(ad.products) || ad.products.length === 0) errors.push(`${at}: products required (the real product shown).`)
-      if (!['pass', 'revised', 'needs_client_approval'].includes(ad.compliance)) errors.push(`${at}: compliance must be pass, revised or needs_client_approval.`)
-      if (ad.compliance === 'revised' && !ad.compliance_note) errors.push(`${at}: say what changed in compliance_note.`)
-      if (ad.compliance === 'needs_client_approval') warnings.push(`${at}: needs client approval before launch.`)
-      const extra = Array.isArray(ad.on_image_extra) ? ad.on_image_extra.map((l) => String(l).trim()).filter(Boolean) : []
-      if (ad.on_image_extra !== undefined && !Array.isArray(ad.on_image_extra)) errors.push(`${at}: on_image_extra must be a list of lines.`)
-      if (extra.length > 4) errors.push(`${at}: ${extra.length} extra lines on the image; 4 at most besides the headline.`)
-      for (const l of extra) if (words(l) > 8) errors.push(`${at}: on-image line "${l}" is ${words(l)} words; 8 at most.`)
-      for (const e of checkElements(ad.elements, extra, ad.landing_url ?? '')) errors.push(`${at}: ${e}.`)
+      const f = checkAdFields(ad, at, s)
+      errors.push(...f.errors)
+      warnings.push(...f.warnings)
+      if (f.unusable) return
       elementSets.push(Array.isArray(ad.elements) ? ad.elements.map(String) : [])
 
       const iterKey = typeof ad.iterates_concept_id === 'string' ? ad.iterates_concept_id.trim().toLowerCase() : ''
@@ -737,7 +750,7 @@ export async function listRedosOwed(clientId: string) {
      FROM creative_adsets s
      LEFT JOIN creative_angles a ON a.id = s.angle_id
      LEFT JOIN creative_concepts c ON c.adset_id = s.id
-     WHERE s.client_id = $1 AND s.status = 'rejected'
+     WHERE s.client_id = $1 AND s.status = 'rejected' AND s.variation_request_id IS NULL
        AND NOT EXISTS (SELECT 1 FROM creative_adsets r WHERE r.redo_of = s.id)
      GROUP BY s.id, a.name ORDER BY s.launch_date, s.slot`,
     [clientId]

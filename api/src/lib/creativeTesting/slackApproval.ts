@@ -4,6 +4,7 @@ import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { weekCode } from './naming'
 import { rejectAdset } from './store'
+import { todayIn } from '../recommendations/performance'
 
 // Creative testing approvals in Slack (2026-12-11). One post per ad set in the
 // client's TEAM channel (never a client channel), with every ad's image and
@@ -43,6 +44,11 @@ export interface ApprovalAdset {
   name: string
   /** The week's iteration ad set (new hooks on proven ads), not an angle slot. */
   is_iteration?: boolean
+  /** New versions of a winning ad, asked for in Slack (variations.ts): that ad's name and the request. */
+  version_of?: string | null
+  variation_request_id?: string | null
+  /** Creative testing is on for this client. Off: an approved ad set waits. */
+  testing_on?: boolean
   angle: string | null
   audience: string
   launch_date: string
@@ -95,7 +101,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
       type: 'mrkdwn',
       text:
         `:art: *Creative test for approval: ${esc(a.client_name)}*${redo}\n` +
-        `*${esc(a.name)}*\n${a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
+        `*${esc(a.name)}*\n${a.version_of ? `*New versions of \`${esc(a.version_of)}\`:* new hooks, same look, extra test budget` : a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
     },
   })
   a.ads.forEach((ad, i) => {
@@ -271,6 +277,7 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
   const { rows } = await db.query(
     `SELECT s.id, s.client_id, cl.name AS client_name, s.name, s.is_iteration, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
             s.daily_budget::float AS daily_budget, s.redo_round, s.status,
+            s.variation_request_id, vr.ad_name AS version_of, COALESCE(cs.enabled, FALSE) AS testing_on,
             COALESCE(json_agg(json_build_object(
               'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline, 'on_image_extra', c.on_image_extra, 'elements', c.elements,
               'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
@@ -282,8 +289,10 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
      JOIN clients cl ON cl.id = s.client_id
      LEFT JOIN creative_angles a ON a.id = s.angle_id
      LEFT JOIN creative_concepts c ON c.adset_id = s.id
+     LEFT JOIN ad_variation_requests vr ON vr.id = s.variation_request_id
+     LEFT JOIN creative_settings cs ON cs.client_id = s.client_id
      WHERE s.id = $1
-     GROUP BY s.id, cl.name, a.name`,
+     GROUP BY s.id, cl.name, a.name, vr.ad_name, cs.enabled`,
     [adsetId]
   )
   const r = rows[0]
@@ -306,6 +315,7 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
         attachments: [{ color: SLACK_COLORS.creative, fallback: 'Creative test approval', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test · approve or reject' }] }] }],
       })
     if (!res.ok) throw new Error(`Slack approval post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
+    if (a.variation_request_id) await db.query(`UPDATE ad_variation_requests SET posted_at = NOW() WHERE id = $1`, [a.variation_request_id])
     posted++
   }
   return { posted, skipped: null }
@@ -327,10 +337,21 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
     } catch (e) {
       return { ok: false, message: (e as Error).message }
     }
+    if (a.variation_request_id) {
+      // Back to the creative agent with the reason: same count, same budget.
+      await db.query(`UPDATE ad_variation_requests SET status = 'queued', reject_note = $2, posted_at = NULL WHERE id = $1`, [a.variation_request_id, d.note])
+      const { startAgent } = await import('./variations')
+      const when = await startAgent()
+      return { ok: true, summary: `:x: *Rejected* by <@${slackUserId}>: ${esc(d.note)}\nThe agent makes ${a.ads.length} new one${a.ads.length === 1 ? '' : 's'} from your note and posts here ${when}.` }
+    }
     return { ok: true, summary: `:x: *Rejected* by <@${slackUserId}>: ${esc(d.note)}\nThe agent will redo this slot with ${a.ads.length} new ads.` }
   }
 
-  const launch = d.launchDate && launchChoices(a.launch_date).includes(d.launchDate) ? d.launchDate : a.launch_date
+  const picked = d.launchDate && launchChoices(a.launch_date).includes(d.launchDate) ? d.launchDate : a.launch_date
+  // New versions are asked for any day, so a late approval starts tomorrow: the
+  // test days count from when the ads really run.
+  const tomorrow = addDays(todayIn('America/New_York'), 1)
+  const launch = a.variation_request_id && picked < tomorrow ? tomorrow : picked
   const budget = a.daily_budget === null ? null : Math.round(a.daily_budget * d.budgetMultiplier * 100) / 100
   const res = await db.query(
     `UPDATE creative_adsets SET status = 'approved', daily_budget = $2, launch_date = $3::date, decided_by = $4, decided_at = NOW()
@@ -346,7 +367,7 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
     `launches ${dayLabel(launch)} 12AM ET`,
     d.landing === 'home' && home ? 'landing: home page' : "landing: each ad's product page",
   ].filter(Boolean)
-  return { ok: true, summary: `:white_check_mark: *Approved* by <@${slackUserId}> · ${changes.join(' · ')}\nKado builds it in Meta next.` }
+  return { ok: true, summary: `:white_check_mark: *Approved* by <@${slackUserId}> · ${changes.join(' · ')}\n${a.testing_on === false ? 'Creative testing is off for this client, so this waits. Kado builds it in Meta once testing is on.' : 'Kado builds it in Meta next.'}` }
 }
 
 /** The message after a decision: the ads stay, the dropdowns and buttons become one line saying what happened. */

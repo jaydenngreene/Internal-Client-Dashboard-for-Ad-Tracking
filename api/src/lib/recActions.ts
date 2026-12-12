@@ -4,9 +4,11 @@ import { executeBudgetStep, getDailyBudgetBase } from './adBudget'
 import { Actor, recordBudgetChange, whoChangedBudget } from './budgetChanges'
 import { pauseScope, recordConfirmation } from './recommendations/outcomes'
 import { explainClosed } from './recClosed'
-import { CardEvidence, fatigueReason } from './recommendations/budgetCard'
-import { clientWindow, getClientTimezone, getWindowPerformance, roasOf } from './recommendations/performance'
-import { isKeeper, RULES } from './recommendations/rules'
+import { offerBlocks, offerFor, testCpa, VariationOffer } from './creativeTesting/variations'
+import { adEvidence } from './recommendations/adEvidence'
+import { fatigueReason } from './recommendations/budgetCard'
+import { roasOf } from './recommendations/performance'
+import { isKeeper } from './recommendations/rules'
 import { getClientTarget } from './recommendations/targets'
 
 // Kado recommendations you can act on from Slack (2026-12-11). The daily
@@ -302,6 +304,9 @@ export interface RecItem {
   why: string
   /** Tired creative that's still making money: no Turn off button. */
   keep?: boolean
+  /** Tired ads: the Meta ad, and new versions of it if it was winning before it dropped. */
+  adId?: string
+  versions?: VariationOffer | null
   /** Budget recs: today's daily budget, for the dollar amounts on the buttons. */
   dailyBudget?: number | null
   /** Budget raises: the step Kado suggests. At 10% (the last 3 days slowed down) it's the only one offered. */
@@ -409,34 +414,11 @@ export function recBlocks(r: RecItem): unknown[] {
         { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') },
       ],
     },
+    ...offerBlocks(r.versions),
   ]
 }
 
 const num = (v: string | null | undefined) => (v === null || v === undefined ? null : Number(v))
-
-/** The numbers for tired-ad cards. Null if they can't be read: the card still says what got worse. */
-async function adEvidence(clientId: string, adIds: string[]): Promise<Map<string, CardEvidence> | null> {
-  try {
-    const tz = await getClientTimezone(clientId)
-    const [long, recent, last3] = await Promise.all(
-      [RULES.longDays, RULES.recentDays, RULES.paceDays].map((d) => {
-        const w = clientWindow(d, tz)
-        return getWindowPerformance(clientId, w.from, w.to)
-      })
-    )
-    const out = new Map<string, CardEvidence>()
-    for (const [key, ad] of long.ads) {
-      const r = recent.ads.get(key)
-      if (!r || !ad.adId || ad.platform !== 'facebook_ads' || !adIds.includes(ad.adId)) continue
-      const name = ad.adName ?? ad.adId
-      out.set(ad.adId, { name, long: ad, recent: r, last3: last3.ads.get(key) ?? null, ads: [], tired: [name], isAd: true })
-    }
-    return out
-  } catch (err) {
-    console.warn('[rec] tired-ad numbers failed', err instanceof Error ? err.message : err)
-    return null
-  }
-}
 
 /** Pending pause recommendations and fatigue flags for one client, most important first. */
 export async function listRecItems(clientId: string, limit = 5): Promise<RecItem[]> {
@@ -446,8 +428,8 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
      ORDER BY confidence = 'high' DESC NULLS LAST, spend DESC NULLS LAST LIMIT $2`,
     [clientId, limit]
   )
-  const { rows: f } = await db.query<{ id: string; ad_name: string | null; ad_id: string; decline_pct: string; primary_metric: string | null; week_roas: string | null; trends: Record<string, any> | null }>(
-    `SELECT id, ad_name, ad_id, decline_pct, primary_metric, metrics_triggered->'roas'->>'recentLong' AS week_roas, metrics_triggered AS trends FROM creative_fatigue_signals
+  const { rows: f } = await db.query<{ id: string; ad_name: string | null; campaign_name: string | null; ad_id: string; decline_pct: string; primary_metric: string | null; week_roas: string | null; trends: Record<string, any> | null }>(
+    `SELECT id, ad_name, campaign_name, ad_id, decline_pct, primary_metric, metrics_triggered->'roas'->>'recentLong' AS week_roas, metrics_triggered AS trends FROM creative_fatigue_signals
      WHERE client_id = $1 AND status = 'active' AND platform = 'facebook_ads' AND COALESCE(campaign_name, '') !~* '^TEST_'
      ORDER BY decline_pct DESC LIMIT $2`,
     [clientId, limit]
@@ -461,7 +443,13 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
   )
   // An ad still at the keep bar gets a "make new versions" card with no Turn off.
   const target = f.length ? await getClientTarget(clientId) : null
-  const evidence = f.length ? await adEvidence(clientId, f.map((r) => r.ad_id)) : null
+  const evidence = f.length ? await adEvidence(clientId) : null
+  // New versions only for a tired ad that was at target in the 14 days before it
+  // dropped. The flag leaves ROAS out under 3 traced sales, so those don't count.
+  const wasWinning = f.filter((r) => target?.targetRoas && Number(r.trends?.roas?.priorLong ?? 0) >= target.targetRoas)
+  const cpa = wasWinning.length ? await testCpa(clientId, target) : null
+  const versions = new Map<string, VariationOffer | null>()
+  for (const r of wasWinning) versions.set(r.ad_id, await offerFor(clientId, r.ad_id, r.ad_name ?? r.ad_id, cpa, [r.campaign_name, evidence?.get(r.ad_id)?.evidence.long.adsetName]))
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
   return [
     ...b.map((r): RecItem => {
@@ -482,12 +470,13 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
     ...f.map((r) => {
       // The flag leaves ROAS out under 3 traced sales; the keep bar still applies then.
-      const ev = evidence?.get(r.ad_id) ?? null
+      const found = evidence?.get(r.ad_id)?.evidence
+      const ev = found ? { ...found, tired: [found.name] } : null
       const weekRoas = num(r.week_roas) ?? (ev ? roasOf(ev.recent) : null)
       const keep = target !== null && isKeeper(weekRoas, target)
       const name = r.ad_name ?? r.ad_id
       return {
-        kind: 'f' as const, id: r.id, adName: name, keep,
+        kind: 'f' as const, id: r.id, adName: name, keep, adId: r.ad_id, versions: versions.get(r.ad_id) ?? null,
         why: fatigueReason(name, r.primary_metric, r.trends?.[r.primary_metric ?? 'ctr'], Number(r.decline_pct), keep ? weekRoas : null, ev, target),
       }
     }),

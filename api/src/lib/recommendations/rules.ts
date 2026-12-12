@@ -179,6 +179,25 @@ export function holdForRevenueFloor(roas: number, target: ClientTarget): boolean
   return below && !clearlyLosing(roas, target)
 }
 
+/**
+ * A winner worth making new versions of: the raise rule's 14 and 7 days, or a
+ * strong 7 days. No 3-day brake: no money is added to this ad, and a winner
+ * slowing down is when new versions are needed most.
+ */
+export function isWinningAd(long: EntityPerf, recent: EntityPerf, target: Pick<ClientTarget, 'targetRoas'>): boolean {
+  const l = roasOf(long)
+  const r = roasOf(recent)
+  if (target.targetRoas === null || l === null || r === null) return false
+  const proven =
+    l >= target.targetRoas * RULES.scaleLongMultiple &&
+    r >= target.targetRoas * RULES.scaleRecentMultiple &&
+    salesOf(long) >= RULES.scaleMinBlendedSales &&
+    long.tracedSales >= RULES.scaleMinTracedSales
+  const early =
+    r >= target.targetRoas * RULES.earlyRecentMultiple && salesOf(recent) >= RULES.earlyMinBlendedSales && recent.tracedSales >= RULES.earlyMinTracedSales
+  return proven || early
+}
+
 // Outcome verdict for a confirmed recommendation: did profit in the scope
 // (blended, after margins) move by more than noise? Threshold is the larger
 // of 5% of the pre-period profit, 2% of pre-period spend, or $5.

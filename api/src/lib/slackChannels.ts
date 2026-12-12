@@ -172,13 +172,13 @@ export async function ensureClientChannels(clientId: string): Promise<ClientChan
   const raw = rows[0].name.trim()
   const clientName = raw !== raw.toLowerCase() ? raw : raw.length <= 4 ? raw.toUpperCase() : raw.replace(/\b\w/g, (c) => c.toUpperCase())
   if (client.status === 'created' || client.status === 'found') {
-    if (flags[0]?.client_w !== client.id && (await madeByKado(client.id))) {
+    if (flags[0]?.client_w !== client.id && (await madeByKado(client.id, notes))) {
       await postPinned(client.id, clientWelcome(clientName))
       welcomed.slack_client_welcome = client.id
     }
   }
   if (team.status === 'created' || team.status === 'found') {
-    if (flags[0]?.team_w !== team.id && (await madeByKado(team.id))) {
+    if (flags[0]?.team_w !== team.id && (await madeByKado(team.id, notes))) {
       await postPinned(team.id, [teamWelcome(clientName, client.status === 'created' || client.status === 'found' ? client.id : null)])
       welcomed.slack_team_welcome = team.id
     }
@@ -264,13 +264,18 @@ export async function clientMention(clientId: string): Promise<string> {
 // ---------- Welcome posts (copy matches the GCG Ops bot, reviewed 2026-12-08) ----------
 
 let kadoUserId: string | null = null
-async function madeByKado(channelId: string): Promise<boolean> {
+/** Who made the channel. Kado's bot user id or Kado's app (bot id) both count. */
+async function madeByKado(channelId: string, notes: string[]): Promise<boolean> {
   try {
-    if (!kadoUserId) kadoUserId = String((await slackCall('auth.test', {})).user_id)
+    const me = await slackCall('auth.test', {})
+    kadoUserId = String(me.user_id)
     const info = await slackCall('conversations.info', { channel: channelId })
-    return info.channel?.creator === kadoUserId
+    const creator = info.channel?.creator
+    if (creator === kadoUserId) return true
+    notes.push(`#${info.channel?.name ?? channelId}: no welcome post, it was made by someone else (Slack user ${creator}), so GCG Ops' posts are already there.`)
+    return false
   } catch (err) {
-    console.warn('[slack-channels] creator check', err)
+    notes.push(`Welcome post check failed for ${channelId}: ${(err as Error).message}`)
     return false
   }
 }

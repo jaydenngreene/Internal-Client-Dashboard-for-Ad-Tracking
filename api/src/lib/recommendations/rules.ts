@@ -35,6 +35,11 @@ export const RULES = {
   scaleStepHigh: 0.2,
   scaleStepMedium: 0.15,
   reduceStep: 0.2,
+  // Keep bar (2026-12-12, same for every client): 2.50x or better over the last
+  // 7 days is making money, so it's never paused or cut, even when the client's
+  // own target is far higher. The morning brief reads this number from Kado
+  // (target.keepRoas), so the brief and the buttons can't disagree.
+  keepRoas: 2.5,
 } as const
 
 export interface Verdict {
@@ -51,6 +56,12 @@ function tolerance(target: ClientTarget): number {
   return target.source === 'historical' ? RULES.underToleranceHistorical : RULES.underTolerance
 }
 
+/** Doing well enough to leave alone: at the keep bar over 7 days, and not under break-even. */
+export function isKeeper(recentRoas: number | null, target: Pick<ClientTarget, 'breakEvenRoas'>): boolean {
+  if (recentRoas === null || recentRoas < RULES.keepRoas) return false
+  return target.breakEvenRoas === null || recentRoas >= target.breakEvenRoas
+}
+
 // gateSpendThreshold: the existing data-sufficiency gate's spend bar (3x the
 // client's cost per purchase), used when no target CPA can be derived.
 export function shouldPause(long: EntityPerf, recent: EntityPerf, target: ClientTarget, gateSpendThreshold: number): Verdict | null {
@@ -63,6 +74,7 @@ export function shouldPause(long: EntityPerf, recent: EntityPerf, target: Client
   const recentRoas = roasOf(recent) ?? 0
   const bar = target.targetRoas * tolerance(target)
   if (longRoas >= bar || recentRoas >= bar) return null
+  if (isKeeper(recentRoas, target)) return null
   const high =
     longRoas < target.targetRoas * 0.5 && long.spend >= minSpend(target, RULES.pauseMinCpaMultiples * 2, gateSpendThreshold * 2)
   return { confidence: high ? 'high' : 'medium', longRoas, recentRoas }
@@ -94,6 +106,7 @@ export function budgetVerdict(long: EntityPerf, recent: EntityPerf, target: Clie
   }
 
   // Cut back.
+  if (isKeeper(recentRoas, target)) return null
   const bar = target.targetRoas * tolerance(target)
   if (longRoas < bar && recentRoas < bar && long.spend >= minSpend(target, RULES.reduceMinCpaMultiples, gateSpendThreshold * 1.5)) {
     const high = longRoas < target.targetRoas * 0.5

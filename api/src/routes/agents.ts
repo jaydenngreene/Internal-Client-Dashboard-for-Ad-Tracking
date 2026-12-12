@@ -4,6 +4,7 @@ import { db } from '../db'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
+import { RULES } from '../lib/recommendations/rules'
 import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudgets, CampaignBudget, FacebookAdset } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
@@ -351,6 +352,8 @@ export async function agentRoutes(app: FastifyInstance) {
         targetRoas: nullableRound(target.targetRoas),
         targetCpa: nullableRound(target.targetCpa),
         breakEvenRoas: nullableRound(target.breakEvenRoas),
+        // At or above this over 7 days: never turn off or cut (unless under break-even).
+        keepRoas: RULES.keepRoas,
         source: target.source,
         label: target.label,
       },

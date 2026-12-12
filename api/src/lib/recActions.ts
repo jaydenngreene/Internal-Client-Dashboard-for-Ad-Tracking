@@ -3,6 +3,8 @@ import { pauseAd } from './adPause'
 import { executeBudgetStep, getDailyBudgetBase } from './adBudget'
 import { Actor, recordBudgetChange, whoChangedBudget } from './budgetChanges'
 import { pauseScope, recordConfirmation } from './recommendations/outcomes'
+import { isKeeper } from './recommendations/rules'
+import { getClientTarget } from './recommendations/targets'
 
 // Kado recommendations you can act on from Slack (2026-12-11). The daily
 // brief lists each pending pause recommendation and creative fatigue flag
@@ -289,6 +291,8 @@ export interface RecItem {
   id: string
   adName: string
   why: string
+  /** Tired creative that's still making money: no Turn off button. */
+  keep?: boolean
   /** Budget recs: today's daily budget, for the dollar amounts on the buttons. */
   dailyBudget?: number | null
   /** Paired shift: ad set A (cut) and ad set B (raise); a side already decided in Kado is left out. */
@@ -376,7 +380,7 @@ export function recBlocks(r: RecItem): unknown[] {
       type: 'actions',
       block_id: `recact:${r.kind}:${r.id}`,
       elements: [
-        {
+        ...(r.keep ? [] : [{
           type: 'button',
           style: 'danger',
           action_id: `${REC_PREFIX}:off:${r.kind}:${r.id}`,
@@ -389,12 +393,14 @@ export function recBlocks(r: RecItem): unknown[] {
             deny: plain('No'),
             style: 'danger',
           },
-        },
+        }]),
         { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') },
       ],
     },
   ]
 }
+
+const num = (v: string | null | undefined) => (v === null || v === undefined ? null : Number(v))
 
 /** Pending pause recommendations and fatigue flags for one client, most important first. */
 export async function listRecItems(clientId: string, limit = 5): Promise<RecItem[]> {
@@ -404,8 +410,8 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
      ORDER BY confidence = 'high' DESC NULLS LAST, spend DESC NULLS LAST LIMIT $2`,
     [clientId, limit]
   )
-  const { rows: f } = await db.query<{ id: string; ad_name: string | null; ad_id: string; decline_pct: string; primary_metric: string | null }>(
-    `SELECT id, ad_name, ad_id, decline_pct, primary_metric FROM creative_fatigue_signals
+  const { rows: f } = await db.query<{ id: string; ad_name: string | null; ad_id: string; decline_pct: string; primary_metric: string | null; week_roas: string | null }>(
+    `SELECT id, ad_name, ad_id, decline_pct, primary_metric, metrics_triggered->'roas'->>'recentLong' AS week_roas FROM creative_fatigue_signals
      WHERE client_id = $1 AND status = 'active' AND platform = 'facebook_ads' AND COALESCE(campaign_name, '') !~* '^TEST_'
      ORDER BY decline_pct DESC LIMIT $2`,
     [clientId, limit]
@@ -417,6 +423,8 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
      ORDER BY kind = 'pair' DESC, kind = 'increase' DESC, confidence = 'high' DESC NULLS LAST, created_at DESC LIMIT $2`,
     [clientId, limit]
   )
+  // An ad still at the keep bar gets a "make new versions" card with no Turn off.
+  const target = f.some((r) => isKeeper(num(r.week_roas), { breakEvenRoas: null })) ? await getClientTarget(clientId) : null
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
   return [
     ...b.map((r): RecItem => {
@@ -435,10 +443,16 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
       return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised }
     }),
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
-    ...f.map((r) => ({
-      kind: 'f' as const, id: r.id, adName: r.ad_name ?? r.ad_id,
-      why: `${(r.primary_metric ?? 'CTR').toUpperCase()} down ${Number(r.decline_pct).toFixed(0)}% vs before: the creative is wearing out.`,
-    })),
+    ...f.map((r) => {
+      const weekRoas = num(r.week_roas)
+      const keep = target !== null && isKeeper(weekRoas, target)
+      const metric = (r.primary_metric ?? 'CTR').toUpperCase()
+      const trend = `${metric} ${metric === 'CPA' ? 'up' : 'down'} ${Number(r.decline_pct).toFixed(0)}% vs before: the creative is wearing out.`
+      return {
+        kind: 'f' as const, id: r.id, adName: r.ad_name ?? r.ad_id, keep,
+        why: keep ? `${trend} It's still at ${weekRoas!.toFixed(2)}x ROAS over 7 days, so keep it on and make new versions of it.` : trend,
+      }
+    }),
   ]
 }
 

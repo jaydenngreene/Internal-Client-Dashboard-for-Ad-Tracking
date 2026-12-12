@@ -19,6 +19,11 @@ describe('Turn off / Dismiss in Slack', () => {
     expect(decodeRec(`rec:off:x:${id}`)).toBeNull()
     expect(decodeRec('todo:abc')).toBeNull()
   })
+  it('a tired ad still making money gets Dismiss but no Turn off', () => {
+    const ids = (keep: boolean) => (recBlocks({ kind: 'f', id, adName: 'a', why: 'b', keep }) as any[])[1].elements.map((e: any) => e.action_id)
+    expect(ids(true)).toEqual([`rec:dismiss:f:${id}`])
+    expect(ids(false)).toEqual([`rec:off:f:${id}`, `rec:dismiss:f:${id}`])
+  })
   it('after a click the buttons become one line, the rest of the brief stays', () => {
     const blocks = [{ block_id: 'head' }, ...(recBlocks({ kind: 'f', id, adName: 'a', why: 'b' }) as any[]), { block_id: 'foot' }]
     const out = resolvedRecMessage({ text: 't', blocks }, 'f', id, 'turned off') as any

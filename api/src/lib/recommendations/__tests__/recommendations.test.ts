@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildEntities, applyBlend, SpendRow, RevenueRow, EntityPerf, roasOf } from '../performance'
 import { breakEvenRoas, resolveTarget, ClientTarget, HistoryWindow, pickBaseline, revenueBelowBaseline } from '../targets'
-import { shouldPause, budgetVerdict, outcomeVerdict, holdForRevenueFloor } from '../rules'
+import { shouldPause, budgetVerdict, isKeeper, outcomeVerdict, holdForRevenueFloor } from '../rules'
 
 const spend = (o: Partial<SpendRow>): SpendRow => ({
   platform: 'facebook_ads',
@@ -201,6 +201,24 @@ describe('budgetVerdict', () => {
   })
   it('cuts a loser with enough spend', () => {
     expect(budgetVerdict(entity(500, 400, 5), entity(250, 180, 2), target, 90)?.action).toBe('decrease')
+  })
+})
+
+describe('keep bar (2.50x over 7 days is never paused or cut)', () => {
+  // BlackB4U, 2026-12-12: 7.38x target, Howard_Hoodie 3.19x over 14 days and 2.94x over 7.
+  const high: ClientTarget = { ...target, targetRoas: 7.38, targetCpa: 16.45, source: 'historical', breakEvenRoas: null }
+  it('leaves a 2.94x ad and a 2.98x ad set alone under a 7.38x target', () => {
+    expect(shouldPause(entity(434, 1385, 14.1), entity(233, 685, 7), high, 90)).toBeNull()
+    expect(budgetVerdict(entity(670, 2452, 20.5), entity(332, 989, 9), high, 90)).toBeNull()
+  })
+  it('still flags one under the bar', () => {
+    expect(shouldPause(entity(434, 1000, 10), entity(233, 560, 5), high, 90)).not.toBeNull()
+    expect(budgetVerdict(entity(670, 1500, 12), entity(332, 800, 6), high, 90)?.action).toBe('decrease')
+  })
+  it('does not protect an ad under break-even', () => {
+    expect(isKeeper(2.5, { breakEvenRoas: null })).toBe(true)
+    expect(isKeeper(2.6, { breakEvenRoas: 3 })).toBe(false)
+    expect(isKeeper(null, { breakEvenRoas: null })).toBe(false)
   })
 })
 

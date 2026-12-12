@@ -449,7 +449,7 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
   const wasWinning = f.filter((r) => target?.targetRoas && Number(r.trends?.roas?.priorLong ?? 0) >= target.targetRoas)
   const cpa = wasWinning.length ? await testCpa(clientId, target) : null
   const versions = new Map<string, VariationOffer | null>()
-  for (const r of wasWinning) versions.set(r.ad_id, await offerFor(clientId, r.ad_id, r.ad_name ?? r.ad_id, cpa, [r.campaign_name, evidence?.get(r.ad_id)?.evidence.long.adsetName]))
+  for (const r of wasWinning) versions.set(r.ad_id, await offerFor(clientId, r.ad_id, r.ad_name ?? r.ad_id, cpa, evidence?.get(r.ad_id)?.spend ?? 0))
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
   return [
     ...b.map((r): RecItem => {

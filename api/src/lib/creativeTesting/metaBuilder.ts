@@ -221,6 +221,42 @@ export function creativeParams(ctx: BuildContext, c: CreativeInput): Params {
   }
 }
 
+/** An ad set for new versions of a retargeting or catalog ad: the original ad set's audience and goal, its own budget. */
+export function copiedAdsetParams(original: Record<string, any>, a: { name: string; campaignId: string; dailyBudget: number; launchDate: string }): Params {
+  return {
+    name: a.name,
+    campaign_id: a.campaignId,
+    daily_budget: Math.round(a.dailyBudget * 100),
+    bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+    billing_event: original.billing_event,
+    optimization_goal: original.optimization_goal,
+    promoted_object: original.promoted_object,
+    targeting: original.targeting,
+    attribution_spec: original.attribution_spec,
+    start_time: etMidnight(a.launchDate),
+    status: 'ACTIVE',
+  }
+}
+
+/** A catalog ad's creative with new text. The products, cards and link stay exactly as the original has them. */
+export function catalogCreativeParams(original: Record<string, any>, c: { name: string; primaryText: string; headline: string; description: string; urlTags: string }): Params {
+  const spec = original.object_story_spec ?? {}
+  const t = spec.template_data
+  if (!t || !original.product_set_id) throw new MetaError('The original ad is no longer a catalog ad in Meta.', null, false)
+  // A fixed first card carries its own headline; product cards keep theirs.
+  const cards = t.child_attachments?.map((k: Record<string, unknown>) => (k.static_card ? { ...k, name: c.headline, ...(c.description ? { description: c.description } : {}) } : k))
+  return {
+    name: c.name,
+    product_set_id: original.product_set_id,
+    object_story_spec: {
+      ...spec,
+      template_data: { ...t, message: c.primaryText, ...(c.headline ? { name: c.headline } : {}), ...(c.description ? { description: c.description } : {}), ...(cards ? { child_attachments: cards } : {}) },
+    },
+    degrees_of_freedom_spec: { creative_features_spec: Object.fromEntries(CREATIVE_FEATURES_OFF.map((f) => [f, { enroll_status: 'OPT_OUT' }])) },
+    url_tags: c.urlTags,
+  }
+}
+
 // ---------- context ----------
 
 export async function buildContext(clientId: string): Promise<BuildContext> {
@@ -270,18 +306,19 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
   }
 }
 
-async function ensureTestCampaign(clientId: string, ctx: BuildContext): Promise<string> {
-  const { rows } = await db.query<{ test_cold_campaign_id: string | null; brand_code: string | null; name: string }>(
-    `SELECT s.test_cold_campaign_id, s.brand_code, c.name FROM creative_settings s JOIN clients c ON c.id = s.client_id WHERE s.client_id = $1`,
+async function ensureTestCampaign(clientId: string, ctx: BuildContext, group: 'COLD' | 'RT' = 'COLD'): Promise<string> {
+  const col = group === 'RT' ? 'test_rt_campaign_id' : 'test_cold_campaign_id'
+  const { rows } = await db.query<{ campaign_id: string | null; brand_code: string | null; name: string }>(
+    `SELECT s.${col} AS campaign_id, s.brand_code, c.name FROM creative_settings s JOIN clients c ON c.id = s.client_id WHERE s.client_id = $1`,
     [clientId]
   )
   const r = rows[0]
-  if (r.test_cold_campaign_id) {
-    const c = await graph('GET', r.test_cold_campaign_id, ctx.token, { fields: 'id,effective_status' }).catch(() => null)
-    if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.test_cold_campaign_id
+  if (r.campaign_id) {
+    const c = await graph('GET', r.campaign_id, ctx.token, { fields: 'id,effective_status' }).catch(() => null)
+    if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.campaign_id
   }
-  const created = await withRetry(() => graph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(testCampaignName('COLD', r.brand_code || r.name), ctx.metaEvent)))
-  await db.query(`UPDATE creative_settings SET test_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, created.id])
+  const created = await withRetry(() => graph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(testCampaignName(group, r.brand_code || r.name), ctx.metaEvent)))
+  await db.query(`UPDATE creative_settings SET ${col} = $2 WHERE client_id = $1`, [clientId, created.id])
   return String(created.id)
 }
 
@@ -296,10 +333,11 @@ async function uploadImage(ctx: BuildContext, url: string): Promise<string> {
 }
 
 /** Read the ad back from Meta: link tags and landing page must be exactly what Kado sent. */
-export async function verifyAd(ctx: BuildContext, adId: string, link: string): Promise<string[]> {
+export async function verifyAd(ctx: BuildContext, adId: string, link: string | null): Promise<string[]> {
   const ad = await graph('GET', adId, ctx.token, { fields: 'creative{url_tags,asset_feed_spec{link_urls}}' })
   const problems: string[] = []
   if ((ad.creative?.url_tags ?? '') !== ctx.urlTags) problems.push(`link tags came back as "${ad.creative?.url_tags ?? ''}"`)
+  if (link === null) return problems // catalog ad: the link is the original's, each card opens its product
   const links = (ad.creative?.asset_feed_spec?.link_urls ?? []).map((l: { website_url?: string }) => l.website_url)
   if (!links.includes(link)) problems.push(`landing page came back as ${links.join(', ') || 'missing'}`)
   return problems
@@ -338,12 +376,14 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
     )
     metaAdsetId = rows[0].meta_adset_id
     if (!metaAdsetId) {
-      const campaignId = await ensureTestCampaign(clientId, ctx)
+      const campaignId = await ensureTestCampaign(clientId, ctx, a.audience === 'COLD' ? 'COLD' : 'RT')
       if (a.daily_budget === null) throw new MetaError('The ad set has no daily budget.', null, false)
       const c = ctx
-      const made = await withRetry(() =>
-        graph('POST', `${c.account}/adsets`, c.token, adsetParams(c, { name: a.name, campaignId, dailyBudget: a.daily_budget!, launchDate: a.launch_date }))
-      )
+      const set = { name: a.name, campaignId, dailyBudget: a.daily_budget, launchDate: a.launch_date }
+      const params = a.version_adset_id
+        ? copiedAdsetParams(await withRetry(() => graph('GET', a.version_adset_id!, c.token, { fields: 'billing_event,optimization_goal,promoted_object,targeting,attribution_spec' })), set)
+        : adsetParams(c, set)
+      const made = await withRetry(() => graph('POST', `${c.account}/adsets`, c.token, params))
       metaAdsetId = String(made.id)
       await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, meta_campaign_id = $3 WHERE id = $1`, [adsetId, metaAdsetId, campaignId])
     }
@@ -360,21 +400,25 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
     for (const ad of a.ads) {
       if (already.get(ad.concept_id)) { built.push(ad.concept_id); continue }
       try {
-        if (!ad.image_url || !ad.image_url_916) throw new MetaError('Missing the 4:5 or 9:16 image.', null, false)
+        const catalog = a.version_kind === 'catalog'
+        if (!catalog && (!ad.image_url || !ad.image_url_916)) throw new MetaError('Missing the 4:5 or 9:16 image.', null, false)
         const c = ctx
-        const link = cleanLandingUrl(ad.landing_url)
-        const [feedHash, storyHash] = [await uploadImage(c, ad.image_url), await uploadImage(c, ad.image_url_916)]
-        const creative = await withRetry(() =>
-          graph('POST', `${c.account}/adcreatives`, c.token, creativeParams(c, {
-            name: ad.concept_id, primaryText: ad.primary_text, headline: ad.ad_headline, description: ad.ad_description, link, feedHash, storyHash,
-          }))
-        )
+        const link = catalog ? ad.landing_url : cleanLandingUrl(ad.landing_url)
+        const copy = { name: ad.concept_id, primaryText: ad.primary_text, headline: ad.ad_headline, description: ad.ad_description }
+        let params: Params
+        if (catalog) {
+          const source = await withRetry(() => graph('GET', a.version_ad_id!, c.token, { fields: 'creative{product_set_id,object_story_spec}' }))
+          params = catalogCreativeParams(source.creative ?? {}, { ...copy, urlTags: c.urlTags })
+        } else {
+          params = creativeParams(c, { ...copy, link, feedHash: await uploadImage(c, ad.image_url!), storyHash: await uploadImage(c, ad.image_url_916!) })
+        }
+        const creative = await withRetry(() => graph('POST', `${c.account}/adcreatives`, c.token, params))
         await db.query(`UPDATE creative_concepts SET meta_creative_id = $2 WHERE adset_id = $1 AND concept_id = $3`, [adsetId, creative.id, ad.concept_id])
         const made = await withRetry(() =>
           graph('POST', `${c.account}/ads`, c.token, { name: ad.concept_id, adset_id: metaAdsetId, creative: { creative_id: creative.id }, status: 'ACTIVE' })
         )
         await db.query(`UPDATE creative_concepts SET meta_ad_id = $2, landing_url = $3 WHERE adset_id = $1 AND concept_id = $4`, [adsetId, made.id, link, ad.concept_id])
-        const problems = await verifyAd(c, String(made.id), link)
+        const problems = await verifyAd(c, String(made.id), catalog ? null : link)
         if (problems.length) {
           // A wrong tag means purchases would go uncredited: pause it and hand it to the media buyer.
           await graph('POST', String(made.id), c.token, { status: 'PAUSED' }).catch(() => null)
@@ -466,7 +510,7 @@ async function postBuildFailure(
   await db.query(`UPDATE creative_adsets SET manual_todo_id = $2 WHERE id = $1`, [a.id, todo.id])
 
   const { rows: br } = await db.query<{ brand_code: string | null }>(`SELECT brand_code FROM creative_settings WHERE client_id = $1`, [clientId])
-  const campaign = testCampaignName('COLD', br[0]?.brand_code || a.client_name)
+  const campaign = testCampaignName(a.audience === 'COLD' ? 'COLD' : 'RT', br[0]?.brand_code || a.client_name)
   const blocks: unknown[] = [
     {
       type: 'section',
@@ -475,7 +519,7 @@ async function postBuildFailure(
         text:
           `:rotating_light: *Didn't post to Meta: ${esc(a.name)}* (${a.client_name})\n` +
           (whole
-            ? `Kado couldn't make the ad set. Make it by hand: name \`${esc(a.name)}\`, in campaign \`${campaign}\` (ABO, Sales), $${(a.daily_budget ?? 0).toFixed(2)}/day, Purchase on the client pixel, Advantage+ audience US 18+, Advantage+ placements, 7-day click 1-day view, starts ${dayLabel(a.launch_date)} 12AM ET, no end date.`
+            ? `Kado couldn't make the ad set. Make it by hand: name \`${esc(a.name)}\`, in campaign \`${campaign}\` (ABO, Sales), $${(a.daily_budget ?? 0).toFixed(2)}/day, ${a.version_adset_name ? `same audience and settings as ad set \`${esc(a.version_adset_name)}\` (duplicate it)` : 'Purchase on the client pixel, Advantage+ audience US 18+, Advantage+ placements, 7-day click 1-day view'}, starts ${dayLabel(a.launch_date)} 12AM ET, no end date.`
             : `The ad set is live in Meta${r.built.length ? ` with ${r.built.length} ad(s)` : ''}. Add the ad(s) below to it by hand.`) +
           `\nAdvantage+ creative enhancements OFF. Use the exact ad names and URL parameters so Kado can track them.`,
       },
@@ -485,6 +529,7 @@ async function postBuildFailure(
   ]
   for (const ad of failedAds) {
     blocks.push({ type: 'divider' })
+    if (a.version_kind === 'catalog') blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `Duplicate \`${esc(a.version_of ?? '')}\` and change only the name and text:` } })
     blocks.push({ type: 'section', text: { type: 'mrkdwn', text: manualAdText(ad, urlTags) } })
     if (ad.image_url && /^https:\/\//.test(ad.image_url)) blocks.push({ type: 'image', image_url: ad.image_url, alt_text: ad.concept_id })
   }

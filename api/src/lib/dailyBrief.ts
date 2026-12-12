@@ -284,7 +284,7 @@ export async function buildDailyBrief(
     text.push('Winning ads')
     for (const a of winners) {
       text.push(`- ${a.name}`, ...a.lines)
-      if (a.offer?.daily.length) text.push(`New versions, extra budget a day for 7 days: ${a.offer.daily.map((d, i) => `${i + 1} = $${d}`).join(', ')}`)
+      if (a.offer?.daily.length) text.push(`To do: make new versions? Suggested ${a.offer.suggested}. Extra budget a day for 7 days: ${a.offer.daily.map((d, i) => `${i + 1} = $${d}`).join(', ')}`)
     }
     text.push('')
   }

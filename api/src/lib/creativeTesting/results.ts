@@ -81,7 +81,8 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     concepts,
     {
       COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: s.target_roas, mode: s.test_mode },
-      RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: s.target_roas, mode: s.test_mode },
+      // Versions of a retargeting ad can run while weekly retargeting tests are off: same bar as the rest.
+      RT: { targetCpa: (rt ?? cold).inputs.targetCpa, targetRoas: s.target_roas, mode: s.test_mode },
     },
     today,
     tctx
@@ -234,6 +235,7 @@ interface WinnerRow {
   on_image_headline: string
   image_url: string | null
   result_reason: string | null
+  home_adset?: string | null
   adset_name: string | null
   daily_budget: string | null
 }
@@ -251,7 +253,9 @@ export function winnerBlocks(w: WinnerRow): unknown[] {
   if (w.image_url && /^https:\/\//.test(w.image_url)) blocks.push({ type: 'image', image_url: w.image_url, alt_text: w.concept_id })
   blocks.push({
     type: 'context',
-    elements: [{ type: 'mrkdwn', text: "Graduate moves this ad (same post, so its likes and comments come along) into this week's WIN_ ad set in the SCALE_ campaign and pauses the test ad." }],
+    elements: [{ type: 'mrkdwn', text: w.home_adset
+      ? `Graduate adds this ad (same post) to \`${esc(w.home_adset)}\`, where the original runs, and pauses the test ad.`
+      : "Graduate moves this ad (same post, so its likes and comments come along) into this week's WIN_ ad set in the SCALE_ campaign and pauses the test ad." }],
   })
   blocks.push({
     type: 'actions',
@@ -264,7 +268,8 @@ export function winnerBlocks(w: WinnerRow): unknown[] {
 async function loadWinner(conceptUuid: string): Promise<WinnerRow | null> {
   const { rows } = await db.query<WinnerRow>(
     `SELECT c.id, c.client_id, c.concept_id, cl.name AS client_name, c.on_image_headline, c.image_url, c.result_reason,
-            s.name AS adset_name, s.daily_budget
+            s.name AS adset_name, s.daily_budget,
+            (SELECT r.source->>'adset_name' FROM ad_variation_requests r WHERE r.id = s.variation_request_id) AS home_adset
      FROM creative_concepts c JOIN clients cl ON cl.id = c.client_id LEFT JOIN creative_adsets s ON s.id = c.adset_id
      WHERE c.id = $1`,
     [conceptUuid]
@@ -361,6 +366,13 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
   )
   if (!claim.rowCount) return { ok: false, message: 'This ad was already graduated, or it is not a winner.' }
   const w = claim.rows[0]
+  // A new version of a retargeting or catalog ad goes back to the ad set its original runs in.
+  const { rows: home } = await db.query<{ adset_id: string | null; adset_name: string | null; kind: string | null }>(
+    `SELECT r.source->>'adset_id' AS adset_id, r.source->>'adset_name' AS adset_name, r.source->>'kind' AS kind
+     FROM creative_concepts c JOIN creative_adsets s ON s.id = c.adset_id JOIN ad_variation_requests r ON r.id = s.variation_request_id WHERE c.id = $1`,
+    [conceptUuid]
+  )
+  const original = home[0]?.adset_id ? { id: home[0].adset_id, name: home[0].adset_name ?? home[0].adset_id } : null
   const undo = () => db.query(`UPDATE creative_concepts SET graduated_at = NULL WHERE id = $1 AND scale_ad_id IS NULL`, [conceptUuid])
   if (!w.meta_creative_id) {
     await undo()
@@ -369,6 +381,19 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
   try {
     const ctx = await buildContext(w.client_id)
     const today = todayIn('America/New_York')
+    if (original) {
+      const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {
+        name: w.concept_id, adset_id: original.id, creative: { creative_id: w.meta_creative_id }, status: 'ACTIVE',
+      })
+      const problems = await verifyAd(ctx, String(ad.id), home[0].kind === 'catalog' ? null : cleanLandingUrl(w.landing_url))
+      if (problems.length) {
+        await pauseInMeta(ctx, String(ad.id))
+        throw new MetaError(`Made the ad but paused it because tracking is wrong: ${problems.join('; ')}`, null, false)
+      }
+      await db.query(`UPDATE creative_concepts SET scale_ad_id = $2, graduated_to = $3 WHERE id = $1`, [conceptUuid, ad.id, original.name])
+      if (await pauseInMeta(ctx, w.meta_ad_id)) await db.query(`UPDATE creative_concepts SET paused_at = NOW() WHERE id = $1`, [conceptUuid])
+      return { ok: true, summary: `:mortar_board: *Graduated* by <@${slackUserId}> into \`${esc(original.name)}\`, next to the original. Same post, tracking checked. Test ad paused.` }
+    }
     const campaignId = await ensureScaleCampaign(w.client_id, ctx, Number(w.daily_budget ?? 0) || 20)
     const adsetName = winnerAdsetName(w.audience as never, today)
 

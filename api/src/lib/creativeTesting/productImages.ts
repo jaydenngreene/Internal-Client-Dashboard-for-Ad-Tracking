@@ -1,15 +1,12 @@
-import Anthropic from '@anthropic-ai/sdk'
 import { db } from '../../db'
 
 // Product photos for creative tests (2026-12-11, Jayden's rules, all clients):
 // - only photos from the product's own page (PDP), in the page's order;
 // - never a photo with a person in it (no one wearing or holding it);
 // - the front before the back: an ad uses a front-facing, product-only photo.
-// Kado looks at each photo once with Claude (vision) and keeps the answer in
-// product_image_checks. The ad is then built from that real photo; the
-// product itself is never generated.
-
-const MODEL = 'claude-sonnet-5-5'
+// The creative agent looks at each photo once and Kado keeps the answer in
+// product_image_checks (no API key needed: the agent does the looking). The ad
+// is then built from that real photo; the product itself is never generated.
 
 export interface ImageCheck {
   image_url: string
@@ -53,58 +50,47 @@ export async function fetchPdpImages(productUrl: string): Promise<{ handle: stri
   throw new Error(`The store kept rate-limiting Kado for ${productUrl}; try again in a few minutes.`)
 }
 
-const PROMPT = `This is one photo from an online store's product page. Answer ONLY with JSON:
-{"view":"front|back|side|detail|other","has_person":true|false,"product_only":true|false,"plain_background":true|false,"note":"under 12 words"}
-- view: which side of the product faces the camera. "front" = the main/front face (for clothing: the chest side; for a hat: the front panel with the logo). "detail" = a close-up of part of it. "other" = size chart, packaging only, lifestyle scene, graphic.
-- has_person: true if ANY part of a person is visible (face, hands, body, a model wearing or holding it).
-- product_only: true if the photo shows just the product (one item or a set), nothing else important.
-- plain_background: true if the background is plain (white, solid color, or simple studio backdrop).`
+const VIEWS = ['front', 'back', 'side', 'detail', 'other'] as const
 
-async function classify(client: Anthropic, url: string): Promise<Omit<ImageCheck, 'image_url' | 'position'>> {
-  const res = await client.messages.create({
-    model: MODEL,
-    max_tokens: 150,
-    messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url } }, { type: 'text', text: PROMPT }] }],
-  })
-  const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('')
-  const m = text.match(/\{[\s\S]*\}/)
-  if (!m) throw new Error(`Unexpected answer about ${url}: ${text.slice(0, 120)}`)
-  const j = JSON.parse(m[0]) as Record<string, unknown>
-  const view = ['front', 'back', 'side', 'detail', 'other'].includes(String(j.view)) ? (j.view as ImageCheck['view']) : 'other'
-  return {
-    view,
-    has_person: j.has_person !== false, // unsure counts as a person: safer
-    product_only: j.product_only === true,
-    plain_background: j.plain_background === true,
-    note: typeof j.note === 'string' ? j.note.slice(0, 200) : null,
-  }
-}
-
-/** Every photo on the product page, with what Kado saw in it (cached). */
-export async function checkProductImages(productUrl: string): Promise<{ handle: string; title: string; checks: ImageCheck[] }> {
+/** Every photo on the product page with what's known about it, and the ones nobody has looked at yet. */
+export async function checkProductImages(productUrl: string): Promise<{ handle: string; title: string; checks: ImageCheck[]; unchecked: string[] }> {
   const pdp = await fetchPdpImages(productUrl)
-  if (!pdp.images.length) return { handle: pdp.handle, title: pdp.title, checks: [] }
+  if (!pdp.images.length) return { handle: pdp.handle, title: pdp.title, checks: [], unchecked: [] }
   const { rows } = await db.query<ImageCheck>(
     `SELECT image_url, position, view, has_person, product_only, plain_background, note FROM product_image_checks WHERE image_url = ANY($1)`,
     [pdp.images]
   )
   const known = new Map(rows.map((r) => [r.image_url, r]))
-  const missing = pdp.images.filter((u) => !known.has(u))
-  if (missing.length) {
-    if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set, so Kado cannot check product photos.')
-    const client = new Anthropic()
-    for (const url of missing) {
-      const c = await classify(client, url)
-      const position = pdp.images.indexOf(url)
-      await db.query(
-        `INSERT INTO product_image_checks (image_url, product_handle, position, view, has_person, product_only, plain_background, note)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (image_url) DO NOTHING`,
-        [url, pdp.handle, position, c.view, c.has_person, c.product_only, c.plain_background, c.note]
-      )
-      known.set(url, { image_url: url, position, ...c })
-    }
+  return {
+    handle: pdp.handle,
+    title: pdp.title,
+    checks: pdp.images.flatMap((u, i) => (known.has(u) ? [{ ...known.get(u)!, position: i }] : [])),
+    unchecked: pdp.images.filter((u) => !known.has(u)),
   }
-  return { handle: pdp.handle, title: pdp.title, checks: pdp.images.map((u, i) => ({ ...known.get(u)!, position: i })) }
+}
+
+/** Saves what the agent saw in a page's photos. Only photos really on that page count, and an unsure answer is the strict one. */
+export async function saveImageChecks(productUrl: string, seen: unknown): Promise<{ errors: string[] }> {
+  if (!Array.isArray(seen) || !seen.length) return { errors: ['checks: a list with one entry per photo you looked at'] }
+  const pdp = await fetchPdpImages(productUrl)
+  const errors: string[] = []
+  const ok: Omit<ImageCheck, 'position'>[] = []
+  for (const c of seen as Partial<ImageCheck>[]) {
+    const at = String(c?.image_url ?? 'missing image_url')
+    if (!pdp.images.includes(at)) { errors.push(`${at}: not a photo on this product page`); continue }
+    if (!VIEWS.includes(c.view as never)) errors.push(`${at}: view must be one of ${VIEWS.join(', ')}`)
+    for (const k of ['has_person', 'product_only', 'plain_background'] as const) if (typeof c[k] !== 'boolean') errors.push(`${at}: ${k} must be true or false`)
+    ok.push({ image_url: at, view: c.view!, has_person: c.has_person !== false, product_only: c.product_only === true, plain_background: c.plain_background === true, note: typeof c.note === 'string' ? c.note.slice(0, 200) : null })
+  }
+  if (errors.length) return { errors }
+  for (const c of ok) {
+    await db.query(
+      `INSERT INTO product_image_checks (image_url, product_handle, position, view, has_person, product_only, plain_background, note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (image_url) DO NOTHING`,
+      [c.image_url, pdp.handle, pdp.images.indexOf(c.image_url), c.view, c.has_person, c.product_only, c.plain_background, c.note]
+    )
+  }
+  return { errors }
 }
 
 /** Can this photo go in an ad? Front, product only, no person. */
@@ -139,25 +125,4 @@ export function compareAdText(expected: string[], found: string[]): string[] {
   if (extra.length) problems.push(`words on the ad that weren't approved: ${[...new Set(extra)].join(', ')}`)
   if (!problems.length) problems.push(`the words are in a different order than approved (read: "${found.join(' / ')}")`)
   return problems
-}
-
-/** Read every word on a generated ad (Claude vision) and check it against the approved copy. */
-export async function verifyAdText(imageUrl: string, expected: string[]): Promise<{ found: string[]; problems: string[] }> {
-  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set, so Kado cannot check the words on the ad.')
-  const client = new Anthropic()
-  const res = await client.messages.create({
-    model: MODEL,
-    max_tokens: 300,
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'image', source: { type: 'url', url: imageUrl } },
-        { type: 'text', text: 'Transcribe EVERY piece of text visible in this ad image, exactly as written (spelling, words), top to bottom, one line per visual line. Do not correct anything. Answer ONLY with JSON: {"lines":["..."]}. If there is no text: {"lines":[]}' },
-      ],
-    }],
-  })
-  const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('')
-  const m = text.match(/\{[\s\S]*\}/)
-  const found: string[] = m ? (JSON.parse(m[0]).lines ?? []).map(String) : []
-  return { found, problems: compareAdText(expected, found) }
 }

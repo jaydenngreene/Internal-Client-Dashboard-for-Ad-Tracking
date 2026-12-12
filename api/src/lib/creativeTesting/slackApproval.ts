@@ -47,6 +47,11 @@ export interface ApprovalAdset {
   /** New versions of a winning ad, asked for in Slack (variations.ts): that ad's name and the request. */
   version_of?: string | null
   variation_request_id?: string | null
+  version_kind?: 'image' | 'catalog' | null
+  /** Retargeting and catalog versions run to the original ad set's audience: that ad set and the ad. */
+  version_adset_id?: string | null
+  version_adset_name?: string | null
+  version_ad_id?: string | null
   /** Creative testing is on for this client. Off: an approved ad set waits. */
   testing_on?: boolean
   angle: string | null
@@ -101,7 +106,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
       type: 'mrkdwn',
       text:
         `:art: *Creative test for approval: ${esc(a.client_name)}*${redo}\n` +
-        `*${esc(a.name)}*\n${a.version_of ? `*New versions of \`${esc(a.version_of)}\`:* new hooks, same look, extra test budget` : a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
+        `*${esc(a.name)}*\n${a.version_of ? `*New versions of \`${esc(a.version_of)}\`:* ${a.version_kind === 'catalog' ? 'new text, same product cards' : 'new hooks, same look'}, extra test budget${a.version_adset_name ? ` · same audience as \`${esc(a.version_adset_name)}\`` : ''}` : a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
     },
   })
   a.ads.forEach((ad, i) => {
@@ -119,7 +124,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
         type: 'mrkdwn',
         text: cut(
           `*Ad ${i + 1}: ${esc(ad.concept_id)}*\n` +
-            `On image: *${esc(ad.on_image_headline)}*${ad.on_image_extra?.length ? ` + ${ad.on_image_extra.map((l) => `"${esc(l)}"`).join(', ')}` : ''}\n` +
+            (a.version_kind === 'catalog' ? '' : `On image: *${esc(ad.on_image_headline)}*${ad.on_image_extra?.length ? ` + ${ad.on_image_extra.map((l) => `"${esc(l)}"`).join(', ')}` : ''}\n`) +
             (ad.elements?.length ? `Testing: ${ad.elements.join(', ').replace(/_/g, ' ')}\n` : '') +
             `Primary text: ${esc(ad.primary_text)}\n` +
             `Headline: *${esc(ad.ad_headline)}* · Description: ${esc(ad.ad_description)}\n` +
@@ -129,7 +134,9 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
         ),
       },
     })
-    if (ad.image_url && /^https:\/\//.test(ad.image_url)) {
+    if (a.version_kind === 'catalog') {
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'Catalog ad: Meta shows each person their own products.' }] })
+    } else if (ad.image_url && /^https:\/\//.test(ad.image_url)) {
       blocks.push({ type: 'image', image_url: ad.image_url, alt_text: cut(`${ad.concept_id} feed 4:5`, 1900) })
     } else {
       blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: ':hourglass: Image not attached yet.' }] })
@@ -277,7 +284,8 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
   const { rows } = await db.query(
     `SELECT s.id, s.client_id, cl.name AS client_name, s.name, s.is_iteration, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
             s.daily_budget::float AS daily_budget, s.redo_round, s.status,
-            s.variation_request_id, vr.ad_name AS version_of, COALESCE(cs.enabled, FALSE) AS testing_on,
+            s.variation_request_id, vr.ad_name AS version_of, vr.ad_id AS version_ad_id, vr.source->>'kind' AS version_kind,
+            vr.source->>'adset_id' AS version_adset_id, vr.source->>'adset_name' AS version_adset_name, COALESCE(cs.enabled, FALSE) AS testing_on,
             COALESCE(json_agg(json_build_object(
               'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline, 'on_image_extra', c.on_image_extra, 'elements', c.elements,
               'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
@@ -292,7 +300,7 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
      LEFT JOIN ad_variation_requests vr ON vr.id = s.variation_request_id
      LEFT JOIN creative_settings cs ON cs.client_id = s.client_id
      WHERE s.id = $1
-     GROUP BY s.id, cl.name, a.name, vr.ad_name, cs.enabled`,
+     GROUP BY s.id, cl.name, a.name, vr.id, cs.enabled`,
     [adsetId]
   )
   const r = rows[0]

@@ -7,7 +7,7 @@ import { isWinningAd } from '../recommendations/rules'
 import { ClientTarget, getClientTarget } from '../recommendations/targets'
 import { TEST_DAYS, WATCH_DAYS } from './decisions'
 import { metaGraph } from './metaBuilder'
-import { isTestAdName, variationAdName, variationAdsetName } from './naming'
+import { Audience, isTestAdName, variationAdName, variationAdsetName } from './naming'
 import { BatchAdInput, BatchCheck, checkAdFields, CheckedAd, getPlan, getSettings, saveBatch } from './store'
 
 // New versions of a winning ad, asked for in Slack (2026-12-12, Jayden).
@@ -18,8 +18,13 @@ import { BatchAdInput, BatchCheck, checkAdFields, CheckedAd, getPlan, getSetting
 //
 // A press saves a request with a copy of the ad as it runs now. The creative
 // agent writes new hooks on the same look, makes the images, and posts them for
-// approval like any test. They run in the TEST campaign in their own ad set.
+// approval like any test. They run in a TEST campaign in their own ad set.
 // The original ad is never touched.
+//
+// Retargeting and catalog ads (2026-12-12, Jayden): their versions run to the
+// original ad set's audience, never a cold one. A catalog ad shows each person
+// their own products, so its versions are new text on the same product cards.
+// A winner graduates into the original ad set.
 
 export const VAR_PREFIX = 'var'
 export const MAX_VERSIONS = 3
@@ -38,6 +43,15 @@ export const versionsDaily = (n: number, targetCpa: number) => Math.ceil((n * 2 
 // ---------- the ad as it runs now ----------
 
 export interface VariationSource {
+  /** catalog: new text only, Meta fills in the products. Missing on requests from before 2026-12-12: image. */
+  kind?: 'image' | 'catalog'
+  /** Missing: COLD. */
+  audience?: Audience
+  /** Set when the versions copy the original ad set's audience (retargeting and catalog ads). */
+  adset_id?: string
+  adset_name?: string
+  /** The audiences that ad set reaches, by name. */
+  reaches?: string[]
   primary_text: string
   ad_headline: string
   ad_description: string
@@ -46,7 +60,7 @@ export interface VariationSource {
   image_url: string | null
   image_url_916: string | null
 }
-interface RawSource extends Omit<VariationSource, 'image_url' | 'image_url_916'> {
+export interface RawSource extends Omit<VariationSource, 'image_url' | 'image_url_916'> {
   hashes: string[]
   url: string | null
 }
@@ -58,7 +72,14 @@ export function readCreative(creative: Record<string, any> | null | undefined): 
   const feed = c.asset_feed_spec ?? {}
   const link = spec.link_data ?? {}
   if (c.video_id || spec.video_data || feed.videos?.length) return { ok: false, why: 'Video ad. Kado only makes new versions of image ads.' }
-  if (spec.template_data || c.product_set_id) return { ok: false, why: 'Catalog ad, so there is no single image to make new versions of.' }
+  if (spec.template_data) {
+    const t = spec.template_data
+    if (!c.product_set_id) return { ok: false, why: 'Meta did not return the product set for this catalog ad.' }
+    return {
+      ok: true,
+      source: { kind: 'catalog', hashes: [], url: null, primary_text: String(t.message ?? ''), ad_headline: String(t.name ?? t.child_attachments?.[0]?.name ?? ''), ad_description: String(t.description ?? ''), landing_url: String(t.link ?? '') },
+    }
+  }
   if ((link.child_attachments ?? []).length) return { ok: false, why: 'Carousel ad. Kado only makes new versions of single image ads.' }
   const hashes = [
     ...new Set([...(feed.images ?? []).map((i: { hash?: string }) => i.hash), link.image_hash, spec.photo_data?.image_hash, c.image_hash].filter(Boolean).map(String)),
@@ -68,6 +89,7 @@ export function readCreative(creative: Record<string, any> | null | undefined): 
   return {
     ok: true,
     source: {
+      kind: 'image',
       hashes,
       url,
       primary_text: String(feed.bodies?.[0]?.text ?? link.message ?? spec.photo_data?.caption ?? c.body ?? ''),
@@ -78,9 +100,9 @@ export function readCreative(creative: Record<string, any> | null | undefined): 
   }
 }
 
-interface MetaCfg { token: string; account: string }
+export interface MetaCfg { token: string; account: string }
 
-async function metaConfig(clientId: string): Promise<MetaCfg | null> {
+export async function metaConfig(clientId: string): Promise<MetaCfg | null> {
   const { rows } = await db.query<{ config: Record<string, string> }>(
     `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
     [clientId]
@@ -90,15 +112,44 @@ async function metaConfig(clientId: string): Promise<MetaCfg | null> {
   return { token: c.access_token, account: c.ad_account_id.startsWith('act_') ? c.ad_account_id : `act_${c.ad_account_id}` }
 }
 
-async function fetchCreative(cfg: MetaCfg, adId: string) {
-  const ad = await metaGraph('GET', adId, cfg.token, {
-    fields: 'creative{object_type,image_url,image_hash,video_id,product_set_id,body,title,link_url,object_story_spec,asset_feed_spec}',
-  })
-  return readCreative(ad.creative)
+export const CREATIVE_FIELDS = 'creative{object_type,image_url,image_hash,video_id,product_set_id,body,title,link_url,object_story_spec,asset_feed_spec}'
+
+/**
+ * Who an ad set reaches, as a test audience code. Retargeting = it lists
+ * audiences of people who know the brand and no lookalikes (a list mixed with
+ * lookalikes is a starting point for cold reach, not retargeting).
+ */
+export function audienceOf(adset: Record<string, any> | null | undefined): { audience: Audience; reaches: string[] } {
+  const reaches = ((adset?.targeting?.custom_audiences ?? []) as { name?: string }[]).map((a) => String(a.name ?? ''))
+  if (!reaches.length || reaches.some((n) => /lookalike|\blal\b/i.test(n))) return { audience: 'COLD', reaches: [] }
+  const all = reaches.join(' | ')
+  const audience: Audience = /\batc\b|cart|checkout/i.test(all) ? 'RT_ATC'
+    : /view(ed)?[ _-]?(content|product)|\bvc\b/i.test(all) ? 'RT_VC'
+    : /web|visit|site/i.test(all) ? 'RT_WEB'
+    : /instagram|facebook|engage/i.test(all) ? 'RT_ENG'
+    : /thru|video/i.test(all) ? 'RT_VV'
+    : /purchas|customer|buyer/i.test(all) ? 'RT_CUST' : 'RT_ENG'
+  return { audience, reaches }
+}
+
+async function fetchAd(cfg: MetaCfg, adId: string): Promise<{ name: string; account: string; read: ReturnType<typeof readCreative> }> {
+  const ad = await metaGraph('GET', adId, cfg.token, { fields: `name,account_id,adset{id,name,targeting{custom_audiences}},${CREATIVE_FIELDS}` })
+  const read = readCreative(ad.creative)
+  if (read.ok) {
+    const who = audienceOf(ad.adset)
+    read.source.audience = who.audience
+    if (who.audience !== 'COLD' || read.source.kind === 'catalog') {
+      read.source.adset_id = String(ad.adset.id)
+      read.source.adset_name = String(ad.adset.name)
+      read.source.reaches = who.reaches
+    }
+  }
+  return { name: String(ad.name ?? adId), account: `act_${ad.account_id}`, read }
 }
 
 /** Copies the ad's images into Kado, so the agent can open them (Meta's links expire). */
 async function saveImages(cfg: MetaCfg, s: RawSource): Promise<Pick<VariationSource, 'image_url' | 'image_url_916'>> {
+  if (s.kind === 'catalog') return { image_url: null, image_url_916: null }
   let found: { url: string; width: number; height: number }[] = []
   if (s.hashes.length) {
     const r = await metaGraph('GET', `${cfg.account}/adimages`, cfg.token, { hashes: s.hashes, fields: 'hash,url,width,height' })
@@ -135,13 +186,24 @@ export interface VariationOffer {
   /** $ a day for 1, 2 and 3 versions. Empty: no buttons, only the note. */
   daily: number[]
   note: string | null
+  /** How many Kado would make: 1 to 3. */
+  suggested?: number
+  /** What's special about these versions (catalog, retargeting), one line each. */
+  about?: string[]
+}
+
+/** As many versions as cost no more a day than the ad itself spends; at least 1. */
+export function suggestedCount(daily: number[], adDailySpend: number): number {
+  let n = 1
+  daily.forEach((d, i) => { if (d <= adDailySpend) n = Math.max(n, i + 1) })
+  return n
 }
 
 async function recentRequest(clientId: string, adId: string) {
-  const { rows } = await db.query<{ asked_on: string; ad_count: number }>(
-    `SELECT to_char(requested_at AT TIME ZONE 'America/New_York', 'Mon FMDD') AS asked_on, ad_count FROM ad_variation_requests
+  const { rows } = await db.query<{ asked_on: string; ad_count: number; status: string }>(
+    `SELECT to_char(requested_at AT TIME ZONE 'America/New_York', 'Mon FMDD') AS asked_on, ad_count, status FROM ad_variation_requests
      WHERE client_id = $1 AND ad_id = $2 AND status <> 'failed' AND requested_at >= NOW() - make_interval(days => $3::int)
-     ORDER BY requested_at DESC LIMIT 1`,
+     ORDER BY (status = 'dismissed'), requested_at DESC LIMIT 1`,
     [clientId, adId, VARY_COOLDOWN_DAYS]
   )
   return rows[0] ?? null
@@ -153,26 +215,27 @@ export async function testCpa(clientId: string, target: ClientTarget | null): Pr
   return plan.inputs.targetCpa ?? target?.targetCpa ?? null
 }
 
-/** New versions run to a cold audience, so a retargeting winner wouldn't get a fair test there. */
-export const isRetargeting = (names: (string | null | undefined)[]) => /retarget|remarket|abandon|(^|[^a-z])(rt|rmkt)([^a-z]|$)/i.test(names.filter(Boolean).join(' | '))
-
 /** What to show under one ad, or null when there's nothing to offer. Never throws. */
-export async function offerFor(clientId: string, adId: string, adName: string, cpa: number | null, where: (string | null | undefined)[] = []): Promise<VariationOffer | null> {
+export async function offerFor(clientId: string, adId: string, adName: string, cpa: number | null, weekSpend: number, evenIfDismissed = false): Promise<VariationOffer | null> {
   if (!cpa) return null
   const base = { clientId, adId, adName }
-  if (isRetargeting([adName, ...where])) return { ...base, daily: [], note: 'Retargeting ad. New versions test on cold audiences, so none are offered.' }
+  const about: string[] = []
   try {
     const asked = await recentRequest(clientId, adId)
-    if (asked) return { ...base, daily: [], note: `${versions(asked.ad_count)} asked for on ${asked.asked_on}.` }
+    if (asked?.status === 'dismissed' && !evenIfDismissed) return null
+    if (asked && asked.status !== 'dismissed') return { ...base, daily: [], note: `${versions(asked.ad_count)} asked for on ${asked.asked_on}.` }
     const cfg = await metaConfig(clientId)
     if (!cfg) return null
-    const c = await fetchCreative(cfg, adId)
+    const c = (await fetchAd(cfg, adId)).read
     if (!c.ok) return { ...base, daily: [], note: c.why }
+    if (c.source.kind === 'catalog') about.push('Catalog ad: new text on the same product cards')
+    if (c.source.reaches?.length) about.push(`Same audience: ${cut(c.source.reaches.join(', '), 200)}`)
   } catch (err) {
     console.warn('[variations] reading the ad failed', adId, err instanceof Error ? err.message : err)
     return null
   }
-  return { ...base, daily: Array.from({ length: MAX_VERSIONS }, (_, i) => versionsDaily(i + 1, cpa)), note: null }
+  const daily = Array.from({ length: MAX_VERSIONS }, (_, i) => versionsDaily(i + 1, cpa))
+  return { ...base, daily, note: null, suggested: suggestedCount(daily, weekSpend / 7), about }
 }
 
 export interface WinningAd {
@@ -198,12 +261,12 @@ export async function listWinningAds(clientId: string, skip: Set<string> = new S
   const cpa = await testCpa(clientId, target)
   const out: WinningAd[] = []
   for (const a of won) {
-    out.push({ adId: a.adId, name: a.evidence.name, lines: statLines(a.evidence, target), offer: await offerFor(clientId, a.adId, a.evidence.name, cpa, [a.campaignName, a.evidence.long.adsetName]) })
+    out.push({ adId: a.adId, name: a.evidence.name, lines: statLines(a.evidence, target), offer: await offerFor(clientId, a.adId, a.evidence.name, cpa, a.spend) })
   }
   return out
 }
 
-/** The cost line and the Make 1 / 2 / 3 buttons, to go right under an ad. */
+/** The to-do: suggested number, what each costs, then Make 1 / 2 / 3 and Dismiss. Goes right under an ad. */
 export function offerBlocks(o: VariationOffer | null | undefined): unknown[] {
   if (!o) return []
   const id = `${VAR_PREFIX}:${o.adId}`
@@ -213,13 +276,21 @@ export function offerBlocks(o: VariationOffer | null | undefined): unknown[] {
     {
       type: 'section',
       block_id: id,
-      text: { type: 'mrkdwn', text: `:art: *New versions* need extra budget for ${TEST_DAYS} days, up to ${TEST_DAYS + WATCH_DAYS} if it's close:\n${cost}` },
+      text: {
+        type: 'mrkdwn',
+        text: [
+          `:art: *To do: make new versions?* Suggested: *${o.suggested ?? 1}*`,
+          `Extra budget for ${TEST_DAYS} days, up to ${TEST_DAYS + WATCH_DAYS} if it's close: ${cost}`,
+          ...(o.about?.length ? [esc(o.about.join(' · '))] : []),
+        ].join('\n'),
+      },
     },
     {
       type: 'actions',
       block_id: `varact:${o.adId}`,
-      elements: o.daily.map((d, i) => ({
+      elements: [...o.daily.map((d, i) => ({
         type: 'button',
+        ...(i + 1 === o.suggested ? { style: 'primary' } : {}),
         action_id: `${VAR_PREFIX}:make:${o.clientId}:${o.adId}:${i + 1}`,
         value: String(d),
         text: plain(`Make ${i + 1} ($${d}/day)`),
@@ -232,22 +303,22 @@ export function offerBlocks(o: VariationOffer | null | undefined): unknown[] {
           confirm: plain('Yes, make'),
           deny: plain('No'),
         },
-      })),
+      })), { type: 'button', action_id: `${VAR_PREFIX}:dismiss:${o.clientId}:${o.adId}:${o.suggested ?? 1}`, value: String(o.daily[0]), text: plain('Dismiss') }],
     },
   ]
 }
 
 // ---------- pressing a button ----------
 
-export interface VariationClick { clientId: string; adId: string; count: number; daily: number }
+export interface VariationClick { verb: 'make' | 'dismiss'; clientId: string; adId: string; count: number; daily: number }
 
 export function decodeVariation(actionId: string, value: string | undefined): VariationClick | null {
   const [prefix, verb, clientId, adId, n] = actionId.split(':')
   const count = Number(n)
   const daily = Number(value)
-  if (prefix !== VAR_PREFIX || verb !== 'make' || !UUID_RE.test(clientId ?? '') || !/^\d{5,25}$/.test(adId ?? '')) return null
+  if (prefix !== VAR_PREFIX || (verb !== 'make' && verb !== 'dismiss') || !UUID_RE.test(clientId ?? '') || !/^\d{5,25}$/.test(adId ?? '')) return null
   if (!Number.isInteger(count) || count < 1 || count > MAX_VERSIONS || !(daily > 0) || daily > 1000) return null
-  return { clientId, adId, count, daily }
+  return { verb, clientId, adId, count, daily }
 }
 
 /** Starts the creative agent right away when its trigger is set up; otherwise the 10 PM run picks the request up. */
@@ -281,20 +352,28 @@ export async function startAgent(): Promise<string> {
 
 export type VariationResult = { ok: true; summary: string; requestId: string } | { ok: false; message: string }
 
-export async function requestVariations(c: VariationClick, slackUserId: string | null): Promise<VariationResult> {
+/** Dismiss: the to-do stays away from this ad for the cooldown. Asking in the channel still works. */
+export async function dismissVariations(c: VariationClick, slackUserId: string | null): Promise<VariationResult> {
+  const { rows } = await db.query<{ id: string }>(
+    `INSERT INTO ad_variation_requests (client_id, ad_id, ad_name, ad_count, daily_budget, target_cpa, source, requested_by, status)
+     VALUES ($1, $2, $2, $3, $4, 0, '{}', $5, 'dismissed') RETURNING id`,
+    [c.clientId, c.adId, c.count, c.daily, slackUserId]
+  )
+  return { ok: true, requestId: rows[0].id, summary: `:heavy_minus_sign: New versions dismissed by <@${slackUserId}>. To bring it back, tag Kado here with the ad's name or image.` }
+}
+
+export async function requestVariations(c: Omit<VariationClick, 'verb'>, slackUserId: string | null): Promise<VariationResult> {
   const asked = await recentRequest(c.clientId, c.adId)
-  if (asked) return { ok: false, message: `New versions of this ad were already asked for on ${asked.asked_on}. Nothing was started this time.` }
+  if (asked && asked.status !== 'dismissed') return { ok: false, message: `New versions of this ad were already asked for on ${asked.asked_on}. Nothing was started this time.` }
   const cfg = await metaConfig(c.clientId)
   if (!cfg) return { ok: false, message: 'No Meta ad account is connected for this client.' }
-  const ad = await metaGraph('GET', c.adId, cfg.token, { fields: 'name,account_id' })
-  if (`act_${ad.account_id}` !== cfg.account) return { ok: false, message: "That ad isn't in this client's ad account." }
-  const raw = await fetchCreative(cfg, c.adId)
+  const { name, account, read: raw } = await fetchAd(cfg, c.adId)
+  if (account !== cfg.account) return { ok: false, message: "That ad isn't in this client's ad account." }
   if (!raw.ok) return { ok: false, message: raw.why }
   const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
   if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
-  const { primary_text, ad_headline, ad_description, landing_url } = raw.source
-  const source: VariationSource = { primary_text, ad_headline, ad_description, landing_url, ...(await saveImages(cfg, raw.source)) }
-  const name = String(ad.name ?? c.adId)
+  const { hashes: _h, url: _u, ...keep } = raw.source
+  const source: VariationSource = { ...keep, ...(await saveImages(cfg, raw.source)) }
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO ad_variation_requests (client_id, ad_id, ad_name, ad_count, daily_budget, target_cpa, source, requested_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING id`,
@@ -365,7 +444,7 @@ export async function listVariationRequests() {
       ads_wanted: r.ad_count,
       source: r.source,
       reject_note: r.reject_note,
-      next: made ? 'finish the images that are missing, then POST /creative/approvals' : 'write the versions',
+      next: made ? (r.source.kind === 'catalog' ? 'POST /creative/approvals' : 'finish the images that are missing, then POST /creative/approvals') : 'write the versions',
       adset_id: made ? r.adset_id : null,
       ads: made ? ads : [],
       // The round the team turned down: don't repeat these hooks.
@@ -377,10 +456,25 @@ export async function listVariationRequests() {
 
 const norm = (s: string | null | undefined) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
+/** A catalog version is text only: Kado fills in what describes an image, so the checks and the log still work. */
+function catalogAd(a: BatchAdInput, src: VariationSource): BatchAdInput {
+  const text = typeof a?.primary_text === 'string' ? a.primary_text : ''
+  return {
+    ...a,
+    format: 'big_headline', presentation: 'hero_cutout', background_hex: '#FFFFFF', scene: null, on_image_extra: [], elements: [],
+    // There's no image text: the opening words stand in for the hook.
+    on_image_headline: text.trim().split(/\s+/).slice(0, 8).join(' '),
+    ad_headline: a?.ad_headline || src.ad_headline,
+    ad_description: a?.ad_description || src.ad_description,
+    landing_url: src.landing_url,
+    products: [{ handle: 'catalog', title: 'Each person sees their own products', url: src.landing_url }],
+  } as BatchAdInput
+}
+
 export interface SavedVariations { ok: boolean; errors: string[]; warnings: string[]; saved: boolean; adsetId?: string; ads?: string[] }
 
 /** Checks and saves one request's versions as their own pending ad set for the TEST campaign. */
-export async function saveVariations(clientId: string, requestId: string, ads: BatchAdInput[], dryRun: boolean): Promise<SavedVariations> {
+export async function saveVariations(clientId: string, requestId: string, input: BatchAdInput[], dryRun: boolean): Promise<SavedVariations> {
   const errors: string[] = []
   const warnings: string[] = []
   const fail = (e: string): SavedVariations => ({ ok: false, errors: [e], warnings, saved: false })
@@ -389,7 +483,10 @@ export async function saveVariations(clientId: string, requestId: string, ads: B
   const req = rows[0]
   if (!req) return fail('No such request for this client.')
   if (req.status !== 'queued') return fail(`This request is already ${req.status}.`)
-  if (!Array.isArray(ads) || ads.length !== req.ad_count) return fail(`This request needs exactly ${req.ad_count} ad(s).`)
+  if (!Array.isArray(input) || input.length !== req.ad_count) return fail(`This request needs exactly ${req.ad_count} ad(s).`)
+  const catalog = req.source.kind === 'catalog'
+  const audience: Audience = req.source.audience ?? 'COLD'
+  const ads = catalog ? input.map((a) => catalogAd(a, req.source)) : input
 
   const s = await getSettings(clientId)
   const launch = addDays(todayIn(await getClientTimezone(clientId)), 1)
@@ -398,7 +495,7 @@ export async function saveVariations(clientId: string, requestId: string, ads: B
     : { rows: [] }
   const rejected = new Set(old.map((o) => norm(o.on_image_headline)))
   // V<k>: the next free number this week, rejected rounds included.
-  const prefix = variationAdName({ launchDate: launch, source: 1, n: 1, format: 'review', hook: 'question' }).split('_V1_')[0]
+  const prefix = variationAdName({ launchDate: launch, audience, source: 1, n: 1, format: 'review', hook: 'question' }).split('_V1_')[0]
   const { rows: taken } = await db.query<{ concept_id: string }>(
     `SELECT concept_id FROM creative_concepts WHERE client_id = $1 AND starts_with(concept_id, $2)`,
     [clientId, `${prefix}_V`]
@@ -410,18 +507,19 @@ export async function saveVariations(clientId: string, requestId: string, ads: B
   ads.forEach((ad, i) => {
     const at = `Version ${i + 1}`
     const f = checkAdFields(ad, at, s)
-    errors.push(...f.errors)
+    // A catalog ad may run without a description, like its original.
+    errors.push(...(catalog ? f.errors.filter((e) => !e.endsWith('ad_description required.')) : f.errors))
     warnings.push(...f.warnings)
     if (f.unusable) return
     const h = norm(ad.on_image_headline)
-    if (heads.has(h)) errors.push(`${at}: same on-image headline as another version. Each one needs its own hook.`)
+    if (heads.has(h)) errors.push(`${at}: same ${catalog ? 'opening line' : 'on-image headline'} as another version. Each one needs its own hook.`)
     if (rejected.has(h)) errors.push(`${at}: the team already turned down "${ad.on_image_headline}"${req.reject_note ? ` ("${req.reject_note}")` : ''}. Write a new hook.`)
     heads.add(h)
     if (norm(ad.primary_text) === norm(req.source.primary_text)) errors.push(`${at}: primary text is the same as ${req.ad_name}'s. Write new primary text for the new hook.`)
     if (ad.presentation !== ads[0].presentation || norm(ad.scene) !== norm(ads[0].scene)) {
       errors.push(`${at}: all versions keep ${req.ad_name}'s look (same presentation and scene). Only the hook changes.`)
     }
-    const conceptId = variationAdName({ launchDate: launch, source: k, n: i + 1, format: ad.format, hook: ad.hook })
+    const conceptId = variationAdName({ launchDate: launch, audience, source: k, n: i + 1, format: ad.format, hook: ad.hook, catalog })
     if (!isTestAdName(conceptId)) errors.push(`${at}: built an invalid name ${conceptId}.`)
     checked.push({ ...ad, iterates_concept_id: null, relaunch_of: null, concept_id: conceptId, closest: null })
   })
@@ -436,12 +534,12 @@ export async function saveVariations(clientId: string, requestId: string, ads: B
     plan: null as never, // not part of the weekly plan or its budget
     adsets: [
       {
-        name: variationAdsetName({ launchDate: launch, source: k, adName: req.ad_name }),
+        name: variationAdsetName({ launchDate: launch, audience, source: k, adName: req.ad_name }),
         slot: null, is_iteration: true, angle: '', angle_id: null, daily_budget: Number(req.daily_budget), ads: checked,
       },
     ],
   }
-  const { adsetIds } = await saveBatch(clientId, { launch_date: launch, audience: 'COLD', adsets: [] }, batch)
+  const { adsetIds } = await saveBatch(clientId, { launch_date: launch, audience, adsets: [] }, batch)
   await db.query(
     `UPDATE creative_adsets SET variation_request_id = $2, redo_of = $3::uuid,
        redo_round = COALESCE((SELECT o.redo_round + 1 FROM creative_adsets o WHERE o.id = $3::uuid), 0) WHERE id = $1`,

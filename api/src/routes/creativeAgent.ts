@@ -11,7 +11,7 @@ import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
-import { checkProductImages, isApprovedProductImage, parseProductUrl, pickProductImage, verifyAdText } from '../lib/creativeTesting/productImages'
+import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
 import { Box, checkCutout, compose, metadataProblems, Placement, removePlainBackground } from '../lib/creativeTesting/composer'
 import { checkImageSize } from '../lib/creativeTesting/imageChecks'
 import sharp from 'sharp'
@@ -190,7 +190,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         if (!a || a.client_id !== req.params.id) { problems.push(`${id}: not this client's ad set`); continue }
         if (a.status !== 'pending_approval') problems.push(`${a.name}: is ${a.status}, not waiting for approval`)
         if (req.query.allowNoImages !== '1') {
-          for (const ad of a.ads) if (!ad.image_url || !ad.image_url_916) problems.push(`${ad.concept_id}: needs both images (4:5 and 9:16) before approval`)
+          // Catalog versions have no image: Meta fills in each person's products.
+          for (const ad of a.version_kind === 'catalog' ? [] : a.ads) if (!ad.image_url || !ad.image_url_916) problems.push(`${ad.concept_id}: needs both images (4:5 and 9:16) before approval`)
         }
       }
       if (problems.length) return reply.code(422).send({ errors: problems })
@@ -209,7 +210,23 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     if (!req.query.url || !parseProductUrl(req.query.url)) return reply.code(400).send({ error: 'url: a product page link (/products/<handle>)' })
     try {
       const r = await checkProductImages(req.query.url)
-      return reply.send({ ...r, use: pickProductImage(r.checks)?.image_url ?? null })
+      // Photos nobody has looked at yet could be the better choice, so no pick until they're checked.
+      return reply.send({ ...r, use: r.unchecked.length ? null : pickProductImage(r.checks)?.image_url ?? null })
+    } catch (err) {
+      return reply.code(502).send({ error: (err as Error).message })
+    }
+  })
+
+  // What the agent saw in the page's photos: {url, checks: [{image_url, view, has_person, product_only, plain_background, note}]}.
+  app.post<{ Params: { id: string }; Body: { url?: string; checks?: unknown } }>('/clients/:id/creative/product-images', async (req, reply) => {
+    if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+    const url = req.body?.url
+    if (!url || !parseProductUrl(url)) return reply.code(400).send({ error: 'url: a product page link (/products/<handle>)' })
+    try {
+      const saved = await saveImageChecks(url, req.body.checks)
+      if (saved.errors.length) return reply.code(422).send(saved)
+      const r = await checkProductImages(url)
+      return reply.send({ ...r, use: r.unchecked.length ? null : pickProductImage(r.checks)?.image_url ?? null })
     } catch (err) {
       return reply.code(502).send({ error: (err as Error).message })
     }
@@ -227,6 +244,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       /** 'scene' (default): Nano Banana wrote the words. 'kado': Kado sets the headline in type. */
       text_mode?: 'scene' | 'kado'
       text_hex?: string; band_hex?: string | null
+      /** Every word the head agent read on each finished scene, line by line, without being told the copy. */
+      feed_words?: string[]; story_words?: string[]
       feed_product_box?: Box; story_product_box?: Box; feed_text_box?: Box; story_text_box?: Box
     }
   }>('/clients/:id/creative/concepts/:conceptId/images', async (req, reply) => {
@@ -246,6 +265,9 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     if (textMode === 'kado' && (!b.text_hex || !hex.test(b.text_hex))) errors.push('text_hex: headline color like #EFE8DC (needed when Kado sets the headline)')
     if (textMode === 'kado' && concept.on_image_extra?.length) errors.push(`text_mode "kado" only sets the headline, but this ad also has ${concept.on_image_extra.map((l) => `"${l}"`).join(', ')}: have Nano Banana write the ad instead`)
     if (textMode === 'scene' && (!b.feed_product_box || !b.story_product_box)) errors.push('feed_product_box and story_product_box: where the empty product space is in each generated ad (fractions x, y, w, h)')
+    if (textMode === 'scene' && ![b.feed_words, b.story_words].every((w) => Array.isArray(w) && w.length && w.every((l) => typeof l === 'string'))) {
+      errors.push('feed_words and story_words: every line of text the head agent reads on each image, exactly as written')
+    }
     if (b.band_hex && !hex.test(b.band_hex)) errors.push('band_hex: like #0B1D4F, or leave it out')
     const sources = Array.isArray(b.product_image_urls) ? b.product_image_urls : []
     const cutUrls = Array.isArray(b.cutout_urls) ? b.cutout_urls : []
@@ -282,9 +304,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       if (textMode === 'scene') {
         // The approved words only: the headline plus the extra lines approved with the copy.
         const expected = [concept.on_image_headline, ...(concept.on_image_extra ?? [])]
-        for (const [p, u] of [['feed', b.feed_scene_url!], ['story', b.story_scene_url!]] as const) {
-          const v = await verifyAdText(u, expected)
-          for (const problem of v.problems) errors.push(`${p} ad text: ${problem}. Regenerate it.`)
+        for (const [p, words] of [['feed', b.feed_words!], ['story', b.story_words!]] as const) {
+          for (const problem of compareAdText(expected, words)) errors.push(`${p} ad text: ${problem}. Regenerate it.`)
         }
       }
       for (const [p, buf] of [['feed', feedScene], ['story', storyScene]] as const) {

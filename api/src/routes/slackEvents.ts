@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify'
 import { verifySlackSignature } from './slackInteractions'
 import { onMemberJoined } from '../lib/slackJoin'
 import { onAppMention } from '../lib/videoAds/flow'
+import { onVariationAsk, SlackFile } from '../lib/creativeTesting/variationAsk'
 
 // Slack Events API (2026-12-11): member_joined_channel, for the client welcome
 // in #client- channels (lib/slackJoin.ts), and app_mention ("@Kado new ad"
@@ -17,7 +18,7 @@ export async function slackEventRoutes(app: FastifyInstance) {
     const ts = String(req.headers['x-slack-request-timestamp'] ?? '')
     const sig = String(req.headers['x-slack-signature'] ?? '')
     if (!secret || !verifySlackSignature(secret, ts, raw, sig)) return reply.code(401).send({ error: 'Bad signature' })
-    let p: { type?: string; challenge?: string; event?: { type?: string; user?: string; channel?: string; text?: string; bot_id?: string; ts?: string; thread_ts?: string } }
+    let p: { type?: string; challenge?: string; event?: { type?: string; user?: string; channel?: string; text?: string; bot_id?: string; ts?: string; thread_ts?: string; files?: SlackFile[] } }
     try {
       p = JSON.parse(raw)
     } catch {
@@ -28,10 +29,17 @@ export async function slackEventRoutes(app: FastifyInstance) {
       const ev = p.event
       setImmediate(() => onMemberJoined(ev).catch((e) => console.error('[slack-events] join welcome failed', e)))
     }
+    // "@Kado make 2 variations" with an ad's image or name: lib/creativeTesting/variationAsk.
     // "@Kado new ad": reply with a button that opens the video ad form (lib/videoAds).
     if (p.type === 'event_callback' && p.event?.type === 'app_mention') {
       const ev = p.event
-      setImmediate(() => onAppMention(ev).catch((e) => console.error('[slack-events] mention failed', e)))
+      setImmediate(async () => {
+        try {
+          if ((await onVariationAsk(ev)) === 'ignored') await onAppMention(ev)
+        } catch (e) {
+          console.error('[slack-events] mention failed', e)
+        }
+      })
     }
     return reply.send({ ok: true })
   })

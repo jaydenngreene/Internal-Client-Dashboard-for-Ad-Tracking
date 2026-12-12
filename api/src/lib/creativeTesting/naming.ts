@@ -104,11 +104,11 @@ export function iterationAdName(p: { launchDate: string; audience: Audience; sou
  * New versions of one winning ad, asked for in Slack: their own ad set in the
  * TEST campaign (T_26W51_COLD_V1_Ali_Hoodie), V<k> for the week's k-th ad.
  */
-export function variationAdsetName(p: { launchDate: string; source: number; adName: string }): string {
-  return `T_${weekCode(p.launchDate)}_COLD_V${p.source}_${namePart(p.adName).slice(0, 80).replace(/_+$/, '') || 'Ad'}`
+export function variationAdsetName(p: { launchDate: string; audience?: Audience; source: number; adName: string }): string {
+  return `T_${weekCode(p.launchDate)}_${p.audience ?? 'COLD'}_V${p.source}_${namePart(p.adName).slice(0, 80).replace(/_+$/, '') || 'Ad'}`
 }
-export function variationAdName(p: { launchDate: string; source: number; n: number; format: Format; hook: Hook }): string {
-  return `T_${weekCode(p.launchDate)}_COLD_V${p.source}_${String(p.n).padStart(2, '0')}_${FORMATS[p.format]}_${HOOKS[p.hook]}`
+export function variationAdName(p: { launchDate: string; audience?: Audience; source: number; n: number; format: Format; hook: Hook; catalog?: boolean }): string {
+  return `T_${weekCode(p.launchDate)}_${p.audience ?? 'COLD'}_V${p.source}_${String(p.n).padStart(2, '0')}_${p.catalog ? 'Catalog' : FORMATS[p.format]}_${HOOKS[p.hook]}`
 }
 
 const AUDIENCE_RE = AUDIENCES.join('|')

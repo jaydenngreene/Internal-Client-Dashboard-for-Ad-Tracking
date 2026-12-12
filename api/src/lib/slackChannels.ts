@@ -159,8 +159,31 @@ export async function ensureClientChannels(clientId: string): Promise<ClientChan
   if (client.status === 'created' || client.status === 'found') await invite(client.id, [...admins, ...(gcgOpsBot ? [gcgOpsBot] : [])])
   for (const r of [team, client]) if (r.status === 'needs_invite') notes.push(`#${r.name} already exists but Kado isn't in it: type /invite @Kado in that channel, then run setup again.`)
 
+  // Welcome posts, pinned, the same ones the GCG Ops bot pins at "Contract
+  // Signed" (copy from the website's src/config/onboarding.ts, existing-client
+  // version). Only in channels Kado made itself, so a channel GCG Ops already
+  // set up never gets a second copy. Once per channel.
+  const { rows: flags } = await db.query<{ team_w: string | null; client_w: string | null }>(
+    `SELECT config->>'slack_team_welcome' AS team_w, config->>'slack_client_welcome' AS client_w FROM client_integrations WHERE client_id = $1 AND platform = 'alerts'`,
+    [clientId]
+  )
+  const welcomed: Record<string, string> = {}
+  const clientName = rows[0].name
+  if (client.status === 'created' || client.status === 'found') {
+    if (flags[0]?.client_w !== client.id && (await madeByKado(client.id))) {
+      await postPinned(client.id, clientWelcome(clientName))
+      welcomed.slack_client_welcome = client.id
+    }
+  }
+  if (team.status === 'created' || team.status === 'found') {
+    if (flags[0]?.team_w !== team.id && (await madeByKado(team.id))) {
+      await postPinned(team.id, [teamWelcome(clientName, client.status === 'created' || client.status === 'found' ? client.id : null)])
+      welcomed.slack_team_welcome = team.id
+    }
+  }
+
   // Save channel ids for posting (webhooks, if set, keep working and win).
-  const patch: Record<string, string> = { slack_slug: slug }
+  const patch: Record<string, string> = { slack_slug: slug, ...welcomed }
   if (team.status === 'created' || team.status === 'found') patch.slack_team_channel_id = team.id
   if (client.status === 'created' || client.status === 'found') patch.slack_client_channel_id = client.id
   await db.query(
@@ -234,3 +257,50 @@ export async function clientMention(clientId: string): Promise<string> {
   mentionCache.set(clientId, { text, at: Date.now() })
   return text
 }
+
+
+// ---------- Welcome posts (copy matches the GCG Ops bot, reviewed 2026-12-08) ----------
+
+let kadoUserId: string | null = null
+async function madeByKado(channelId: string): Promise<boolean> {
+  try {
+    if (!kadoUserId) kadoUserId = String((await slackCall('auth.test', {})).user_id)
+    const info = await slackCall('conversations.info', { channel: channelId })
+    return info.channel?.creator === kadoUserId
+  } catch (err) {
+    console.warn('[slack-channels] creator check', err)
+    return false
+  }
+}
+
+async function postPinned(channel: string, texts: string[]) {
+  for (const text of texts) {
+    const posted = await slackCall('chat.postMessage', { channel, text, unfurl_links: false })
+    await slackCall('pins.add', { channel, timestamp: posted.ts }).catch((err) => console.warn('[slack-channels] pin', err))
+  }
+}
+
+export const clientWelcome = (brand: string): string[] => [
+  [
+    `:wave: *Welcome to your GCG channel, ${brand} team!*`,
+    '',
+    "This is your direct line to our team. It's private: only you and the GCG team can see it.",
+    '',
+    '*Use it for:*',
+    '• Questions, big or small',
+    '• Approvals on creative, offers and launches',
+    '• Sharing files, product updates and anything new on your end',
+    '• Wins (we want to hear about them)',
+    '',
+    'Post whenever you want and someone on the team will jump in. Anything that feels off, flag it here first.',
+  ].join('\n'),
+]
+
+export const teamWelcome = (brand: string, clientChannelId: string | null): string =>
+  [
+    `:lock: *GCG internal: ${brand}*`,
+    '',
+    `Team only. The client can't see this channel.${clientChannelId ? ` Their shared channel is <#${clientChannelId}>.` : ''}`,
+    '',
+    '*Use it for:* tracking and Kado reports, performance and pricing talk, internal notes, and anything we want to sort out before it goes to the client.',
+  ].join('\n')

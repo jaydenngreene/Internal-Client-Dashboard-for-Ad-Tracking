@@ -31,7 +31,7 @@ vi.mock('../slackChannels', async (orig) => {
   const real = await orig<typeof import('../slackChannels')>()
   return {
     ...real,
-    ensureChannel: async () => ({ status: 'found', id: 'CONB', name: 'gcg-employee-onboarding' }),
+    ensureChannel: async (name: string) => (name === 'gcg-sops' ? { status: 'found', id: 'CSOPS', name } : { status: 'found', id: 'CONB', name }),
     teamAndBots: async () => ({ admins: [], gcgOpsBot: null }),
     invite: async () => {},
     uploadFile: async () => `F${++fileSeq}`,
@@ -45,7 +45,7 @@ vi.mock('../slackChannels', async (orig) => {
   }
 })
 
-import { buildOnboardingChannel } from '../onboardingChannel'
+import { buildOnboardingChannel, welcomeText } from '../onboardingChannel'
 
 const files = [
   { filename: 'Client_Onboarding_SOP.docx', data: Buffer.from('a') },
@@ -58,12 +58,18 @@ beforeEach(() => {
   failDelete = null
 })
 
-describe('onboarding channel re-post', () => {
-  it('first post deletes nothing and saves the index message and every file', async () => {
+const inCh = (ch: string) => saved.filter((s) => s.channel_id === ch)
+
+describe('SOPs in #gcg-sops, welcome in #gcg-employee-onboarding', () => {
+  it('first run: SOP index + files in #gcg-sops, one pinned welcome in onboarding', async () => {
     const r = await buildOnboardingChannel('u1', files)
-    expect(r).toMatchObject({ posted: 2, replaced: 0 })
+    expect(r).toMatchObject({ posted: 2, replaced: 0, sops_channel: 'gcg-sops', channel: 'gcg-employee-onboarding' })
     expect(calls.some((c) => c.method === 'chat.delete' || c.method === 'files.delete')).toBe(false)
-    expect(saved.map((s) => s.kind).sort()).toEqual(['file', 'file', 'message'])
+    expect(inCh('CSOPS').map((s) => s.kind).sort()).toEqual(['file', 'file', 'message'])
+    expect(inCh('CONB').map((s) => s.kind)).toEqual(['message'])
+    const welcome = calls.find((c) => c.method === 'chat.postMessage' && c.body.channel === 'CONB')!
+    expect(String(welcome.body.text)).toContain('<#CSOPS>')
+    expect(calls.filter((c) => c.method === 'pins.add').map((c) => c.body.channel).sort()).toEqual(['CONB', 'CSOPS'])
   })
 
   it('posting again deletes only what Kado saved, before posting the new set', async () => {
@@ -71,19 +77,24 @@ describe('onboarding channel re-post', () => {
     const before = saved.map((s) => s.ref)
     calls.length = 0
     const r = await buildOnboardingChannel('u1', files)
-    expect(r.replaced).toBe(3)
+    expect(r.replaced).toBe(4)
     const deletes = calls.filter((c) => c.method === 'chat.delete' || c.method === 'files.delete')
     expect(deletes.map((d) => d.body.ts ?? d.body.file).sort()).toEqual([...before].sort())
-    expect(deletes.find((d) => d.method === 'chat.delete')!.body.channel).toBe('CONB')
-    // Deletes happen before the new index is posted.
-    const firstPost = calls.findIndex((c) => c.method === 'chat.postMessage')
-    expect(calls.findIndex((c) => c.method === 'files.delete')).toBeLessThan(firstPost)
+    const firstSopPost = calls.findIndex((c) => c.method === 'chat.postMessage' && c.body.channel === 'CSOPS')
+    expect(calls.findIndex((c) => c.method === 'files.delete')).toBeLessThan(firstSopPost)
     expect(saved.some((s) => before.includes(s.ref))).toBe(false)
-    expect(saved).toHaveLength(3)
+    expect(saved).toHaveLength(4)
+  })
+
+  it('old SOP files Kado posted in onboarding are cleared out', async () => {
+    saved.push({ id: 'o1', channel_id: 'CONB', kind: 'file', ref: 'F_OLD' })
+    await buildOnboardingChannel('u1', [])
+    expect(calls.some((c) => c.method === 'files.delete' && c.body.file === 'F_OLD')).toBe(true)
+    expect(inCh('CONB').map((s) => s.kind)).toEqual(['message'])
   })
 
   it('a post already gone is forgotten; one Slack refuses is kept to retry', async () => {
-    saved.push({ id: 'g1', channel_id: 'CONB', kind: 'file', ref: 'F_GONE' }, { id: 'g2', channel_id: 'CONB', kind: 'message', ref: '1.5' })
+    saved.push({ id: 'g1', channel_id: 'CSOPS', kind: 'file', ref: 'F_GONE' }, { id: 'g2', channel_id: 'CSOPS', kind: 'message', ref: '1.5' })
     failDelete = '1.5'
     const r = await buildOnboardingChannel('u1', files)
     expect(r.replaced).toBe(1)
@@ -91,9 +102,15 @@ describe('onboarding channel re-post', () => {
     expect(saved.some((s) => s.ref === '1.5')).toBe(true)
   })
 
-  it('with no files picked, nothing is deleted', async () => {
-    saved.push({ id: 'k1', channel_id: 'CONB', kind: 'file', ref: 'F1' })
+  it('with no files picked, the SOPs in #gcg-sops are left alone', async () => {
+    saved.push({ id: 'k1', channel_id: 'CSOPS', kind: 'file', ref: 'F1' })
     await buildOnboardingChannel('u1', [])
-    expect(saved).toHaveLength(1)
+    expect(inCh('CSOPS')).toHaveLength(1)
+  })
+
+  it('welcome links Kado when the dashboard URL is known, and has no em dashes', () => {
+    const t = welcomeText('CS', 'https://kado.example')
+    expect(t).toContain('<https://kado.example|Kado>')
+    expect(t).not.toMatch(/\u2014/)
   })
 })

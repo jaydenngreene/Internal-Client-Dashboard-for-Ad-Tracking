@@ -1,22 +1,28 @@
 import { db } from '../db'
 import { ensureChannel, invite, slackCall, SlackError, teamAndBots, uploadFile } from './slackChannels'
 
-// #gcg-employee-onboarding (2026-12-11, Jayden): one private channel with every
-// GCG SOP, labeled, with what it is and when to use it. The channel
-// description gives the rundown; an index message is pinned at the top and
-// each SOP file is posted under it. Run again to post new or updated SOPs.
+// Two channels (2026-12-11, Jayden):
+// - #gcg-sops holds every SOP: a pinned index (what each one is, when to use
+//   it) and each SOP file under it, as Word and Markdown.
+// - #gcg-employee-onboarding is the welcome channel: a pinned welcome that
+//   covers the Kado login and role, Slack channels and who to ask, and links to
+//   #gcg-sops (also named in the channel description). No SOP files there.
 //
-// Re-posting replaces (2026-12-11): every message and file Kado posts here is
+// Re-posting replaces: every message and file Kado posts in either channel is
 // saved (onboarding_channel_posts, migration 092). Before posting a new set,
-// Kado deletes the ones it posted before (chat.delete / files.delete with its
-// own bot token), so the channel only ever holds one current set. Posts made
-// by people are never touched: only what Kado saved is deleted.
+// Kado deletes what it posted before in that channel (chat.delete /
+// files.delete with its own bot token), so each channel holds one current set.
+// Posts made by people are never touched.
 
 export const ONBOARDING_CHANNEL = 'gcg-employee-onboarding'
+export const SOPS_CHANNEL = 'gcg-sops'
 
-const PURPOSE =
-  'Start here. Every GCG SOP lives in this channel: what each one is and when to use it is in the pinned "GCG SOPs" message. Read them in order on day one. Times are US Eastern (ET).'
-const TOPIC = 'GCG SOPs: see the pinned index'
+const SOPS_PURPOSE =
+  'Every GCG SOP, one page each: Word for reading, Markdown for Claude. What each one is and when to use it is in the pinned "GCG SOPs" message. Times are US Eastern (ET).'
+const SOPS_TOPIC = 'GCG SOPs: see the pinned index'
+const ONBOARDING_PURPOSE =
+  'Welcome to GCG. Start here on day one: your Kado login and role, your Slack channels, who to ask. Every SOP is in #gcg-sops. Times are US Eastern (ET).'
+const ONBOARDING_TOPIC = 'New here? Read the pinned welcome. SOPs live in #gcg-sops'
 
 /** What each SOP is and when to use it, by file name (without extension). */
 export const SOP_INFO: Record<string, { title: string; what: string; when: string; order: number }> = {
@@ -113,6 +119,35 @@ export function sopIndexText(files: SopFile[]): string {
   ].join('\n')
 }
 
+/** The pinned welcome in #gcg-employee-onboarding. */
+export function welcomeText(sopsChannelId: string, dashboardUrl: string | null): string {
+  const kado = dashboardUrl ? `<${dashboardUrl}|Kado>` : 'Kado'
+  return [
+    ':wave: *Welcome to Greene Consulting Group*',
+    'This channel gets you set up. Work through it on day one.',
+    '',
+    `*1. Your Kado login*`,
+    `${kado} is where we track every client's ads, run creative tests and get alerts. Jayden or your account lead invites you from Kado's Team page and you get an email to set your password.`,
+    '',
+    '*2. Your role*',
+    'Your role decides what you can do. The clients you are given decide what you can see.',
+    '• *Media buyer*: all data on your clients. Confirms pauses and budget changes, edits targets, goals and costs, launches video ads with `/kado-ad`.',
+    '• *Creative strategist*: all data. Manages creative tags and fatigue. No ad account or settings changes.',
+    "• *Account lead*: everything a media buyer can do, plus adding and removing people on the clients they're on.",
+    '• *Admin*: everything, including settings and inviting people.',
+    'Wrong role or missing a client? Ask Jayden in this channel.',
+    '',
+    '*3. Your Slack channels*',
+    "You get added to the private #gcg-<brand> channel for each client you work on: team only, and where Kado's briefs, checklists and alerts land. #client-<brand> channels include the client, so keep internal talk in #gcg-.",
+    '',
+    '*4. SOPs*',
+    `Every SOP is in <#${sopsChannelId}>, with a pinned list of what each one is and when to use it. Start with the Client Onboarding SOP and the Media Buying Decision Rules.`,
+    '',
+    '*5. Questions*',
+    'Ask here. All times are US Eastern (ET).',
+  ].join('\n')
+}
+
 async function teamSlackIds(userId: string): Promise<string[]> {
   const { rows } = await db.query<{ email: string }>(
     `WITH o AS (SELECT COALESCE((SELECT owner_user_id FROM team_members WHERE user_id = $1 LIMIT 1), $1) AS id)
@@ -167,34 +202,58 @@ export async function deletePreviousPosts(channelId: string): Promise<{ deleted:
   return { deleted, failed }
 }
 
-export async function buildOnboardingChannel(userId: string, files: SopFile[]): Promise<{ channel: string; status: string; posted: number; replaced: number }> {
-  const ch = await ensureChannel(ONBOARDING_CHANNEL, true)
-  if (ch.status === 'needs_invite') throw new Error(`#${ONBOARDING_CHANNEL} already exists and Kado isn't in it. Invite the Kado app to the channel, then try again.`)
+async function setUp(name: string, purpose: string, topic: string, people: string[]) {
+  const ch = await ensureChannel(name, true)
+  if (ch.status === 'needs_invite') throw new Error(`#${name} already exists and Kado isn't in it. Invite the Kado app to the channel, then try again.`)
   if (ch.status === 'webhook') throw new Error('unexpected channel state')
-  const { admins } = await teamAndBots()
-  await invite(ch.id, [...admins, ...(await teamSlackIds(userId))])
-  await slackCall('conversations.setPurpose', { channel: ch.id, purpose: PURPOSE }).catch(() => {})
-  await slackCall('conversations.setTopic', { channel: ch.id, topic: TOPIC }).catch(() => {})
+  await invite(ch.id, people)
+  await slackCall('conversations.setPurpose', { channel: ch.id, purpose }).catch(() => {})
+  await slackCall('conversations.setTopic', { channel: ch.id, topic }).catch(() => {})
+  return ch
+}
 
-  let replaced = 0
+async function postPinned(channelId: string, text: string): Promise<void> {
+  const msg = await slackCall('chat.postMessage', { channel: channelId, text, unfurl_links: false })
+  await recordPost(channelId, 'message', String(msg.ts))
+  try {
+    await slackCall('pins.add', { channel: channelId, timestamp: msg.ts })
+  } catch (err) {
+    if (!(err instanceof SlackError && err.slackError === 'already_pinned')) console.warn('[onboarding] pin', err)
+  }
+}
+
+/**
+ * Sets up #gcg-sops (SOP index + files, when files are sent) and
+ * #gcg-employee-onboarding (welcome, linked to #gcg-sops). The welcome is
+ * re-posted each run; SOPs only when files are picked.
+ */
+export async function buildOnboardingChannel(
+  userId: string,
+  files: SopFile[]
+): Promise<{ channel: string; sops_channel: string; status: string; posted: number; replaced: number }> {
+  const { admins } = await teamAndBots()
+  const people = [...admins, ...(await teamSlackIds(userId))]
+  const sops = await setUp(SOPS_CHANNEL, SOPS_PURPOSE, SOPS_TOPIC, people)
+  const onb = await setUp(ONBOARDING_CHANNEL, ONBOARDING_PURPOSE, ONBOARDING_TOPIC, people)
+
+  // Onboarding: everything Kado posted before (old welcome and the SOP files
+  // that used to live here) goes, then one fresh pinned welcome.
+  let replaced = (await deletePreviousPosts(onb.id)).deleted
+  const base = (process.env.DASHBOARD_URL ?? '').trim().replace(/\/+$/, '')
+  await postPinned(onb.id, welcomeText(sops.id, base || null))
+
   if (files.length) {
-    replaced = (await deletePreviousPosts(ch.id)).deleted
-    const msg = await slackCall('chat.postMessage', { channel: ch.id, text: sopIndexText(files), unfurl_links: false })
-    await recordPost(ch.id, 'message', String(msg.ts))
-    try {
-      await slackCall('pins.add', { channel: ch.id, timestamp: msg.ts })
-    } catch (err) {
-      if (!(err instanceof SlackError && err.slackError === 'already_pinned')) console.warn('[onboarding] pin', err)
-    }
+    replaced += (await deletePreviousPosts(sops.id)).deleted
+    await postPinned(sops.id, sopIndexText(files))
     const ordered = [...files].sort(
       (a, b) => (SOP_INFO[baseName(a.filename)]?.order ?? 99) - (SOP_INFO[baseName(b.filename)]?.order ?? 99) || a.filename.localeCompare(b.filename)
     )
     for (const f of ordered) {
       const info = SOP_INFO[baseName(f.filename)]
       const kind = /\.md$/i.test(f.filename) ? 'Markdown, for Claude' : /\.docx$/i.test(f.filename) ? 'Word' : 'file'
-      const fileId = await uploadFile(ch.id, f.filename, `${info?.title ?? baseName(f.filename).replace(/_/g, ' ')} (${kind})`, f.data)
-      await recordPost(ch.id, 'file', fileId)
+      const fileId = await uploadFile(sops.id, f.filename, `${info?.title ?? baseName(f.filename).replace(/_/g, ' ')} (${kind})`, f.data)
+      await recordPost(sops.id, 'file', fileId)
     }
   }
-  return { channel: ch.name, status: ch.status, posted: files.length, replaced }
+  return { channel: onb.name, sops_channel: sops.name, status: onb.status, posted: files.length, replaced }
 }

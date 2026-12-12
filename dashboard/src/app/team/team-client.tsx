@@ -388,14 +388,14 @@ function OnboardingChannelCard() {
   return (
     <SettingsCard
       icon={BookOpen}
-      title="Employee onboarding channel"
-      description="Builds the private #gcg-employee-onboarding Slack channel with a description, a pinned index of every SOP (what it is and when to use it) and the SOP files. Pick the files from E:\GCG Internal Docs\SOPs. Run it again to post new or updated SOPs."
+      title="SOPs and employee onboarding"
+      description="Posts every SOP in #gcg-sops with a pinned index (what each one is and when to use it), and a pinned welcome in #gcg-employee-onboarding (Kado login, roles, Slack channels) that links to #gcg-sops. Pick the files from E:\GCG Internal Docs\SOPs. Run it again to post new or updated SOPs; Kado's old posts are removed."
       footer={
         <>
           {build.isSuccess && (
             <p className="mr-auto text-xs text-status-good">
-              #{build.data.channel} {build.data.status === "created" ? "created" : "updated"}, {build.data.posted} file
-              {build.data.posted === 1 ? "" : "s"} posted
+              #{build.data.channel} updated, {build.data.posted} file
+              {build.data.posted === 1 ? "" : "s"} posted in #{build.data.sops_channel ?? "gcg-sops"}
               {build.data.replaced ? `, ${build.data.replaced} old post${build.data.replaced === 1 ? "" : "s"} removed` : ""}.
             </p>
           )}

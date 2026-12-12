@@ -2929,8 +2929,8 @@ export function buildSlackChannels(clientId: string): Promise<{ team: SlackChann
   return mutateJson(`/clients/${clientId}/slack-channels`, "POST");
 }
 
-/** Build #gcg-employee-onboarding and post the SOP files (index pinned at the top). */
-export function buildOnboardingChannel(files: File[]): Promise<{ channel: string; status: string; posted: number; replaced?: number }> {
+/** Post the SOP files in #gcg-sops (index pinned) and the welcome in #gcg-employee-onboarding. */
+export function buildOnboardingChannel(files: File[]): Promise<{ channel: string; sops_channel?: string; status: string; posted: number; replaced?: number }> {
   const formData = new FormData();
   for (const f of files) formData.append("file", f, f.name);
   return apiRequest(`${API_URL}/team/onboarding-channel`, { method: "POST", body: formData }).then(async (res) => {

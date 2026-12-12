@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
 
-import { arrow, chartAdName, esc, money, validateBriefInput } from '../dailyBrief'
+import { arrow, chartAdName, coveredByDecide, decideOrder, esc, money, validateBriefInput } from '../dailyBrief'
 
 describe('daily brief helpers', () => {
   it('arrows: up, down, flat, and nothing when there is no comparison', () => {
@@ -32,6 +32,25 @@ describe('daily brief helpers', () => {
     expect(validateBriefInput({ todo: Array.from({ length: 20 }, () => ({ who: 'a', text: 'b' })) })).toBeNull()
     expect(validateBriefInput({ ads: [{ name: 'x', note: 'y'.repeat(301) }] })).not.toBeNull()
     expect(validateBriefInput({ headline: 'h'.repeat(201) })).not.toBeNull()
+  })
+
+  it('keeps to-dos short', () => {
+    expect(validateBriefInput({ todo: [{ who: 'a', text: 'b'.repeat(241) }] })).not.toBeNull()
+  })
+
+  it('money leaks come before raises under Decide', () => {
+    const r = (kind: any) => ({ kind, id: kind, adName: kind, why: '' })
+    expect(decideOrder([r('b'), r('f'), r('p'), r('s'), r('d')]).map((x) => x.kind)).toEqual(['p', 'd', 's', 'f', 'b'])
+  })
+
+  it('leaves out a to-do Decide already has a button for', () => {
+    const names = new Set(['ali_hoodie', 'winter_creatives'])
+    expect(coveredByDecide('Make variations of Ali_Hoodie, it is winning.', names)).toBe(true)
+    expect(coveredByDecide('Raise Winter_Creatives by 10%.', names)).toBe(true)
+    // About another ad that only mentions one under Decide.
+    expect(coveredByDecide('Turn off Dr_J_Crewneck: Ali_Hoodie takes the spend.', names)).toBe(false)
+    // Same ad, different work.
+    expect(coveredByDecide('Update the offer in Ali_Hoodie: the sale ended.', names)).toBe(false)
   })
 
   it('tags Meta ads that are off now in the ads chart', () => {

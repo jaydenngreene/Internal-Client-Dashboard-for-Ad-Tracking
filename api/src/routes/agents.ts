@@ -422,7 +422,7 @@ export async function agentRoutes(app: FastifyInstance) {
       if (dryRun) {
         const preview = await buildDailyBrief(req.params.id, req.body, { persist: false })
         if (!preview) return reply.code(404).send({ error: 'Client not found' })
-        return reply.send({ posted: false, title: preview.title, text: preview.body, charts: preview.images.length })
+        return reply.send({ posted: false, title: preview.title, text: preview.body, charts: preview.images.length, leftOut: preview.leftOut })
       }
       // Check the channel before saving any to-dos, so a 409 leaves nothing behind.
       const { teamUrl } = await getSlackConfig(req.params.id)

@@ -102,7 +102,7 @@ describe('agent API', () => {
   })
 
   it('brief: dryRun renders without posting; a real post goes to the TEAM channel with blocks', async () => {
-    const built = { title: 'T', body: 'plain', blocks: [{ type: 'section' }], images: [] }
+    const built = { title: 'T', body: 'plain', blocks: [{ type: 'section' }], images: [], leftOut: [] }
     vi.mocked(buildDailyBrief).mockResolvedValue(built)
     vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client', clientAutoSend: true })
     const app = await buildApp()
@@ -119,7 +119,7 @@ describe('agent API', () => {
   })
 
   it('brief: 400 on bad input, 409 with no team channel', async () => {
-    vi.mocked(buildDailyBrief).mockResolvedValue({ title: 'T', body: 'b', blocks: [], images: [] })
+    vi.mocked(buildDailyBrief).mockResolvedValue({ title: 'T', body: 'b', blocks: [], images: [], leftOut: [] })
     vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client', clientAutoSend: true })
     const app = await buildApp()
     const bad = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload: { todo: [{ who: '', text: '' }] } })

@@ -14,7 +14,7 @@ describe('budget cards', () => {
   it('a cut card shows every metric, numbers only', () => {
     const s = cutReason(ev(), { action: 'decrease', step: 0.2, longRoas: 2, recentRoas: 1.8 } as any, t, 50)
     expect(s).toContain('Set_A: Well under target on 14 and 7 days, and under 2.50x. Cut 20%. Current budget $50.00/day.')
-    expect(s).toContain('14 days 2.00x · 7 days 1.80x · 3 days 1.67x · target 3.00x')
+    expect(s).toContain('ROAS (14 / 7 / 3 days): 2.00x / 1.80x / 1.67x · target 3.00x')
     expect(s).not.toMatch(/means|early sign|lower is better|how many people/)
     expect(s).toContain('flagged on Old_Static')
     expect(s).toContain('Top ad: Big_Ad, 75% of spend')
@@ -29,14 +29,14 @@ describe('budget cards', () => {
     const s = pauseReason(ev({ long: p(400, 400, 5), recent: p(200, 180, 2), ads: [], tired: [], isAd: true }), { recentRoas: 0.9 }, t)
     expect(s).toContain('$400 spent, 5.0 sales vs 20 at target.')
     expect(s).toContain('under 2.50x')
-    expect(s).toContain('Fatigue: none')
+    expect(s).not.toContain('fatigue')
     expect(s).not.toContain('Top ad')
   })
   it('a tired-ad card says what got worse', () => {
     const trend = { recentShort: 27.62, priorShort: 19.23, recentLong: 23.25, priorLong: 16.99 }
     const s = fatigueReason('Neg', 'cpa', trend, 43.6, null, ev({ isAd: true }), t)
     expect(s).toContain('Cost per purchase up 44%: 3 days $27.62 vs $19.23 the 7 before, 7 days $23.25 vs $16.99 the 14 before.')
-    expect(s).toContain('• CPM')
+    expect(s).toContain('· CPM')
     expect(fatigueReason('Neg', 'roas', trend, 40, 3.47, null, t)).toContain("Still 3.47x over 7 days, so keep it on")
     expect(fatigueReason('Neg', null, null, 35, null, null, null)).toContain('CTR down 35% vs before.')
   })

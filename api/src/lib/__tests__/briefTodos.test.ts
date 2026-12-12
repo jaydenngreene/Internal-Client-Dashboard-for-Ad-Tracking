@@ -19,18 +19,18 @@ describe('brief to-do priority', () => {
   it('carried-over high priority gets a red dot and its date', () => {
     const t = textOf(openTodoBlock(todo({ first_brief_date: '2026-12-07', priority: 'high' }), '2026-12-09'))
     expect(t.startsWith(':red_circle: ')).toBe(true)
-    expect(t).toContain('from Mon, Dec 7')
+    expect(t).toContain('open since Mon, Dec 7')
   })
 
   it('carried-over medium or low gets a yellow dot', () => {
     expect(textOf(openTodoBlock(todo({ first_brief_date: '2026-12-08', priority: 'low' }), '2026-12-09'))).toMatch(/^:large_yellow_circle: /)
   })
 
-  it("today's high priority gets a triangle, medium nothing, no date", () => {
-    expect(textOf(openTodoBlock(todo({ priority: 'high' }), '2026-12-09'))).toMatch(/^:small_red_triangle: /)
+  it("today's high priority gets a red dot, medium nothing, no date", () => {
+    expect(textOf(openTodoBlock(todo({ priority: 'high' }), '2026-12-09'))).toMatch(/^:red_circle: /)
     const plain = textOf(openTodoBlock(todo({}), '2026-12-09'))
     expect(plain.startsWith('*Media buyer*')).toBe(true)
-    expect(plain).not.toContain('from')
+    expect(plain).not.toContain('open since')
   })
 
   it('isCarried compares to the brief day', () => {

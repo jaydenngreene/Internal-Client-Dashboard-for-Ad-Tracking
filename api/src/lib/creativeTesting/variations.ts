@@ -272,7 +272,6 @@ export function offerBlocks(o: VariationOffer | null | undefined): unknown[] {
   if (!o) return []
   const id = `${VAR_PREFIX}:${o.adId}`
   if (!o.daily.length) return o.note ? [{ type: 'context', block_id: id, elements: [{ type: 'mrkdwn', text: esc(o.note) }] }] : []
-  const cost = o.daily.map((d, i) => `${i + 1} = *$${d}/day* ($${d * TEST_DAYS})`).join('  ·  ')
   return [
     {
       type: 'section',
@@ -280,8 +279,7 @@ export function offerBlocks(o: VariationOffer | null | undefined): unknown[] {
       text: {
         type: 'mrkdwn',
         text: [
-          `:art: *To do: make new versions?* Suggested: *${o.suggested ?? 1}*`,
-          `Extra budget for ${TEST_DAYS} days, up to ${TEST_DAYS + WATCH_DAYS} if it's close: ${cost}`,
+          `:art: *Make new versions?* Kado suggests *${o.suggested ?? 1}*: *$${o.daily[(o.suggested ?? 1) - 1]}/day* extra for ${TEST_DAYS} days ($${o.daily[(o.suggested ?? 1) - 1] * TEST_DAYS}), up to ${TEST_DAYS + WATCH_DAYS} if it's close.`,
           ...(o.about?.length ? [esc(o.about.join(' · '))] : []),
         ].join('\n'),
       },
@@ -416,6 +414,7 @@ interface RequestRow {
   daily_budget: string
   source: VariationSource
   status: string
+  posted_at?: string | Date | null
   adset_id: string | null
   reject_note: string | null
 }
@@ -430,7 +429,7 @@ export async function listVariationRequests() {
   for (const r of rows) {
     const { rows: ads } = r.adset_id
       ? await db.query(
-          `SELECT concept_id, format, hook_type, presentation, scene, on_image_headline, on_image_extra, primary_text, landing_url, products,
+          `SELECT concept_id, format, hook_type, presentation, scene, on_image_headline, on_image_extra, primary_text, ad_headline, ad_description, landing_url, products,
                   image_url IS NOT NULL AND image_url_916 IS NOT NULL AS has_images
            FROM creative_concepts WHERE adset_id = $1 ORDER BY concept_id`,
           [r.adset_id]
@@ -483,7 +482,9 @@ export async function saveVariations(clientId: string, requestId: string, input:
   const { rows } = await db.query<RequestRow>(`${SELECT} WHERE r.id = $1 AND r.client_id = $2`, [requestId, clientId])
   const req = rows[0]
   if (!req) return fail('No such request for this client.')
-  if (req.status !== 'queued') return fail(`This request is already ${req.status}.`)
+  // Written but never posted: a better version may replace it.
+  const unposted = req.status === 'made' && !req.posted_at
+  if (req.status !== 'queued' && !unposted) return fail(`This request is already ${req.status}.`)
   if (!Array.isArray(input) || input.length !== req.ad_count) return fail(`This request needs exactly ${req.ad_count} ad(s).`)
   const catalog = req.source.kind === 'catalog'
   const audience: Audience = req.source.audience ?? 'COLD'
@@ -491,7 +492,7 @@ export async function saveVariations(clientId: string, requestId: string, input:
 
   const s = await getSettings(clientId)
   const launch = addDays(todayIn(await getClientTimezone(clientId)), 1)
-  const { rows: old } = req.adset_id
+  const { rows: old } = req.adset_id && !unposted
     ? await db.query<{ on_image_headline: string }>(`SELECT on_image_headline FROM creative_concepts WHERE adset_id = $1`, [req.adset_id])
     : { rows: [] }
   const rejected = new Set(old.map((o) => norm(o.on_image_headline)))
@@ -540,6 +541,7 @@ export async function saveVariations(clientId: string, requestId: string, input:
       },
     ],
   }
+  if (unposted) await dropAdset(req.adset_id, 'Replaced before it was posted')
   const { adsetIds } = await saveBatch(clientId, { launch_date: launch, audience, adsets: [] }, batch)
   await db.query(
     `UPDATE creative_adsets SET variation_request_id = $2, redo_of = $3::uuid,
@@ -550,12 +552,19 @@ export async function saveVariations(clientId: string, requestId: string, input:
   return { ok: true, errors, warnings, saved: true, adsetId: adsetIds[0], ads: names }
 }
 
+/** Saved versions that will never be posted: closed, so they don't sit as "waiting for approval". */
+async function dropAdset(adsetId: string | null, why: string): Promise<void> {
+  if (!adsetId) return
+  await db.query(`UPDATE creative_adsets SET status = 'rejected', reject_note = $2 WHERE id = $1 AND status = 'pending_approval' AND slack_ts IS NULL`, [adsetId, why])
+}
+
 /** The agent couldn't make them: close the request, so the buttons come back in the next brief. */
 export async function failVariationRequest(clientId: string, requestId: string, reason: string): Promise<{ adName: string } | null> {
   if (!UUID_RE.test(requestId)) return null
-  const { rows } = await db.query<{ ad_name: string }>(
-    `UPDATE ad_variation_requests r SET status = 'failed', error = $3 WHERE r.id = $1 AND r.client_id = $2 AND ${OPEN} RETURNING r.ad_name`,
+  const { rows } = await db.query<{ ad_name: string; adset_id: string | null }>(
+    `UPDATE ad_variation_requests r SET status = 'failed', error = $3 WHERE r.id = $1 AND r.client_id = $2 AND ${OPEN} RETURNING r.ad_name, r.adset_id`,
     [requestId, clientId, reason.slice(0, 1000)]
   )
+  if (rows[0]) await dropAdset(rows[0].adset_id, 'The agent could not finish it')
   return rows[0] ? { adName: rows[0].ad_name } : null
 }

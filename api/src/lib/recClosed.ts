@@ -27,9 +27,9 @@ const when = (d: unknown) =>
 /** The 7-day ROAS the recommendation was made on. Budget rows only keep it in their text. */
 export function recentRoasOf(row: { recent_roas?: string | number | null; reasoning?: string | null }): number | null {
   if (row.recent_roas !== null && row.recent_roas !== undefined) return Number(row.recent_roas)
-  // Old cards: "(2.98x last 7)". New ones: "ROAS ...: 14 days 3.66x · 7 days 2.98x".
-  const m = /\((\d+(?:\.\d+)?)x last 7\)|ROAS[^\n]*? · 7 days (\d+(?:\.\d+)?)x/.exec(row.reasoning ?? '')
-  return m ? Number(m[1] ?? m[2]) : null
+  // Old cards: "(2.98x last 7)". Then "ROAS ...: 14 days 3.66x · 7 days 2.98x". Now "ROAS (14 / 7 / 3 days): 3.66x / 2.98x / 2.10x".
+  const m = /\((\d+(?:\.\d+)?)x last 7\)|ROAS[^\n]*? · 7 days (\d+(?:\.\d+)?)x|ROAS \(14 \/ 7[^)\n]*\): [^\/\n]+ \/ (\d+(?:\.\d+)?)x/.exec(row.reasoning ?? '')
+  return m ? Number(m[1] ?? m[2] ?? m[3]) : null
 }
 
 /** Plain words for a click on a recommendation that's already closed. Never throws. */

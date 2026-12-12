@@ -4,14 +4,26 @@ import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
 import { closeResolved, getLiveMeta } from './liveAds'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
-import { listRecItems, recBlocks } from './recActions'
-import { listWinningAds, offerBlocks } from './creativeTesting/variations'
+import { cardWhy, listRecItems, recBlocks, RecItem, RecKind } from './recActions'
+import { listWinningAds, offerBlocks, WinningAd } from './creativeTesting/variations'
+import { claimedThisWeek, DiagIssue, evaluateDiagnostics, loadDiagnosticData, mondayOf } from './diagnosticAlerts'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
 // layout and charts, so briefs look the same every day and the numbers can't
 // drift from Kado's own. Posted to the client's TEAM channel only.
+//
+// One reading order, every day (2026-12-12, Jayden: a real brief, not stats
+// pasted three times):
+//   1. the headline, and anything that makes the numbers untrustworthy
+//   2. the numbers
+//   3. Decide: every budget, turn-off and new-version call, one numbered list
+//      with buttons, money leaks first. An ad or ad set appears here once.
+//   4. To do: work that needs a person outside Slack, with checkboxes
+//   5. Watch: nothing to do yet
+//   6. charts
+// Whatever is under Decide is left out of To do and Watch.
 
 export interface BriefTodo {
   who: string
@@ -36,9 +48,13 @@ export interface BuiltBrief {
   body: string
   blocks: unknown[]
   images: SlackImage[]
+  /** To-dos left out because Decide already has a button for them. */
+  leftOut: string[]
 }
 
-const LIMITS = { todo: 20, ads: 5, who: 40, text: 400, name: 120, note: 300, headline: 200 }
+const LIMITS = { todo: 20, ads: 5, who: 40, text: 240, name: 120, note: 200, headline: 200 }
+/** Slack takes 50 blocks a message; the rest are counted in one line. */
+const SHOW_TODOS = 15
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** Validates the agent's part. Returns an error message, or null when fine. */
@@ -98,6 +114,25 @@ const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', te
 const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] })
 const divider = { type: 'divider' }
 
+// ---------- what goes where ----------
+
+const DECIDE_ORDER: RecKind[] = ['p', 'd', 's', 'f', 'b']
+const DECIDE_TEXT: Record<RecKind, string> = { p: 'Turn off?', d: 'Cut budget?', s: 'Shift budget?', f: 'Tired ad', b: 'Raise budget?' }
+
+/** Stop losses first, then shifts, tired ads and raises. */
+export const decideOrder = (items: RecItem[]) => [...items].sort((a, b) => DECIDE_ORDER.indexOf(a.kind) - DECIDE_ORDER.indexOf(b.kind))
+
+const ACTION = /turn (it|them|this|off)|\bpause|\braise|\bcut\b|\bscale|budget|variation|new version/i
+
+/**
+ * Does a to-do ask for something Decide already has a button for? True when
+ * the first ad or ad set it names is under Decide and it's that kind of work.
+ */
+export function coveredByDecide(text: string, decideNames: Set<string>): boolean {
+  const first = (text.match(/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+/) ?? [])[0]?.toLowerCase()
+  return !!first && decideNames.has(first) && ACTION.test(text)
+}
+
 // ---------- build ----------
 
 // Ads chart: tag Meta ads that are off now (2026-12-11). The chart covers the
@@ -133,12 +168,6 @@ export async function buildDailyBrief(
   const live = await getLiveMeta(clientId)
   const liveIds = live?.ads ?? null
   await closeResolved(clientId, live)
-  const { rows: recRows } = await db.query<{ kind: string; n: string }>(
-    `SELECT 'pause' AS kind, COUNT(*) n FROM pause_candidates WHERE client_id = $1 AND status = 'pending'
-     UNION ALL SELECT 'budget', COUNT(*) FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending'
-     UNION ALL SELECT 'fatigue', COUNT(*) FROM creative_fatigue_signals WHERE client_id = $1 AND status = 'active'`,
-    [clientId]
-  )
   const { rows: tracking } = await db.query<{ message: string }>(
     `SELECT message FROM tracking_health_signals
      WHERE client_id = $1 AND status = 'active' AND created_at > NOW() - INTERVAL '7 days'
@@ -151,81 +180,138 @@ export async function buildDailyBrief(
   const w: PacePeriod = weekPace.current
   const wb: PacePeriod = weekPace.previous
   const m: PacePeriod = monthPace.current
-  const aov = (p: PacePeriod) => (p.totals.orders > 0 ? p.totals.revenue / p.totals.orders : null)
-  const yAov = aov(y)
-  const ybAov = aov(yb)
-
-  const title = `:sunny: *${esc(client.name)}* · Morning brief · ${longDate(day)}`
+  const title = `:sunny: *${esc(client.name)} brief* · results for ${longDate(day)}`
   const blocks: unknown[] = []
   const text: string[] = []
 
-  // Headline
+  // 1. Headline, then anything that makes today's numbers untrustworthy.
   if (input.headline?.trim()) {
-    blocks.push(section(`_${esc(input.headline.trim())}_`))
+    blocks.push(section(`*${esc(input.headline.trim())}*`))
     text.push(input.headline.trim(), '')
   }
+  if (tracking.length) {
+    blocks.push(section(`:warning: *Tracking problem, so read today's numbers with care*\n${tracking.map((t) => `• ${esc(t.message)}`).join('\n')}`))
+    text.push('Tracking problem', ...tracking.map((t) => `- ${t.message}`), '')
+  }
 
-  // To do (priority, 2026-12-10): first what's still open from earlier days
-  // (red dot if it was high priority, yellow otherwise; highest priority and
-  // oldest first), then today's new ones in priority order. A real post saves
-  // the new ones so they get checkboxes; a dry run only previews them.
+  // 2. The numbers. With no costs saved, "profit" is only sales minus ad spend, so it says that.
+  const hasCosts = [client.cogs_percent, client.payment_fee_percent, client.fulfillment_cost_flat].some((v) => Number(v) > 0)
+  const profitLabel = hasCosts ? 'Profit' : 'Sales minus ad spend'
+  const orders = (n: number) => `${count(n)} order${Math.round(n) === 1 ? '' : 's'}`
+  blocks.push({
+    type: 'section',
+    text: { type: 'mrkdwn', text: `*Yesterday* vs the day before` },
+    fields: [
+      field('Sales', `${money(y.totals.revenue)} · ${orders(y.totals.orders)}`, arrow(dayPace.change.revenue)),
+      field('Ad spend', money(y.totals.spend), arrow(dayPace.change.spend)),
+      field('ROAS', roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
+      field(profitLabel, money(y.totals.profit), arrow(dayPace.change.profit)),
+    ],
+  })
+  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${roasX(w.blendedRoas)} ROAS (was ${roasX(wb.blendedRoas)})`
+  const g = monthPace.goal
+  const monthText =
+    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${roasX(m.blendedRoas)} ROAS` +
+    (g ? ` · ${Math.round(g.pctOfGoal)}% of the ${money(g.monthly)} goal, ${g.status.replace('_', ' ')}` : '')
+  blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}`))
+  text.push(
+    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${roasX(y.blendedRoas)} ROAS, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
+    `Last 7 days: ${weekText}`,
+    `Month so far: ${monthText}`,
+    ''
+  )
+
+  // 3. Decide: one numbered list, each ad or ad set once.
+  const recItems = decideOrder(await listRecItems(clientId))
+  const recAdIds = new Set(recItems.flatMap((r) => (r.adId ? [r.adId] : [])))
+  const winners = await listWinningAds(clientId, recAdIds, live).catch((err): WinningAd[] => {
+    console.error('[brief] winning ads failed', err)
+    return []
+  })
+  const recNames = new Set(recItems.flatMap((r) => (r.pair ? [r.pair.from.name, r.pair.to.name] : [r.adName])).map((n) => n.trim().toLowerCase()))
+  const offers = winners.filter((a) => a.offer?.daily.length && !recNames.has(a.name.trim().toLowerCase()))
+  const resting = winners.filter((a) => !offers.includes(a))
+  const decideNames = new Set([...recNames, ...offers.map((a) => a.name.trim().toLowerCase())])
+  const decisions = recItems.length + offers.length
+  if (decisions) {
+    blocks.push(divider, section(`*:point_right: Decide* (${decisions})`))
+    text.push(`Decide (${decisions})`)
+    let n = 0
+    for (const r of recItems) {
+      const [head, ...rest] = recBlocks(r) as { text: { text: string } }[]
+      n++
+      blocks.push({ ...head, text: { ...head.text, text: `*${n}.* ${head.text.text}` } }, ...rest)
+      text.push(`${n}. ${DECIDE_TEXT[r.kind]} ${r.adName}: ${cardWhy(r)}`)
+    }
+    for (const a of offers) {
+      n++
+      const o = a.offer!
+      blocks.push(section(`*${n}.* *Winning ad* \`${esc(a.name)}\`\n${a.lines.map(esc).join('\n')}`.slice(0, 2900)), ...offerBlocks(o))
+      text.push(`${n}. Winning ad ${a.name}. Make new versions? Suggested ${o.suggested} at $${o.daily[(o.suggested ?? 1) - 1]}/day extra`, ...a.lines)
+    }
+    text.push('')
+  }
+  if (resting.length) {
+    const line = resting.map((a) => `\`${esc(a.name)}\`${a.offer?.note ? ` (${esc(a.offer.note.replace(/ Kado only makes.*$/, '').replace(/\.$/, ''))})` : ''}`).join(' · ')
+    if (!decisions) blocks.push(divider)
+    blocks.push(context(`:trophy: *Also winning, leave running:* ${line}`))
+    text.push(`Also winning, leave running: ${line}`, '')
+  }
+
+  // 4. To do: open ones from earlier days first (red was high priority), then
+  // today's in priority order. A real post saves the new ones so they get
+  // checkboxes; a dry run only previews them.
   const rankOf = (p: TodoPriority) => PRIORITIES.indexOf(p)
-  const newTodos = (input.todo ?? [])
-    .map((t, i) => ({ who: t.who.trim(), text: t.text.trim(), priority: t.priority ?? ('medium' as TodoPriority), i }))
+  const asked = (input.todo ?? []).map((t, i) => ({ who: t.who.trim(), text: t.text.trim(), priority: t.priority ?? ('medium' as TodoPriority), i }))
+  const leftOut = asked.filter((t) => coveredByDecide(t.text, decideNames)).map((t) => t.text)
+  const newTodos = asked
+    .filter((t) => !leftOut.includes(t.text))
     .sort((a, b) => rankOf(a.priority) - rankOf(b.priority) || a.i - b.i)
     .map(({ who, text, priority }) => ({ who, text, priority }))
   if (opts.persist) await addTodos(clientId, day, newTodos)
-  const open = await listOpenTodos(clientId, undefined, day)
+  const open = await listOpenTodos(clientId, SHOW_TODOS, day)
   const totalOpen = await countOpenTodos(clientId)
   const openKeys = new Set(open.map((t) => t.text.trim().toLowerCase()))
   const previews = opts.persist ? [] : newTodos.filter((t) => !openKeys.has(t.text.toLowerCase()))
+  const total = totalOpen + previews.length
   const carried = open.filter((t) => isCarried(t, day))
   const fresh = open.filter((t) => !isCarried(t, day))
-  blocks.push(section(`*:white_check_mark: To do*${totalOpen + previews.length ? '' : '\nNothing open. Nice.'}`))
-  if (carried.length) {
-    blocks.push(context('*Still open from earlier days*  ·  :red_circle: was high priority  ·  :large_yellow_circle: medium or low'))
-    for (const t of carried) blocks.push(openTodoBlock(t, day))
-    if (fresh.length + previews.length) blocks.push(context('*Today, in priority order*  ·  :small_red_triangle: high priority'))
+  if (total) {
+    blocks.push(divider, section(`*:white_check_mark: To do* (${total})`))
+    for (const t of [...carried, ...fresh]) blocks.push(openTodoBlock(t, day))
+    for (const t of previews) blocks.push(previewTodoBlock(t))
+    if (totalOpen > open.length) blocks.push(context(`+${totalOpen - open.length} more open. They show up as these get done.`))
   }
-  for (const t of fresh) blocks.push(openTodoBlock(t, day))
-  for (const t of previews) blocks.push(previewTodoBlock(t))
-  if (totalOpen > open.length) blocks.push(context(`+${totalOpen - open.length} more open, lower priority`))
   const tag = (p: TodoPriority) => (p === 'high' ? '[HIGH] ' : '')
-  text.push(
-    'To do',
-    ...carried.map((t) => `- [ ] ${t.priority === 'high' ? '(red) ' : '(yellow) '}${t.who}: ${t.text} (from ${shortDate(t.first_brief_date)})`),
-    ...fresh.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}`),
-    ...previews.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (new)`),
-    ...(totalOpen + previews.length ? [] : ['- Nothing open.']),
-    ''
-  )
+  if (total) {
+    text.push(
+      `To do (${total})`,
+      ...carried.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (since ${shortDate(t.first_brief_date)})`),
+      ...fresh.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}`),
+      ...previews.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (new)`),
+      ''
+    )
+  }
+  if (!decisions && !total) {
+    blocks.push(divider, section(':white_check_mark: *Nothing to decide or do today.*'))
+    text.push('Nothing to decide or do today.', '')
+  }
 
-  // Yesterday
-  blocks.push(divider)
-  blocks.push({
-    type: 'section',
-    text: { type: 'mrkdwn', text: `*:bar_chart: Yesterday* · ${shortDate(day)} vs ${shortDate(addDays(day, -1))}` },
-    fields: [
-      field('Revenue', money(y.totals.revenue), arrow(dayPace.change.revenue)),
-      field('Orders', count(y.totals.orders), arrow(dayPace.change.orders)),
-      field('Ad spend', money(y.totals.spend), arrow(dayPace.change.spend)),
-      field('ROAS', roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
-      field('Profit', money(y.totals.profit), arrow(dayPace.change.profit)),
-      field('Avg order', yAov !== null ? money(yAov) : 'n/a', yAov !== null && ybAov !== null ? arrow(pct(yAov, ybAov)) : ''),
-    ],
-  })
-  const weekLine =
-    `*Last 7 days* vs the 7 before:  revenue ${money(w.totals.revenue)} ${arrow(weekPace.change.revenue)}  ·  ` +
-    `orders ${count(w.totals.orders)} ${arrow(weekPace.change.orders)}  ·  ` +
-    `spend ${money(w.totals.spend)} ${arrow(weekPace.change.spend)}  ·  ROAS ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`
-  blocks.push(context(weekLine))
-  text.push(
-    `Yesterday (${shortDate(day)}): revenue ${money(y.totals.revenue)} ${arrow(dayPace.change.revenue)}, orders ${count(y.totals.orders)}, ` +
-      `ad spend ${money(y.totals.spend)}, ROAS ${roasX(y.blendedRoas)}, profit ${money(y.totals.profit)}`,
-    `Last 7 days: revenue ${money(w.totals.revenue)} ${arrow(weekPace.change.revenue)}, ROAS ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`,
-    ''
-  )
+  // 5. Watch: the agent's notes, and the weekly ad account checks. Each check
+  // shows once a week: here when the brief posts, otherwise in the 8 AM post.
+  const spoken = new Set([...decideNames, ...winners.map((a) => a.name.trim().toLowerCase())])
+  const allTodos = [...open, ...previews].map((t) => t.text.toLowerCase())
+  const notes = (input.ads ?? [])
+    .filter((a) => !spoken.has(a.name.trim().toLowerCase()) && !allTodos.some((t) => t.includes(a.name.trim().toLowerCase())))
+    .map((a) => `\`${esc(a.name.trim())}\` · ${esc(a.note.trim())}`)
+  const checks = (await freshChecks(clientId, recItems.some((r) => r.kind === 'f'), opts.persist)).map((i) => `*${esc(i.title)}* · ${esc(i.todo)}`)
+  const watch = [...notes, ...checks]
+  if (watch.length) {
+    blocks.push(divider, section(`*:eyes: Watch*\n${watch.map((l) => `• ${l}`).join('\n')}`.slice(0, 2900)))
+    text.push('Watch', ...watch.map((l) => `- ${l.replace(/[*`]/g, '')}`), '')
+  }
 
+  // 6. Charts
   const images: SlackImage[] = []
   const days = weekPace.daily.filter((d) => d.date <= day).slice(-14)
   const trend =
@@ -234,69 +320,17 @@ export async function buildDailyBrief(
           {
             k: 'bars',
             t: 'Last 14 days',
-            s: 'Revenue vs ad spend by day',
+            s: 'Sales vs ad spend by day',
             l: days.map((d) => dayLabel(d.date)),
             series: [
-              { n: 'Revenue', c: COLORS.revenue, v: days.map((d) => d.revenue) },
+              { n: 'Sales', c: COLORS.revenue, v: days.map((d) => d.revenue) },
               { n: 'Ad spend', c: COLORS.spend, v: days.map((d) => d.spend) },
             ],
           },
-          `${client.name}: revenue and ad spend, last 14 days`
+          `${client.name}: sales and ad spend, last 14 days`
         )
       : null
-  if (trend) {
-    blocks.push({ type: 'image', image_url: trend.url, alt_text: trend.alt })
-    images.push(trend)
-  }
-
-  // Month so far
-  const g = monthPace.goal
-  const goalText = g
-    ? `${money(g.soFar)} of ${money(g.monthly)} (${Math.round(g.pctOfGoal)}%) · ${g.status.replace('_', ' ')}`
-    : 'No goal set in Kado'
-  blocks.push(divider)
-  blocks.push({
-    type: 'section',
-    text: { type: 'mrkdwn', text: `*:calendar: Month so far* · ${shortDate(monthStart)} to ${shortDate(day)}` },
-    fields: [
-      field('Revenue', money(m.totals.revenue)),
-      field('Ad spend', money(m.totals.spend)),
-      field('ROAS', roasX(m.blendedRoas)),
-      field('Goal', goalText),
-    ],
-  })
-  text.push(`Month so far: revenue ${money(m.totals.revenue)}, spend ${money(m.totals.spend)}, ROAS ${roasX(m.blendedRoas)}. Goal: ${goalText}`, '')
-
-  // Winning ads: Kado lists them itself with their numbers and the buttons to
-  // make new versions. The agent's notes below cover the rest.
-  const recItems = await listRecItems(clientId)
-  const tiredIds = new Set(recItems.flatMap((r) => (r.adId ? [r.adId] : [])))
-  const winners = await listWinningAds(clientId, tiredIds, live).catch((err) => {
-    console.error('[brief] winning ads failed', err)
-    return []
-  })
-  if (winners.length) {
-    blocks.push(divider)
-    winners.forEach((a, i) => {
-      const head = i ? '' : '*:trophy: Winning ads*\n'
-      blocks.push(section(`${head}\`${esc(a.name)}\`\n${a.lines.map(esc).join('\n')}`.slice(0, 2900)), ...offerBlocks(a.offer))
-    })
-    text.push('Winning ads')
-    for (const a of winners) {
-      text.push(`- ${a.name}`, ...a.lines)
-      if (a.offer?.daily.length) text.push(`To do: make new versions? Suggested ${a.offer.suggested}. Extra budget a day for 7 days: ${a.offer.daily.map((d, i) => `${i + 1} = $${d}`).join(', ')}`)
-    }
-    text.push('')
-  }
-
-  // Ads
-  const won = new Set(winners.map((a) => a.name.trim().toLowerCase()))
-  const ads = (input.ads ?? []).filter((a) => !won.has(a.name.trim().toLowerCase()))
-  if (ads.length) {
-    blocks.push(divider)
-    blocks.push(section(`*:dart: Ads to look at*\n${ads.map((a) => `• \`${esc(a.name.trim())}\` · ${esc(a.note.trim())}`).join('\n')}`))
-    text.push('Ads to look at', ...ads.map((a) => `- ${a.name}: ${a.note}`), '')
-  }
+  if (trend) images.push(trend)
   const adRows = [...perf.ads.values()].map((e) => {
     const revenue = revenueOf(e)
     return {
@@ -322,44 +356,40 @@ export async function buildDailyBrief(
           `${client.name}: ads by profit, last 7 days`
         )
       : null
-  if (adChart) {
-    if (!ads.length) blocks.push(divider)
-    blocks.push({ type: 'image', image_url: adChart.url, alt_text: adChart.alt })
-    images.push(adChart)
-  }
+  if (adChart) images.push(adChart)
+  if (images.length) blocks.push(divider, ...images.map((i) => ({ type: 'image', image_url: i.url, alt_text: i.alt })))
 
-  // Tracking problems (only when there are any)
-  if (tracking.length) {
-    blocks.push(divider)
-    blocks.push(section(`*:warning: Tracking*\n${tracking.map((t) => `• ${esc(t.message)}`).join('\n')}`))
-    text.push('Tracking', ...tracking.map((t) => `- ${t.message}`), '')
-  }
-
-  // Waiting on the team + link
-  const recs = Object.fromEntries(recRows.map((r) => [r.kind, Number(r.n)]))
-  const waiting = [
-    recs.pause ? `${recs.pause} pause` : '',
-    recs.budget ? `${recs.budget} budget` : '',
-    recs.fatigue ? `${recs.fatigue} fatigue` : '',
-  ].filter(Boolean)
   const base = (process.env.DASHBOARD_URL ?? '').trim().replace(/\/+$/, '')
   const link = /^https:\/\//.test(base) ? `<${base}/clients/${clientId}|Open in Kado>` : ''
-  const footer = [waiting.length ? `:hourglass_flowing_sand: Waiting in Kado: ${waiting.join(' · ')}` : 'Nothing waiting in Kado', link]
-    .filter(Boolean)
-    .join('   ·   ')
-  // Each pause recommendation and tired creative, with Turn off (asks first) and Dismiss.
-  if (recItems.length) {
-    blocks.push(divider)
-    blocks.push(section('*:hourglass_flowing_sand: Your call* (admins and media buyers)'))
-    for (const r of recItems) blocks.push(...recBlocks(r))
-    text.push('Your call', ...recItems.map((r) => `- ${r.kind === 'p' ? 'Pause?' : r.kind === 'b' ? 'Raise budget?' : r.kind === 'd' ? 'Cut budget?' : r.kind === 's' ? 'Shift budget?' : 'Tired creative'} ${r.adName}: ${r.why}`), '')
-  }
-  blocks.push(divider)
-  blocks.push(context(footer))
-  text.push(waiting.length ? `Waiting in Kado: ${waiting.join(', ')}` : 'Nothing waiting in Kado')
+  const footer = [decisions ? 'Admins and media buyers can press the buttons' : '', link].filter(Boolean).join('   ·   ')
+  if (footer) blocks.push(context(footer))
 
-  // Slack takes 50 blocks and the title is one. A huge brief drops the new
-  // version buttons first, so it still posts with its layout.
-  const fits = blocks.length < 50 ? blocks : blocks.filter((b) => !/^var(act)?:/.test((b as { block_id?: string }).block_id ?? ''))
-  return { title, body: text.join('\n').trim(), blocks: fits, images }
+  // Slack takes 50 blocks and the title is one. A huge brief drops the charts
+  // first, then the new version buttons, so it still posts with its layout.
+  const tooBig = (b: unknown[]) => b.length >= 50
+  let fits = blocks
+  if (tooBig(fits)) fits = fits.filter((b) => (b as { type?: string }).type !== 'image')
+  if (tooBig(fits)) fits = fits.filter((b) => !/^var(act)?:/.test((b as { block_id?: string }).block_id ?? ''))
+  return { title, body: text.join('\n').trim(), blocks: fits, images, leftOut }
+}
+
+/** This week's ad account checks nobody has seen yet. A real post marks them as shown. Never throws. */
+async function freshChecks(clientId: string, hasTired: boolean, persist: boolean): Promise<DiagIssue[]> {
+  try {
+    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
+    const today = todayIn(rows[0]?.timezone ?? null)
+    const data = await loadDiagnosticData(clientId, today)
+    if (!data.enabled) return []
+    const out: DiagIssue[] = []
+    for (const i of evaluateDiagnostics(data.rows, data.status, today, data.profile)) {
+      // A tired ad already has its own card under Decide.
+      if (i.rule === 'fatigue' && hasTired) continue
+      if (await claimedThisWeek(clientId, i, mondayOf(today), persist)) continue
+      out.push(i)
+    }
+    return out
+  } catch (err) {
+    console.error('[brief] ad account checks failed', err)
+    return []
+  }
 }

@@ -386,11 +386,21 @@ function pairBlocks(r: RecItem): unknown[] {
   ]
 }
 
+/** The stored reason starts with the name the card already shows in bold. */
+export const withoutName = (why: string, name: string) => (why.startsWith(`${name}: `) ? why.slice(name.length + 2) : why)
+
+/** What the card says under its title: no repeated name, and no repeated budget when the title shows it. */
+export const cardWhy = (r: RecItem) => {
+  const why = withoutName(r.why, r.adName)
+  return r.dailyBudget != null ? why.replace(/ Current budget \$[\d.,]+\/day\./, '') : why
+}
+
 /** One recommendation: what and why, then Turn off (with "Are you sure?") and Dismiss. */
-export function recBlocks(r: RecItem): unknown[] {
+export function recBlocks(item: RecItem): unknown[] {
+  const r = { ...item, why: cardWhy(item) }
   if (r.kind === 'b' || r.kind === 'd') return budgetBlocks(r)
   if (r.kind === 's') return pairBlocks(r)
-  const label = r.kind === 'p' ? 'Pause?' : 'Tired creative'
+  const label = r.kind === 'p' ? 'Turn off?' : 'Tired ad'
   return [
     { type: 'section', block_id: `rec:${r.kind}:${r.id}`, text: { type: 'mrkdwn', text: cut(`*${label}* \`${esc(r.adName)}\`\n${esc(r.why)}`, 2900) } },
     {

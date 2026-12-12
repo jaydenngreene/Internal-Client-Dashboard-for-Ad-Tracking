@@ -421,7 +421,7 @@ export function evaluateDiagnostics(rows: DayRow[], status: StatusRow[], today: 
 export function formatIssues(clientName: string, issues: DiagIssue[]): { title: string; body: string } {
   const title = `*${clientName}: ad account checks* (${issues.length} new this week)  _(team only)_`
   const body = issues
-    .map((i) => `*${i.title}*\n${i.detail}\n_What it means:_ ${i.means}\n_What to do:_ ${i.todo}`)
+    .map((i) => `*${i.title}*\n${i.detail}\n_Do:_ ${i.todo}`)
     .join('\n\n')
   return { title, body }
 }
@@ -494,8 +494,23 @@ export async function loadDiagnosticData(clientId: string, today: string): Promi
   return { rows, status, profile, enabled }
 }
 
+/** Was this issue already shown this week? With `mark`, it counts as shown from now on. */
+export async function claimedThisWeek(clientId: string, i: DiagIssue, week: string, mark: boolean): Promise<boolean> {
+  const kind = `diag:${i.rule}:${i.key}`
+  if (mark) {
+    const { rowCount } = await db.query(
+      `INSERT INTO pace_alerts (client_id, kind, period_start, message) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (client_id, kind, period_start) DO NOTHING`,
+      [clientId, kind, week, `${i.title}. ${i.detail}`]
+    )
+    return !rowCount
+  }
+  const { rows } = await db.query(`SELECT 1 FROM pace_alerts WHERE client_id = $1 AND kind = $2 AND period_start = $3`, [clientId, kind, week])
+  return rows.length > 0
+}
+
 /** Monday of the week (once-per-week dedupe period). */
-function mondayOf(iso: string): string {
+export function mondayOf(iso: string): string {
   const dow = new Date(`${iso}T00:00:00Z`).getUTCDay()
   return addDays(iso, -((dow + 6) % 7))
 }

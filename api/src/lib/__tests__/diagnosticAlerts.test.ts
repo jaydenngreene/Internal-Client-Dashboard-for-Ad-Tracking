@@ -250,15 +250,15 @@ describe('warm monitor', () => {
 })
 
 describe('message', () => {
-  it('says what it means and what to do, with no em dashes', () => {
+  it('says what Kado saw and what to do, with no lesson and no em dashes', () => {
     const rows = [...days(w.prior7.from, w.prior7.to, { impressions: 10000 }), ...days(w.last7.from, w.last7.to, { impressions: 7000 })]
     const st = [status({ limited_days: 4 })]
     const issues = evaluateDiagnostics(rows, st, TODAY, ecom)
     expect(issues.map((i) => i.rule).sort()).toEqual(['cpm_jump', 'learning_limited'])
     const m = formatIssues('OKO', issues)
     expect(m.title).toContain('OKO: ad account checks')
-    expect(m.body).toContain('_What it means:_')
-    expect(m.body).toContain('_What to do:_')
+    expect(m.body).not.toContain('means')
+    expect(m.body).toContain('_Do:_')
     expect(m.title + m.body).not.toMatch(/—/)
   })
 })

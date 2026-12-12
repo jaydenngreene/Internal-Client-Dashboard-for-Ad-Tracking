@@ -47,10 +47,10 @@ describe('what new versions cost', () => {
   })
   it('shows the cost before the buttons and asks if the client OKed it', () => {
     const [line, actions] = offerBlocks({ clientId: CLIENT, adId: '120251674266060774', adName: 'Ali_Hoodie', daily: [6, 12, 18], note: null, suggested: 2 }) as any[]
-    expect(line.text.text).toContain('7 days, up to 10')
-    expect(line.text.text).toContain('2 = *$12/day* ($84)')
+    expect(line.text.text).toContain('up to 10 if')
+    expect(line.text.text).toContain('*$12/day* extra for 7 days ($84)')
     expect(actions.elements.map((e: any) => e.text.text)).toEqual(['Make 1 ($6/day)', 'Make 2 ($12/day)', 'Make 3 ($18/day)', 'Dismiss'])
-    expect(line.text.text).toContain('Suggested: *2*')
+    expect(line.text.text).toContain('Kado suggests *2*')
     expect(actions.elements.map((e: any) => e.style)).toEqual([undefined, 'primary', undefined, undefined])
     expect(decodeVariation(actions.elements[3].action_id, actions.elements[3].value)).toMatchObject({ verb: 'dismiss', adId: '120251674266060774' })
     expect(actions.elements[1].confirm.text.text).toContain('Did the client OK *$12 more a day*')
@@ -186,8 +186,13 @@ describe('saving the versions', () => {
     expect((await saveVariations(CLIENT, REQ, [ad({ primary_text: 'While he truly shook up the world' }), two()[1]], false)).errors.join()).toContain('primary text is the same')
     expect(state.writes).toEqual([])
   })
+  it('versions written but never posted can be replaced', async () => {
+    state.request = { ...state.request, status: 'made', posted_at: null, adset_id: 'old-set' }
+    expect(await saveVariations(CLIENT, REQ, [ad(), ad({ hook: 'stat', on_image_headline: 'Three heavyweight titles', primary_text: 'Three titles. One voice.' })], false)).toMatchObject({ ok: true, saved: true })
+    expect(state.writes[0].sql).toContain("status = 'rejected'")
+  })
   it('a request already made can’t be made twice', async () => {
-    state.request = { ...state.request, status: 'made' }
+    state.request = { ...state.request, status: 'made', posted_at: '2026-12-12' }
     expect((await saveVariations(CLIENT, REQ, two(), false)).errors[0]).toContain('already made')
   })
 })

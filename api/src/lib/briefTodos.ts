@@ -119,11 +119,11 @@ export const isCarried = (t: { first_brief_date?: string }, day: string) => !!t.
 
 function mark(t: { priority?: TodoPriority; first_brief_date?: string }, day: string): string {
   if (isCarried(t, day)) return t.priority === 'high' ? ':red_circle: ' : ':large_yellow_circle: '
-  return t.priority === 'high' ? ':small_red_triangle: ' : ''
+  return t.priority === 'high' ? ':red_circle: ' : ''
 }
 
 function line(t: { who: string; text: string; first_brief_date?: string; priority?: TodoPriority }, day: string): string {
-  const from = t.first_brief_date && isCarried(t, day) ? `   _from ${shortDate(t.first_brief_date)}_` : ''
+  const from = t.first_brief_date && isCarried(t, day) ? `   _open since ${shortDate(t.first_brief_date)}_` : ''
   return `${mark(t, day)}*${esc(t.who)}* · ${esc(t.text)}${from}`
 }
 

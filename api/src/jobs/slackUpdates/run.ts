@@ -12,9 +12,10 @@ import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
 //   - Mondays: weekly update (team message + client-ready message).
 //   - Every day: alerts. Goal hit, record day / record week and new winning
 //     ad go to the team AND get a plain-language client version (see
-//     deliverClientMessage). Spend runaway (vs the monthly ad budget) and
-//     reminders for recommendations waiting 3+ days are team only. Each
-//     fires once (pace_alerts dedupe).
+//     deliverClientMessage). Spend runaway (vs the monthly ad budget) is team
+//     only. Each fires once (pace_alerts dedupe). Open decisions and winning
+//     ads are in the 6 AM brief every day, so they aren't posted again here
+//     (2026-12-12); a new winning ad only gets its client version.
 //
 // New winning ad = an ad live 21 days or less (since its first spend) that,
 // over the last 14 days, has spent at least max(3x the account's cost per
@@ -42,7 +43,7 @@ function localHourAndDay(timeZone: string | null): { hour: number; weekday: stri
 }
 
 // Insert-first dedupe: true if this key hasn't fired before.
-async function claim(clientId: string, kind: string, periodStart: string, message: string): Promise<boolean> {
+export async function claim(clientId: string, kind: string, periodStart: string, message: string): Promise<boolean> {
   const { rowCount } = await db.query(
     `INSERT INTO pace_alerts (client_id, kind, period_start, message) VALUES ($1, $2, $3, $4)
      ON CONFLICT (client_id, kind, period_start) DO NOTHING`,
@@ -169,23 +170,6 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
     }
   }
 
-  // Recommendations waiting 3+ days.
-  const { rows: stale } = await db.query<{ id: string; type: string; label: string; age: string }>(
-    `SELECT id, 'pause' AS type, COALESCE(ad_name, adset_name, campaign_name) AS label, EXTRACT(DAY FROM NOW() - created_at)::int AS age
-     FROM pause_candidates WHERE client_id = $1 AND status = 'pending' AND created_at < NOW() - INTERVAL '3 days'
-     UNION ALL
-     SELECT id, 'budget ' || COALESCE(kind, 'change'), COALESCE(to_campaign_name, from_campaign_name), EXTRACT(DAY FROM NOW() - created_at)::int
-     FROM budget_reallocation_suggestions WHERE client_id = $1 AND status = 'pending' AND created_at < NOW() - INTERVAL '3 days'`,
-    [client.id]
-  )
-  for (const r of stale) {
-    alerts.push({
-      kind: `rec_reminder:${r.id}`,
-      periodStart: '2000-01-01',
-      title: 'Recommendation waiting',
-      message: `${client.name}: ${r.type} recommendation for "${r.label}" has been waiting ${r.age} days. Confirm or dismiss it on the Recommendations page.`,
-    })
-  }
   return alerts
 }
 
@@ -223,27 +207,22 @@ export async function runSlackUpdates(): Promise<number> {
         console.error(`[slackUpdates] diagnostic alerts failed for ${client.id}:`, (err as Error).message)
       }
 
-      // Reminders are batched into one message per client per day.
       const alerts = await evaluateTeamAlerts(client)
-      const reminders: string[] = []
       for (const a of alerts) {
         if (!(await claim(client.id, a.kind, a.periodStart, a.message))) continue
-        if (a.kind.startsWith('rec_reminder:')) reminders.push(a.message)
-        else {
+        // The brief already lists winning ads with their buttons; the team only
+        // needs the client-ready message here.
+        if (!a.kind.startsWith('winning_ad:')) {
           await sendAlert(client.id, a.title, a.message, WIN_KINDS.test(a.kind) ? SLACK_COLORS.win : SLACK_COLORS.urgent)
           sent++
-          if (a.clientMessage) {
-            try {
-              await deliverClientMessage(client.id, a.clientMessage)
-            } catch (err) {
-              console.error(`[slackUpdates] client message failed for ${client.id}:`, (err as Error).message)
-            }
+        }
+        if (a.clientMessage) {
+          try {
+            await deliverClientMessage(client.id, a.clientMessage)
+          } catch (err) {
+            console.error(`[slackUpdates] client message failed for ${client.id}:`, (err as Error).message)
           }
         }
-      }
-      if (reminders.length > 0) {
-        await sendAlert(client.id, `${reminders.length} recommendation${reminders.length === 1 ? '' : 's'} waiting`, reminders.join('\n'))
-        sent++
       }
     } catch (err) {
       console.error(`[slackUpdates] client ${client.id} failed:`, (err as Error).message)

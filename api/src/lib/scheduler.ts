@@ -73,8 +73,9 @@ export function startScheduledJobs(): void {
 
   // Creative test results: judge every live test ad on Meta's numbers, pause
   // killed/unread ones, end finished ad sets, update angle statuses and post
-  // winners with a Graduate button. 11:30 UTC = 6:30 AM ET in winter, 7:30 AM
-  // ET in summer, after the 06:00 UTC ad cost sync has pulled yesterday.
+  // winners with a Graduate button. 5:15 AM ET: after the overnight ad cost
+  // sync has pulled yesterday, and before the 6 AM brief, so the brief never
+  // shows an ad this job just paused.
   // Connection health, every morning at 8:15 AM ET: posts breaks and fixes to
   // each client's internal team channel.
   cron.schedule('15 8 * * *', () => {
@@ -84,14 +85,14 @@ export function startScheduledJobs(): void {
   // Onboarding checklists in Slack (lib/setupSlack). Client side: 10 AM ET on
   // weekdays, today's remaining items in #client-<brand> (yesterday's message
   // becomes "Moved to today's checklist"), until all set. Team side: the full
-  // setup checklist in #gcg-<brand> right after the morning brief (the brief
-  // routine runs at 11:00 UTC, so 6:05 AM ET in winter, 7:05 AM ET in summer).
+  // setup checklist in #gcg-<brand> at 7:30 AM ET, once the 6 AM brief is in
+  // (the brief takes a while to write, so 6:05 could land above it).
   cron.schedule('0 10 * * 1-5', () => {
     runAndRecord('setup_checklist_client', runClientChecklists)
   }, { timezone: 'America/New_York' })
-  cron.schedule('5 11 * * 1-5', () => {
+  cron.schedule('30 7 * * 1-5', () => {
     runAndRecord('setup_checklist_team', runTeamChecklists)
-  })
+  }, { timezone: 'America/New_York' })
 
   // ICA: send follow-up questions that are due (10 AM ET the day after the
   // form), and carry on runs a restart stopped.
@@ -100,9 +101,9 @@ export function startScheduledJobs(): void {
     resumeStuckIcaRuns().catch((err) => console.error('[ica] resume failed', err))
   })
 
-  cron.schedule('30 11 * * *', () => {
+  cron.schedule('15 5 * * *', () => {
     runAndRecord('creative_results', judgeAllClients)
-  })
+  }, { timezone: 'America/New_York' })
 
   // Creative testing alerts, 8:30 AM and 2:30 PM ET: a weekly batch that never
   // arrived by its deadline, ads Meta rejected, and SCALE ads due for a

@@ -186,6 +186,13 @@ describe('saving the versions', () => {
     expect((await saveVariations(CLIENT, REQ, [ad({ primary_text: 'While he truly shook up the world' }), two()[1]], false)).errors.join()).toContain('primary text is the same')
     expect(state.writes).toEqual([])
   })
+  it('a request another run is working on is left alone', async () => {
+    const source = { ...(state.request.source as object), claim: { run: 'night', at: new Date().toISOString() } }
+    state.request = { ...state.request, source }
+    expect((await saveVariations(CLIENT, REQ, [ad()], true, 'button')).errors[0]).toContain('Another run')
+    state.request = { ...state.request, source: { ...source, claim: { run: 'night', at: new Date(Date.now() - 3_600_000).toISOString() } } }
+    expect((await saveVariations(CLIENT, REQ, [ad()], true, 'button')).errors.join()).not.toContain('Another run')
+  })
   it('versions written but never posted can be replaced', async () => {
     state.request = { ...state.request, status: 'made', posted_at: null, adset_id: 'old-set' }
     expect(await saveVariations(CLIENT, REQ, [ad(), ad({ hook: 'stat', on_image_headline: 'Three heavyweight titles', primary_text: 'Three titles. One voice.' })], false)).toMatchObject({ ok: true, saved: true })

@@ -412,7 +412,7 @@ interface RequestRow {
   ad_name: string
   ad_count: number
   daily_budget: string
-  source: VariationSource
+  source: VariationSource & { claim?: { run: string; at: string } }
   status: string
   posted_at?: string | Date | null
   adset_id: string | null
@@ -421,6 +421,24 @@ interface RequestRow {
 
 const OPEN = `(r.status = 'queued' OR (r.status = 'made' AND r.posted_at IS NULL))`
 const SELECT = `SELECT r.*, c.name AS client_name FROM ad_variation_requests r JOIN clients c ON c.id = r.client_id`
+
+/**
+ * A run takes a request before working on it, so two runs never work on the
+ * same one. The claim lapses after 45 minutes (a run that died), and is
+ * dropped when the versions post, fail or are rejected.
+ */
+const FREE = (run: string) => `(r.source->'claim' IS NULL OR r.source->'claim'->>'run' = ${run} OR (r.source->'claim'->>'at')::timestamptz < NOW() - INTERVAL '45 minutes')`
+export async function claimVariationRequest(clientId: string, requestId: string, run: string): Promise<boolean> {
+  if (!UUID_RE.test(requestId)) return false
+  const { rows } = await db.query(
+    `UPDATE ad_variation_requests r SET source = r.source || jsonb_build_object('claim', jsonb_build_object('run', $3::text, 'at', NOW()))
+     WHERE r.id = $1 AND r.client_id = $2 AND ${OPEN} AND ${FREE('$3::text')} RETURNING r.id`,
+    [requestId, clientId, run.slice(0, 100)]
+  )
+  return rows.length > 0
+}
+const claimedByOther = (claim: { run: string; at: string } | undefined, run?: string) =>
+  !!claim && claim.run !== run && Date.now() - new Date(claim.at).getTime() < 45 * 60_000
 
 /** Requests still to do: not written yet, or written but not posted for approval (a run that stopped halfway). */
 export async function listVariationRequests() {
@@ -436,13 +454,15 @@ export async function listVariationRequests() {
         )
       : { rows: [] }
     const made = r.status === 'made'
+    const { claim, ...source } = r.source
     out.push({
+      in_progress: claimedByOther(claim),
       request_id: r.id,
       client_id: r.client_id,
       client_name: r.client_name,
       ad_name: r.ad_name,
       ads_wanted: r.ad_count,
-      source: r.source,
+      source,
       reject_note: r.reject_note,
       next: made ? (r.source.kind === 'catalog' ? 'POST /creative/approvals' : 'finish the images that are missing, then POST /creative/approvals') : 'write the versions',
       adset_id: made ? r.adset_id : null,
@@ -474,7 +494,7 @@ function catalogAd(a: BatchAdInput, src: VariationSource): BatchAdInput {
 export interface SavedVariations { ok: boolean; errors: string[]; warnings: string[]; saved: boolean; adsetId?: string; ads?: string[] }
 
 /** Checks and saves one request's versions as their own pending ad set for the TEST campaign. */
-export async function saveVariations(clientId: string, requestId: string, input: BatchAdInput[], dryRun: boolean): Promise<SavedVariations> {
+export async function saveVariations(clientId: string, requestId: string, input: BatchAdInput[], dryRun: boolean, run?: string): Promise<SavedVariations> {
   const errors: string[] = []
   const warnings: string[] = []
   const fail = (e: string): SavedVariations => ({ ok: false, errors: [e], warnings, saved: false })
@@ -484,6 +504,7 @@ export async function saveVariations(clientId: string, requestId: string, input:
   if (!req) return fail('No such request for this client.')
   // Written but never posted: a better version may replace it.
   const unposted = req.status === 'made' && !req.posted_at
+  if (claimedByOther(req.source.claim, run)) return fail('Another run is already working on this request. Leave it alone.')
   if (req.status !== 'queued' && !unposted) return fail(`This request is already ${req.status}.`)
   if (!Array.isArray(input) || input.length !== req.ad_count) return fail(`This request needs exactly ${req.ad_count} ad(s).`)
   const catalog = req.source.kind === 'catalog'
@@ -559,11 +580,11 @@ async function dropAdset(adsetId: string | null, why: string): Promise<void> {
 }
 
 /** The agent couldn't make them: close the request, so the buttons come back in the next brief. */
-export async function failVariationRequest(clientId: string, requestId: string, reason: string): Promise<{ adName: string } | null> {
+export async function failVariationRequest(clientId: string, requestId: string, reason: string, run?: string): Promise<{ adName: string } | null> {
   if (!UUID_RE.test(requestId)) return null
   const { rows } = await db.query<{ ad_name: string; adset_id: string | null }>(
-    `UPDATE ad_variation_requests r SET status = 'failed', error = $3 WHERE r.id = $1 AND r.client_id = $2 AND ${OPEN} RETURNING r.ad_name, r.adset_id`,
-    [requestId, clientId, reason.slice(0, 1000)]
+    `UPDATE ad_variation_requests r SET status = 'failed', error = $3, source = r.source - 'claim' WHERE r.id = $1 AND r.client_id = $2 AND ${OPEN} AND ${FREE('$4::text')} RETURNING r.ad_name, r.adset_id`,
+    [requestId, clientId, reason.slice(0, 1000), run ?? '']
   )
   if (rows[0]) await dropAdset(rows[0].adset_id, 'The agent could not finish it')
   return rows[0] ? { adName: rows[0].ad_name } : null

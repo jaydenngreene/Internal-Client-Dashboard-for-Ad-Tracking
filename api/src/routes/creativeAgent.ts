@@ -8,12 +8,13 @@ import {
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
-import { failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
+import { claimVariationRequest, failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
 import { Box, checkCutout, compose, metadataProblems, Placement, removePlainBackground } from '../lib/creativeTesting/composer'
 import { checkImageSize } from '../lib/creativeTesting/imageChecks'
+import { fitStory } from '../lib/creativeTesting/storyFit'
 import sharp from 'sharp'
 
 // Creative testing agent API (2026-12-11), under /api/v1/agents (same agent
@@ -140,21 +141,34 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     })
   )
 
-  app.post<{ Params: { id: string; requestId: string }; Querystring: { dryRun?: string }; Body: { ads?: BatchAdInput[] } }>(
+  // One run per request: a second run (the nightly one, or an old one waking
+  // up) is turned away while the first is working.
+  app.post<{ Params: { id: string; requestId: string }; Body: { run?: string } }>(
+    '/clients/:id/creative/variations/:requestId/claim',
+    async (req, reply) => {
+      const run = String(req.body?.run ?? '').trim()
+      if (!run) return reply.code(400).send({ error: 'run required: one random id you use for this whole run' })
+      return (await claimVariationRequest(req.params.id, req.params.requestId, run))
+        ? reply.send({ claimed: true })
+        : reply.code(409).send({ error: 'Another run is already working on this request, or it is closed. Leave it alone: no note, no fail.' })
+    }
+  )
+
+  app.post<{ Params: { id: string; requestId: string }; Querystring: { dryRun?: string }; Body: { ads?: BatchAdInput[]; run?: string } }>(
     '/clients/:id/creative/variations/:requestId',
     async (req, reply) => {
-      const r = await saveVariations(req.params.id, req.params.requestId, req.body?.ads ?? [], req.query.dryRun === '1')
+      const r = await saveVariations(req.params.id, req.params.requestId, req.body?.ads ?? [], req.query.dryRun === '1', req.body?.run)
       return reply.code(r.ok ? 200 : 422).send(r)
     }
   )
 
-  app.post<{ Params: { id: string; requestId: string }; Body: { reason?: string } }>(
+  app.post<{ Params: { id: string; requestId: string }; Body: { reason?: string; run?: string } }>(
     '/clients/:id/creative/variations/:requestId/fail',
     async (req, reply) => {
       const reason = String(req.body?.reason ?? '').trim()
       if (!reason) return reply.code(400).send({ error: 'reason required' })
-      const r = await failVariationRequest(req.params.id, req.params.requestId, reason)
-      return r ? reply.send({ closed: true, ...r }) : reply.code(404).send({ error: 'No open request with that id for this client' })
+      const r = await failVariationRequest(req.params.id, req.params.requestId, reason, req.body?.run)
+      return r ? reply.send({ closed: true, ...r }) : reply.code(404).send({ error: 'No open request with that id for this run' })
     }
   )
 
@@ -319,12 +333,16 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       }
       if (errors.length) return reply.code(422).send({ errors })
 
+      // Words and button a little outside the safe zone: moved by Kado, not regenerated.
+      const fit = textMode === 'scene' ? await fitStory(storyScene) : null
+      const storyBox = fit && b.story_product_box ? fit.mapBox(b.story_product_box) : b.story_product_box
+
       const out: Record<Placement, string> = { feed: '', story: '' }
       for (const p of ['feed', 'story'] as const) {
         const img = await compose({
-          placement: p, scene: p === 'feed' ? feedScene : storyScene, cutouts,
+          placement: p, scene: p === 'feed' ? feedScene : fit?.scene ?? storyScene, cutouts,
           headline: textMode === 'kado' ? concept.on_image_headline : null, textHex: b.text_hex, bandHex: b.band_hex ?? null,
-          productBox: p === 'feed' ? b.feed_product_box : b.story_product_box, textBox: p === 'feed' ? b.feed_text_box : b.story_text_box,
+          productBox: p === 'feed' ? b.feed_product_box : storyBox, textBox: p === 'feed' ? b.feed_text_box : b.story_text_box,
         })
         const meta = await metadataProblems(img)
         if (meta.length) return reply.code(500).send({ error: `The ${p} image still had ${meta.join(', ')}; not saved.` })
@@ -335,7 +353,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         `UPDATE creative_concepts SET image_url = $2, image_url_916 = $3, product_image_urls = $4 WHERE id = $1`,
         [concept.id, out.feed, out.story, sources]
       )
-      return reply.send({ image_url: out.feed, image_url_916: out.story, metadata: 'none' })
+      return reply.send({ image_url: out.feed, image_url_916: out.story, metadata: 'none', story_moved_into_safe_zone: fit?.moved ?? false })
     } catch (err) {
       return reply.code(422).send({ errors: [(err as Error).message] })
     }

@@ -323,7 +323,7 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
         attachments: [{ color: SLACK_COLORS.creative, fallback: 'Creative test approval', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test · approve or reject' }] }] }],
       })
     if (!res.ok) throw new Error(`Slack approval post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
-    if (a.variation_request_id) await db.query(`UPDATE ad_variation_requests SET posted_at = NOW() WHERE id = $1`, [a.variation_request_id])
+    if (a.variation_request_id) await db.query(`UPDATE ad_variation_requests SET posted_at = NOW(), source = source - 'claim' WHERE id = $1`, [a.variation_request_id])
     posted++
   }
   return { posted, skipped: null }
@@ -347,7 +347,7 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
     }
     if (a.variation_request_id) {
       // Back to the creative agent with the reason: same count, same budget.
-      await db.query(`UPDATE ad_variation_requests SET status = 'queued', reject_note = $2, posted_at = NULL WHERE id = $1`, [a.variation_request_id, d.note])
+      await db.query(`UPDATE ad_variation_requests SET status = 'queued', reject_note = $2, posted_at = NULL, source = source - 'claim' WHERE id = $1`, [a.variation_request_id, d.note])
       const { startAgent } = await import('./variations')
       const when = await startAgent()
       return { ok: true, summary: `:x: *Rejected* by <@${slackUserId}>: ${esc(d.note)}\nThe agent makes ${a.ads.length} new one${a.ads.length === 1 ? '' : 's'} from your note and posts here ${when}.` }

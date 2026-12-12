@@ -1,3 +1,4 @@
+import { parseProductUrl } from './productImages'
 import { CONVERSION_COLUMN, CONVERSION_WORD, ConversionEvent, QUALITY_MIN_LEADS, TestingProfile, testingProfile } from './businessType'
 import { checkElements, checkElementVariety } from './elements'
 import { db } from '../../db'
@@ -412,6 +413,26 @@ export interface BatchCheck {
 
 const dateWeekday = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay()
 
+/**
+ * Products as {handle, title, url}, whatever shape they came in: a product
+ * link, or just a name when the ad shows one product and lands on its page.
+ * The image step matches photos to these handles, so a bad one is refused
+ * here, before any image is made (2026-12-12: a plain name got saved and
+ * blocked the ad's own product photo).
+ */
+export function readProducts(input: unknown, landingUrl: string): { products: BatchAdInput['products']; bad: string[] } {
+  const list = Array.isArray(input) ? input : []
+  const landing = parseProductUrl(String(landingUrl ?? ''))
+  const bad: string[] = []
+  const products = list.flatMap((raw) => {
+    const p = (typeof raw === 'string' ? (parseProductUrl(raw) ? { url: raw } : { title: raw }) : raw ?? {}) as { handle?: string; title?: string; url?: string }
+    const handle = p.handle?.trim() || parseProductUrl(p.url ?? '')?.handle || (list.length === 1 ? landing?.handle : undefined)
+    if (!handle) { bad.push(p.title || JSON.stringify(raw)); return [] }
+    return [{ handle, title: p.title?.trim() || handle, url: p.url || (landing ? `${landing.origin}/products/${handle}` : landingUrl) }]
+  })
+  return { products, bad }
+}
+
 /** Checks on one ad's own fields, the same for weekly tests, iterations and new versions of a winner. */
 export function checkAdFields(
   ad: BatchAdInput, at: string, s: Pick<CreativeSettings, 'regulated' | 'comparison_approved'>
@@ -431,6 +452,11 @@ export function checkAdFields(
   if (!ad.scene && !(ad.background_hex && HEX_RE.test(ad.background_hex))) errors.push(`${at}: a solid background needs background_hex like #0B1D4F (or set a scene).`)
   if (!/^https:\/\//.test(ad.landing_url ?? '')) errors.push(`${at}: landing_url must be an https link.`)
   if (!Array.isArray(ad.products) || ad.products.length === 0) errors.push(`${at}: products required (the real product shown).`)
+  else {
+    const r = readProducts(ad.products, ad.landing_url)
+    for (const b of r.bad) errors.push(`${at}: product "${b}" needs its handle and link: {"handle","title","url"}.`)
+    ad.products = r.products
+  }
   if (!['pass', 'revised', 'needs_client_approval'].includes(ad.compliance)) errors.push(`${at}: compliance must be pass, revised or needs_client_approval.`)
   if (ad.compliance === 'revised' && !ad.compliance_note) errors.push(`${at}: say what changed in compliance_note.`)
   if (ad.compliance === 'needs_client_approval') warnings.push(`${at}: needs client approval before launch.`)

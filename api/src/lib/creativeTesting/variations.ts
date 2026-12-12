@@ -464,7 +464,7 @@ export async function listVariationRequests() {
       ads_wanted: r.ad_count,
       source,
       reject_note: r.reject_note,
-      next: made ? (r.source.kind === 'catalog' ? 'POST /creative/approvals' : 'finish the images that are missing, then POST /creative/approvals') : 'write the versions',
+      next: made ? (r.source.kind === 'catalog' ? 'POST /creative/approvals' : 'check the saved headline and description against the live site (wrong: write them again), finish the images that are missing, then POST /creative/approvals') : 'write the versions',
       adset_id: made ? r.adset_id : null,
       ads: made ? ads : [],
       // The round the team turned down: don't repeat these hooks.

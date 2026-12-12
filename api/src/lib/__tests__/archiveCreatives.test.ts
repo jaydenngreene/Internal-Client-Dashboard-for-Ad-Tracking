@@ -11,7 +11,7 @@ vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
 const CORE_PATH = path.resolve(__dirname, '../../../scripts/archiveCreatives/core')
 let core: any
 
-const CLIENT = { id: '11111111-2222-4333-8444-555555555555', name: 'OKO' }
+const CLIENT = { id: '11111111-2222-4333-8444-555555555555', name: 'OKO', gcg_start_date: '2026-01-01' }
 const TOKEN = 'SECRET-TOKEN-abc123'
 
 const ads = {
@@ -150,44 +150,44 @@ describe('naming', () => {
 })
 
 describe('archiveClient', () => {
-  it('downloads images, videos and carousel cards into month folders and writes index.csv', async () => {
+  it('downloads images and carousel cards into ads/static, videos into ads/video, and writes the index', async () => {
     const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
-    const meta = path.join(out, 'oko', 'creatives', 'meta-archive')
+    const meta = path.join(out, 'oko', 'creatives', 'ads')
 
     expect(s.ads).toBe(4)
     // A1 image (original via hash), A2 video, A3 two cards, A4 thumbnail only.
-    expect(existsSync(path.join(meta, '2026-10', 'Summer_ Sale_1__A1.png'))).toBe(true)
-    expect(existsSync(path.join(meta, '2026-11', 'Video ad__A2.mp4'))).toBe(true)
-    expect(existsSync(path.join(meta, '2026-11', 'Carousel__A3__1.jpg'))).toBe(true)
-    expect(existsSync(path.join(meta, '2026-11', 'Carousel__A3__2.png'))).toBe(true)
-    expect(existsSync(path.join(meta, '2026-09', 'Old video__A4__video-thumb.jpg'))).toBe(true)
-    expect(existsSync(path.join(meta, '2026-09', 'Old video__A4.mp4'))).toBe(false)
+    expect(existsSync(path.join(meta, 'static', 'Summer_ Sale_1__A1.png'))).toBe(true)
+    expect(existsSync(path.join(meta, 'video', 'Video ad__A2.mp4'))).toBe(true)
+    expect(existsSync(path.join(meta, 'static', 'Carousel__A3__1.jpg'))).toBe(true)
+    expect(existsSync(path.join(meta, 'static', 'Carousel__A3__2.png'))).toBe(true)
+    expect(existsSync(path.join(meta, 'video', 'Old video__A4__video-thumb.jpg'))).toBe(true)
+    expect(existsSync(path.join(meta, 'video', 'Old video__A4.mp4'))).toBe(false)
     expect(s.downloaded).toBe(5)
     expect(s.videosWithoutSource).toBe(1)
     expect(s.failed).toBe(0)
     // The deleted-ads pass is best effort.
     expect(s.notes.join(' ')).toMatch(/Could not list deleted ads/)
 
-    const rows = await core.readIndex(path.join(meta, 'index.csv'))
+    const rows = await core.readIndex(path.join(meta, '_meta_ads_index.csv'))
     expect([...rows.keys()].sort()).toEqual(['A1', 'A2', 'A3', 'A4'])
     expect(rows.get('A1')).toMatchObject({
       ad_name: 'Summer: Sale/1', campaign: 'Prospecting', ad_set: 'Broad', status: 'ACTIVE', created_date: '2026-10-03',
       primary_text: 'Primary, with "quotes"', headline: 'Headline 1', description: 'Desc 1', cta: 'SHOP_NOW',
-      link: 'https://oko.example/buy?x=1', files: '2026-10/Summer_ Sale_1__A1.png', spend_to_date: '12.50', notes: '',
+      link: 'https://oko.example/buy?x=1', files: 'static/Summer_ Sale_1__A1.png', spend_to_date: '12.50', notes: '',
     })
-    expect(rows.get('A2')).toMatchObject({ primary_text: 'Watch this', headline: 'Video headline', cta: 'LEARN_MORE', spend_to_date: '3.00', files: '2026-11/Video ad__A2.mp4' })
-    expect(rows.get('A3')!.files).toBe('2026-11/Carousel__A3__1.jpg | 2026-11/Carousel__A3__2.png')
+    expect(rows.get('A2')).toMatchObject({ primary_text: 'Watch this', headline: 'Video headline', cta: 'LEARN_MORE', spend_to_date: '3.00', files: 'video/Video ad__A2.mp4' })
+    expect(rows.get('A3')!.files).toBe('static/Carousel__A3__1.jpg | static/Carousel__A3__2.png')
     expect(rows.get('A3')!.spend_to_date).toBe('')
     expect(rows.get('A4')!.notes).toMatch(/video v2: source not available/)
     expect(rows.get('A4')).toMatchObject({ status: 'ARCHIVED', primary_text: 'Old body', headline: 'Old title' })
 
     // Kado test images not on Meta go to kado-tests; the one that ran as A1 doesn't.
-    const kado = path.join(out, 'oko', 'creatives', 'kado-tests')
-    expect((await fs.readdir(kado)).sort()).toEqual(['OKO-T01-busy-mom__4x5.png', 'OKO-T01-busy-mom__9x16.png'])
+    const kado = path.join(out, 'oko', 'creatives', 'ads', 'static')
+    expect((await fs.readdir(kado)).filter((f) => f.startsWith('KadoTest_')).sort()).toEqual(['KadoTest_OKO-T01-busy-mom__4x5.png', 'KadoTest_OKO-T01-busy-mom__9x16.png'])
     expect(s.kadoDownloaded).toBe(2)
 
     // Tokens never reach the logs, the CSV or the summary.
-    const csvText = await fs.readFile(path.join(meta, 'index.csv'), 'utf8')
+    const csvText = await fs.readFile(path.join(meta, '_meta_ads_index.csv'), 'utf8')
     expect(csvText.startsWith('\uFEFFad_id,')).toBe(true)
     expect(csvText + logs.join('\n') + core.formatSummary(s, out)).not.toContain(TOKEN)
   })
@@ -203,16 +203,16 @@ describe('archiveClient', () => {
     expect(s2.kadoSkipped).toBe(2)
     // A2's video is already on disk, so its source isn't even asked for again.
     expect(graphCalls.filter((c) => c.split('?')[0].endsWith('/v1')).length).toBe(1)
-    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'meta-archive', 'index.csv'))
+    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))
     expect(rows.size).toBe(4)
-    expect(rows.get('A2')!.files).toBe('2026-11/Video ad__A2.mp4')
+    expect(rows.get('A2')!.files).toBe('video/Video ad__A2.mp4')
   })
 
   it('keeps rows for older ads when a later run uses --since', async () => {
     await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
     const s = await core.archiveClient(CLIENT, { out, since: '2026-11-01', query: fakeQuery(), log })
     expect(s.ads).toBe(2)
-    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'meta-archive', 'index.csv'))
+    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))
     expect(rows.size).toBe(4)
   })
 
@@ -228,9 +228,9 @@ describe('archiveClient', () => {
     }))
     const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
     expect(s.failed).toBe(1)
-    const dir = path.join(out, 'oko', 'creatives', 'meta-archive', '2026-11')
+    const dir = path.join(out, 'oko', 'creatives', 'ads', 'static')
     expect(existsSync(dir) ? await fs.readdir(dir) : []).toEqual([])
-    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'meta-archive', 'index.csv'))
+    const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))
     expect(rows.get('A9')!.notes).toMatch(/HTTP 403/)
   })
 
@@ -238,7 +238,35 @@ describe('archiveClient', () => {
     const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery({ connected: false }), log })
     expect(s.notes[0]).toMatch(/No Meta ad account/)
     expect(s.kadoDownloaded).toBe(3) // nothing is known to be on Meta, so all of them
-    expect(existsSync(path.join(out, 'oko', 'creatives', 'meta-archive'))).toBe(false)
+    expect(existsSync(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))).toBe(false)
+  })
+})
+
+describe('ours only and no duplicates', () => {
+  it('only takes ads from the GCG start date on, and the later of start date and --since', async () => {
+    expect(core.effectiveSince('2026-10-15', null)).toBe('2026-10-15')
+    expect(core.effectiveSince('2026-10-15', '2026-11-01')).toBe('2026-11-01')
+    expect(core.effectiveSince('2026-10-15', '2026-09-01')).toBe('2026-10-15')
+    expect(core.effectiveSince(null, null)).toBe(null)
+    const s = await core.archiveClient({ ...CLIENT, gcg_start_date: '2026-11-01' }, { out, since: null, query: fakeQuery(), log })
+    expect(s.ads).toBe(2)
+  })
+  it('skips a file already saved by hand under another name', async () => {
+    const dir = path.join(out, 'oko', 'creatives', 'ads', 'static')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'my upload.png'), Buffer.from('bytes of /orig1.png'))
+    await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    const files = await fs.readdir(dir)
+    expect(files.filter((f) => f.includes('__A1'))).toEqual([])
+  })
+  it('skips a client with no start date unless --since is given', async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('WHERE LOWER(name)')) return { rows: [{ ...CLIENT, gcg_start_date: null }] }
+      return fakeQuery()(sql)
+    })
+    const r = await core.runArchive({ target: 'OKO', all: false, since: null, out }, query, log)
+    expect(r).toEqual([])
+    expect(logs.join('\n')).toMatch(/no GCG start date/)
   })
 })
 

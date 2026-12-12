@@ -25,7 +25,7 @@ node -r <pooler env file> -r tsx/cjs api/scripts/archiveCreatives.ts oko
 |---|---|
 | `<client>` | Kado client name (any case, or the folder name, e.g. `nothing-but-buckets`) or client id |
 | `--all` | Every client with a Meta connection or Kado test images. **It skips any client that has no folder in `--out` yet**, so it never creates folders for old or test clients. To archive one of those, run it with the client's name. |
-| `--since YYYY-MM-DD` | Only ads created on or after this date (ET). Rows already in `index.csv` for older ads are kept. |
+| `--since YYYY-MM-DD` | Only ads created on or after this date (ET). Rows already in the index for older ads are kept. |
 | `--out <folder>` | Root folder. Default `E:\Clients`. |
 
 `DATABASE_URL` comes from the preloaded env file or the repo's `.env`.
@@ -33,31 +33,28 @@ node -r <pooler env file> -r tsx/cjs api/scripts/archiveCreatives.ts oko
 ## Where files go
 
 ```
-E:\Clients\<client>\creatives\
-  meta-archive\
-    index.csv
-    2026-10\
-      <ad name>__<ad id>.jpg            single image
-      <ad name>__<ad id>.mp4            video
-      <ad name>__<ad id>__1.jpg, __2.png  carousel cards / several assets
-      <ad name>__<ad id>__video-thumb.jpg  thumbnail, when Meta won't give the video file
-  kado-tests\
-    <concept id>__4x5.png
-    <concept id>__9x16.png
+E:\Clients\<client>\creatives\ads\        (the same folders ads are filed in by hand)
+  _meta_ads_index.csv
+  static\
+    <ad name>__<ad id>.jpg                 single image
+    <ad name>__<ad id>__1.jpg, __2.png     carousel cards / several assets
+    KadoTest_<concept id>__4x5.png         Kado test images that never ran on Meta
+  video\
+    <ad name>__<ad id>.mp4
+    <ad name>__<ad id>__video-thumb.jpg    thumbnail, when Meta won't give the video file
 ```
 
-- **Month folders** use the ad's created date in US Eastern time.
+- **Which ads: only ours.** Ads created on or after the client's GCG start date in Kado (Settings > General > Client profile). With `--since`, the later of the two dates. A client with no start date is skipped until one is set (or `--since` is given). Deleted ads can't be listed by Meta.
+- **No duplicates.** A file whose content is already in the folder (saved by hand under another name) isn't saved again; its row says "already saved under another name".
 - **Client folders** follow a fixed map: OKO → `oko`, BlackB4U → `blackb4u`, Nothing But Buckets → `nothing-but-buckets`, DW Appeal → `dw-appeal`, IKO Sportswear → `iko-sportswear`. Any other name becomes a slug (`api/scripts/archiveCreatives/core.ts`, `CLIENT_FOLDER_MAP`).
-- **Which ads:** every ad in the ad account, whatever its status (active, paused, archived, and deleted where Meta allows it).
 - **Images** come from the original upload (adimages) when Meta has one. Otherwise the script saves the creative's image URL.
-- **Videos** come from `/{video_id}?fields=source`. Sometimes Meta won't return a source, for example for a video that belongs to a page the token can't read. The script then saves the thumbnail and adds a note to the ad's `notes` column. Download those videos from Ads Manager by hand.
-- **`kado-tests\`** holds creative-testing images (4:5 and 9:16) for concepts that don't match any Meta ad found in the run, such as rejected or never-launched concepts.
+- **Videos** come from `/{video_id}?fields=source`. Videos posted from the client's Facebook Page belong to the Page, so the script asks for a Page token and tries again. If Meta still won't give a file, it saves the thumbnail and notes it in the ad's `notes` column; download those from Ads Manager by hand.
 
-### index.csv
+### _meta_ads_index.csv
 
 The file has one row per ad: `ad_id, ad_name, campaign, ad_set, status, created_date, primary_text, headline, description, cta, link, files, spend_to_date, notes`.
 
-`spend_to_date` is the ad's total spend in Kado's `ad_costs`. It is blank when Kado has no spend for that ad. `files` lists the saved file paths, relative to `meta-archive\`.
+`spend_to_date` is the ad's total spend in Kado's `ad_costs`. It is blank when Kado has no spend for that ad. `files` lists the saved file paths, relative to `ads\`.
 
 The CSV is rewritten on every run, so spend and status stay current. Rows for ads that are no longer returned (because of `--since`, or because they were deleted on Meta) are kept. The file is UTF-8 with a BOM so Excel shows emoji correctly.
 
@@ -70,4 +67,4 @@ At the end, the script prints a summary for each client: ads found, new files, f
 ## When to run it
 
 - **Monthly**, for example the first week of each month: `--all`, or each client with `--since` set to the start of last month.
-- **At offboarding:** run it once for the client without `--since`, so you have the full history. Check the `notes` column for videos you still need to download from Ads Manager. Do this before the Meta access is removed.
+- **At offboarding:** run it once for the client without `--since`, so you have everything since they started with us. Check the `notes` column for videos you still need to download from Ads Manager. Do this before the Meta access is removed.

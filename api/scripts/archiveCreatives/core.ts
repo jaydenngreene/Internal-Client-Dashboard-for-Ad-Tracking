@@ -1,4 +1,5 @@
-import { createWriteStream, existsSync, promises as fs } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, promises as fs } from 'node:fs'
+import * as crypto from 'node:crypto'
 import * as path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -271,10 +272,33 @@ export async function imageUrlsForHashes(conn: MetaConnection, hashes: string[])
 }
 
 /** A video's downloadable source (null when the token can't see it) and its thumbnail. */
+// Videos posted from the client's Facebook Page belong to the Page, so Meta only gives their
+// download link to a Page token. Kado's token can get one for Pages it manages; cached per Page.
+const pageTokens = new Map<string, string | null>()
+
+async function pageToken(conn: MetaConnection, pageId: string): Promise<string | null> {
+  if (!pageTokens.has(pageId)) {
+    try {
+      const r = await graphGet(conn, pageId, { fields: 'access_token' })
+      pageTokens.set(pageId, r.access_token ?? null)
+    } catch {
+      pageTokens.set(pageId, null)
+    }
+  }
+  return pageTokens.get(pageId) ?? null
+}
+
 export async function videoSource(conn: MetaConnection, videoId: string): Promise<{ source: string | null; picture: string | null; error?: string }> {
   try {
-    const r = await graphGet(conn, videoId, { fields: 'source,picture' })
-    return { source: r.source ?? null, picture: r.picture ?? null }
+    const r = await graphGet(conn, videoId, { fields: 'source,picture,from' })
+    if (r.source) return { source: r.source, picture: r.picture ?? null }
+    const pageId = r.from?.id as string | undefined
+    const pt = pageId ? await pageToken(conn, pageId) : null
+    if (pt) {
+      const p = await graphGet({ ...conn, token: pt }, videoId, { fields: 'source,picture' }).catch(() => null)
+      if (p?.source) return { source: p.source, picture: p.picture ?? r.picture ?? null }
+    }
+    return { source: null, picture: r.picture ?? null }
   } catch (e) {
     return { source: null, picture: null, error: errText(e) }
   }
@@ -340,6 +364,46 @@ export async function writeIndex(file: string, rows: Map<string, CsvRow>): Promi
 export interface ClientRow {
   id: string
   name: string
+  /** GCG start date (YYYY-MM-DD). Only ads created on or after it are ours. */
+  gcg_start_date?: string | null
+}
+
+/** Ads we made: created on or after the GCG start date (and --since, if later). */
+export function effectiveSince(start: string | null | undefined, since: string | null): string | null {
+  const s = start ? String(start).slice(0, 10) : null
+  if (s && since) return s > since ? s : since
+  return s ?? since
+}
+
+/** Content hashes of the files already in a folder, so a file saved by hand under another name isn't saved twice. */
+async function folderHashes(dir: string): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (!existsSync(dir)) return out
+  for (const f of await fs.readdir(dir)) {
+    const full = path.join(dir, f)
+    const st = await fs.stat(full).catch(() => null)
+    if (!st?.isFile() || f.endsWith('.part') || f.endsWith('.csv')) continue
+    out.add(await fileHash(full))
+  }
+  return out
+}
+
+async function fileHash(file: string): Promise<string> {
+  const h = crypto.createHash('sha256')
+  await new Promise<void>((res, rej) => createReadStream(file).on('data', (d) => h.update(d)).on('end', () => res()).on('error', rej))
+  return h.digest('hex')
+}
+
+/** Download, then drop it if the same file is already in the folder under another name. Returns false if it was a duplicate. */
+async function saveUnique(url: string, dest: string, hashes: Set<string>): Promise<boolean> {
+  await downloadTo(url, dest)
+  const h = await fileHash(dest)
+  if (hashes.has(h)) {
+    await fs.unlink(dest)
+    return false
+  }
+  hashes.add(h)
+  return true
 }
 
 export interface Summary {
@@ -379,7 +443,12 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
   const log = opts.log ?? (() => {})
   const folder = clientFolder(client.name)
   const creativesDir = path.join(opts.out, folder, 'creatives')
-  const metaDir = path.join(creativesDir, 'meta-archive')
+  // Same place ads are filed by hand: creatives/ads/static and creatives/ads/video.
+  const metaDir = path.join(creativesDir, 'ads')
+  const staticDir = path.join(metaDir, 'static')
+  const videoDir = path.join(metaDir, 'video')
+  const since = effectiveSince(client.gcg_start_date, opts.since)
+  const seen = { static: await folderHashes(staticDir), video: await folderHashes(videoDir) }
   const s: Summary = { client: client.name, folder, ads: 0, downloaded: 0, skipped: 0, failed: 0, videosWithoutSource: 0, kadoDownloaded: 0, kadoSkipped: 0, kadoFailed: 0, notes: [] }
   const metaAdIds = new Set<string>()
 
@@ -389,7 +458,7 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
   } else {
     let ads: MetaAd[] = []
     try {
-      ads = await listAllAds(conn, opts.since, s.notes)
+      ads = await listAllAds(conn, since, s.notes)
     } catch (e) {
       s.notes.push(`Could not list Meta ads: ${errText(e)}`)
       s.failed++
@@ -408,10 +477,9 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
       }
     }
     const spend = await spendByAd(opts.query, client.id)
-    const index = await readIndex(path.join(metaDir, 'index.csv'))
+    const index = await readIndex(path.join(metaDir, INDEX_FILE))
 
     for (const ad of ads) {
-      const month = etMonth(ad.created_time)
       const base = `${safeName(ad.name ?? ad.id)}__${ad.id}`
       const items = media.get(ad.id) ?? []
       const files: string[] = []
@@ -428,15 +496,12 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
               s.failed++
               continue
             }
-            const rel = `${month}/${stem}.${extFromUrl(url, 'image')}`
-            files.push(rel)
-            if (existsSync(path.join(metaDir, rel))) s.skipped++
-            else {
-              await downloadTo(url, path.join(metaDir, rel))
-              s.downloaded++
-            }
+            const rel = `static/${stem}.${extFromUrl(url, 'image')}`
+            if (existsSync(path.join(metaDir, rel))) { files.push(rel); s.skipped++ }
+            else if (await saveUnique(url, path.join(metaDir, rel), seen.static)) { files.push(rel); s.downloaded++ }
+            else { files.push('(already saved under another name)'); s.skipped++ }
           } else {
-            const relVideo = `${month}/${stem}.mp4`
+            const relVideo = `video/${stem}.mp4`
             if (existsSync(path.join(metaDir, relVideo))) {
               files.push(relVideo)
               s.skipped++
@@ -444,19 +509,16 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
             }
             const v = await videoSource(conn, m.videoId!)
             if (v.source) {
-              const rel = `${month}/${stem}.${extFromUrl(v.source, 'video')}`
-              files.push(rel)
-              if (existsSync(path.join(metaDir, rel))) s.skipped++
-              else {
-                await downloadTo(v.source, path.join(metaDir, rel))
-                s.downloaded++
-              }
+              const rel = `video/${stem}.${extFromUrl(v.source, 'video')}`
+              if (existsSync(path.join(metaDir, rel))) { files.push(rel); s.skipped++ }
+              else if (await saveUnique(v.source, path.join(metaDir, rel), seen.video)) { files.push(rel); s.downloaded++ }
+              else { files.push('(already saved under another name)'); s.skipped++ }
             } else {
               s.videosWithoutSource++
               adNotes.push(`video ${m.videoId}: source not available from Meta${v.error ? ` (${v.error})` : ''}; download it from Ads Manager`)
               const thumb = v.picture || m.thumbUrl
               if (thumb) {
-                const rel = `${month}/${stem}__video-thumb.${extFromUrl(thumb, 'image')}`
+                const rel = `video/${stem}__video-thumb.${extFromUrl(thumb, 'image')}`
                 files.push(rel)
                 if (existsSync(path.join(metaDir, rel))) s.skipped++
                 else {
@@ -493,28 +555,27 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
       })
       if (adNotes.length) log(`  ad ${ad.id}: ${adNotes.join('; ')}`)
     }
-    if (ads.length || index.size) await writeIndex(path.join(metaDir, 'index.csv'), index)
+    if (ads.length || index.size) await writeIndex(path.join(metaDir, INDEX_FILE), index)
   }
 
-  await archiveKadoTests(client, opts, creativesDir, metaAdIds, s)
+  await archiveKadoTests(client, { ...opts, since }, path.join(creativesDir, 'ads', 'static'), metaAdIds, s)
   return s
 }
 
 /** Kado creative-testing images (4:5 and 9:16) for concepts that aren't among the Meta ads archived above. */
-async function archiveKadoTests(client: ClientRow, opts: ArchiveOptions, creativesDir: string, metaAdIds: Set<string>, s: Summary): Promise<void> {
+async function archiveKadoTests(client: ClientRow, opts: ArchiveOptions, dir: string, metaAdIds: Set<string>, s: Summary): Promise<void> {
   const { rows } = await opts.query<{ concept_id: string; image_url: string | null; image_url_916: string | null; meta_ad_id: string | null; launch_date: string | Date | null; created_at: string | Date | null }>(
     `SELECT concept_id, image_url, image_url_916, meta_ad_id, launch_date, created_at FROM creative_concepts
       WHERE client_id = $1 AND (image_url IS NOT NULL OR image_url_916 IS NOT NULL) ORDER BY created_at`,
     [client.id]
   )
-  const dir = path.join(creativesDir, 'kado-tests')
   for (const c of rows) {
     if (c.meta_ad_id && metaAdIds.has(String(c.meta_ad_id))) continue
     const when = c.created_at ? new Date(c.created_at).toISOString() : null
     if (opts.since && when && etDate(when) < opts.since) continue
     for (const [url, size] of [[c.image_url, '4x5'], [c.image_url_916, '9x16']] as const) {
       if (!url || !/^https?:\/\//.test(url)) continue
-      const dest = path.join(dir, `${safeName(c.concept_id)}__${size}.${extFromUrl(url, 'image')}`)
+      const dest = path.join(dir, `KadoTest_${safeName(c.concept_id)}__${size}.${extFromUrl(url, 'image')}`)
       if (existsSync(dest)) {
         s.kadoSkipped++
         continue
@@ -540,6 +601,8 @@ export interface Args {
 }
 
 export const DEFAULT_OUT = 'E:\\Clients'
+/** One list of every archived ad (copy, spend, file names), next to the static and video folders. */
+export const INDEX_FILE = '_meta_ads_index.csv'
 
 export function parseArgs(argv: string[]): Args {
   const a: Args = { target: null, all: false, since: null, out: DEFAULT_OUT }
@@ -568,7 +631,7 @@ export async function findClients(query: Query, args: Args): Promise<ClientRow[]
   if (args.all) {
     // Only clients with something to archive: a Meta connection or Kado test images.
     const { rows } = await query<ClientRow>(
-      `SELECT c.id, c.name FROM clients c
+      `SELECT c.id, c.name, c.gcg_start_date::text AS gcg_start_date FROM clients c
         WHERE EXISTS (SELECT 1 FROM client_integrations i WHERE i.client_id = c.id AND i.platform = 'facebook_ads')
            OR EXISTS (SELECT 1 FROM creative_concepts cc WHERE cc.client_id = c.id AND cc.image_url IS NOT NULL)
         ORDER BY c.name`
@@ -577,13 +640,13 @@ export async function findClients(query: Query, args: Args): Promise<ClientRow[]
   }
   const t = args.target!.trim()
   if (UUID_RE.test(t)) {
-    const { rows } = await query<ClientRow>(`SELECT id, name FROM clients WHERE id = $1`, [t])
+    const { rows } = await query<ClientRow>(`SELECT id, name, gcg_start_date::text AS gcg_start_date FROM clients WHERE id = $1`, [t])
     if (!rows.length) throw new Error(`No Kado client with id ${t}`)
     return rows
   }
-  const exact = await query<ClientRow>(`SELECT id, name FROM clients WHERE LOWER(name) = LOWER($1)`, [t])
+  const exact = await query<ClientRow>(`SELECT id, name, gcg_start_date::text AS gcg_start_date FROM clients WHERE LOWER(name) = LOWER($1)`, [t])
   if (exact.rows.length === 1) return exact.rows
-  const all = await query<ClientRow>(`SELECT id, name FROM clients ORDER BY name`)
+  const all = await query<ClientRow>(`SELECT id, name, gcg_start_date::text AS gcg_start_date FROM clients ORDER BY name`)
   const want = clientFolder(t)
   const matches = all.rows.filter((c) => clientFolder(c.name) === want || c.name.toLowerCase().includes(t.toLowerCase()))
   if (matches.length === 1) return matches
@@ -611,7 +674,11 @@ export async function runArchive(args: Args, query: Query, log: Log = console.lo
       log(`${c.name}: skipped, no folder ${path.join(args.out, folder)} (run it for this client by name to create one)`)
       continue
     }
-    log(`Archiving ${c.name}...`)
+    if (!c.gcg_start_date && !args.since) {
+      log(`${c.name}: skipped, no GCG start date in Kado (Settings > General > Client profile), so Kado can't tell which ads are ours. Set it, or pass --since YYYY-MM-DD.`)
+      continue
+    }
+    log(`Archiving ${c.name} (ads created since ${effectiveSince(c.gcg_start_date, args.since)})...`)
     const s = await archiveClient(c, { out: args.out, since: args.since, query, log })
     results.push(s)
     log(formatSummary(s, args.out))

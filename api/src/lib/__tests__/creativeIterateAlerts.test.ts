@@ -1,58 +1,182 @@
 import { describe, it, expect } from 'vitest'
-import { angleRule, monthlyPlan, SMALL_BUDGET_DAILY, weeklyPlan } from '../creativeTesting/plan'
+import * as plan from '../creativeTesting/plan'
+import { iterationAdsWanted, monthlyPlan } from '../creativeTesting/plan'
 import { checkInsideAdset, ConceptShape } from '../creativeTesting/uniqueness'
-import { checkIterations, IterableWinner, IterationAd, ITERATE_INSTRUCTION } from '../creativeTesting/iterate'
+import { checkIterations, IterableWinner, IterationAd, ITERATE_INSTRUCTION, scaleQualifies, ScaleBar, ScaleStats } from '../creativeTesting/iterate'
 import { checkExpectedBatch, BatchExpectation, clampRefreshDays, nextLaunchDate, scaleRefreshDue, scaleRefreshText } from '../creativeTesting/alerts'
 import { batchAlertMessage, buildFailureFix, failureKey, reviewFeedbackText } from '../creativeTesting/alertLog'
+import { lowLeadQuality } from '../creativeTesting/decisions'
+import { isIterationAdName, isTestAdName, isTestAdsetName, isValidName, iterationAdName, iterationAdsetName, testAdName } from '../creativeTesting/naming'
 
-describe('fewer angles on small budgets (under $100/day)', () => {
-  it('caps a small budget at 3 angles, with more ads per angle instead', () => {
-    // $2,400/mo = $78.95/day. At $10 CPA the budget could fund 6 angles a week.
+describe('angles come from the budget and target CPA only', () => {
+  it('has no $100/day rule any more', () => {
+    expect('SMALL_BUDGET_DAILY' in plan).toBe(false)
+    expect('MAX_SLOTS_SMALL_BUDGET' in plan).toBe(false)
+  })
+
+  it('a $79/day budget at a $10 CPA reads 27 ads a week: 6 angles of 4 ads', () => {
     const p = monthlyPlan(2400, 10)
-    expect(p.angleRule.small).toBe(true)
-    expect(p.angleRule.dailyTestBudget).toBe(78.95)
-    expect(p.maxSlots).toBe(3)
-    expect(p.weekly).toEqual({ slots: 3, adsPerAdset: 5, total: 15 })
-    expect(p.angleRule.reason).toBe(
-      'Test budget is $79/day, under $100/day, so each week tests 2 to 3 angles instead of up to 6. Fewer angles means each one gets enough spend for a fair read.'
-    )
+    expect(p.weekly).toEqual({ slots: 6, adsPerAdset: 4, total: 24 })
+    expect(p.maxSlots).toBe(6)
+    expect(p.angleRule.reason).toBe('$79/day at a $10 target CPA reads 27 ads a week, so 6 angles of 4 ads.')
   })
 
-  it('a very small budget tests 2 angles', () => {
-    const p = monthlyPlan(2400, 40) // $79/day, 6 ads a week
-    expect(p.angleRule.small).toBe(true)
-    expect(p.weekly?.slots).toBe(2)
+  it('the same budget at a $30 CPA reads 9 ads: 3 angles of 3', () => {
+    const p = monthlyPlan(2400, 30)
+    expect(p.weekly).toEqual({ slots: 3, adsPerAdset: 3, total: 9 })
+    expect(p.angleRule.reason).toBe('$79/day at a $30 target CPA reads 9 ads a week, so 3 angles of 3 ads.')
   })
 
-  it('leaves $100/day and up alone', () => {
-    const p = monthlyPlan(5400, 30) // $178/day
-    expect(p.angleRule.small).toBe(false)
-    expect(p.maxSlots).toBe(4)
-    expect(p.weekly?.slots).toBe(4)
-    expect(p.angleRule.reason).toBe('Test budget is $178/day, so each week can test up to 4 angles.')
-    // Exactly $100/day is not small.
-    expect(angleRule(SMALL_BUDGET_DAILY * 30.4, 12).small).toBe(false)
-    expect(angleRule(99 * 30.4, 12).small).toBe(true)
+  it('volume mode explains the doubling', () => {
+    const p = monthlyPlan(1134, 25.91, 'volume')
+    expect(p.weekly).toEqual({ slots: 3, adsPerAdset: 3, total: 9 })
+    expect(p.angleRule.reason).toBe('$37/day at a $25.91 target CPA fully reads 21 ads a month; volume mode launches about twice that, 10 ads a week, so 3 angles of 3 ads.')
   })
 
-  it('applies in volume mode too', () => {
-    const p = monthlyPlan(2800, 10, 'volume') // $92/day, would be 6 angles
-    expect(p.mode).toBe('volume')
-    expect(p.weekly?.slots).toBe(3)
-    expect(p.maxSlots).toBe(3)
-  })
-
-  it('the two-week fallback still carries the reason', () => {
+  it('the two-week fallback says why', () => {
     const p = monthlyPlan(1500, 40)
     expect(p.weekly).toBeNull()
-    expect(p.angleRule.small).toBe(true)
-    expect(p.tooLow?.biweekly.slots).toBe(2)
+    expect(p.angleRule.reason).toBe('$49/day at a $40 target CPA reads 4 ads a week, under the 6 a weekly batch needs, so 2 angles of 3 ads every two weeks.')
+  })
+})
+
+describe('iterations are paid for first, in their own ad set', () => {
+  it('2-3 hooks per source ad, 6 ads at most', () => {
+    expect(iterationAdsWanted(0)).toBe(0)
+    expect(iterationAdsWanted(1)).toBe(3)
+    expect(iterationAdsWanted(2)).toBe(6)
+    expect(iterationAdsWanted(5)).toBe(6)
+    expect(monthlyPlan(4560, 30, 'standard', 12).iterations.wanted).toBe(6)
   })
 
-  it('weeklyPlan takes a slot cap', () => {
-    expect(weeklyPlan(25, 3)).toEqual({ slots: 3, adsPerAdset: 5, total: 15 })
-    expect(weeklyPlan(9, 3)).toEqual({ slots: 3, adsPerAdset: 3, total: 9 })
-    expect(weeklyPlan(25)).toEqual({ slots: 6, adsPerAdset: 4, total: 24 })
+  it('$150/day at a $30 CPA with one proven SCALE ad: 3 iteration ads, then 4 angles of 3', () => {
+    const p = monthlyPlan(150 * 30.4, 30, 'standard', iterationAdsWanted(1))
+    expect(p.iterations).toMatchObject({ wanted: 3, ads: 3, dailyBudget: 25.71, waiting: false })
+    expect(p.uniqueTestBudget).toBe(3778.42)
+    expect(p.testBudget).toBe(4560)
+    expect(p.weeklyCapacity).toBe(14)
+    expect(p.weekly).toEqual({ slots: 4, adsPerAdset: 3, total: 12 })
+    expect(p.adsetDailyBudget).toBe(25.71)
+    expect(p.summary).toBe('Iterations: 3 ads, $25.71/day. Unique tests: 4 angles x 3 ads a week, $25.71/day per ad set.')
+    expect(p.angleRule.reason).toBe('$124/day at a $30 target CPA reads 14 ads a week, so 4 angles of 3 ads.')
+    expect(p.iterations.reason).toBe('3 iteration ads at $60 each over the week (2x target CPA) is $25.71/day, taken out first. The other $124/day sizes the unique tests.')
+    // Without iterations the whole budget sizes the unique slots.
+    const none = monthlyPlan(4560, 30)
+    expect(none.weekly).toEqual({ slots: 4, adsPerAdset: 4, total: 16 })
+    expect(none.iterations).toMatchObject({ ads: 0, waiting: false })
+    expect(none.summary).toBe('Iterations: none due. Unique tests: 4 angles x 4 ads a week, $34.29/day per ad set.')
+  })
+
+  it('iteration ads never use up the unique slot count limit, only budget', () => {
+    const p = monthlyPlan(4560, 30, 'standard', 6)
+    expect(p.iterations.ads).toBe(6)
+    expect(p.weekly!.slots).toBeGreaterThanOrEqual(2)
+  })
+
+  it('fits fewer iterations when that keeps a weekly unique test', () => {
+    const p = monthlyPlan(2200, 30, 'standard', 3)
+    expect(p.iterations).toMatchObject({ wanted: 3, ads: 2, dailyBudget: 17.14, waiting: false })
+    expect(p.weekly).toEqual({ slots: 2, adsPerAdset: 3, total: 6 })
+    expect(p.iterations.reason).toMatch(/3 wanted; the budget fits 2/)
+  })
+
+  it('waits when the budget cannot cover iterations plus the minimum unique test', () => {
+    const p = monthlyPlan(2200, 40, 'standard', 3)
+    expect(p.iterations).toMatchObject({ wanted: 3, ads: 0, dailyBudget: 0, waiting: true })
+    expect(p.weekly).toEqual({ slots: 2, adsPerAdset: 3, total: 6 }) // unique tests keep the whole budget
+    expect(p.iterations.reason).toBe(
+      'Iterations wait: 2 iteration ads plus the minimum unique test (2 angles x 3 ads every week) need about $92/day of test budget, and this one is $72/day. They run once the budget allows.'
+    )
+    expect(p.summary).toMatch(/^Iterations: wait this week\. Unique tests: 2 angles x 3 ads a week/)
+    // Too low for weekly testing at all: iterations wait too.
+    expect(monthlyPlan(1500, 40, 'standard', 3).iterations.waiting).toBe(true)
+  })
+
+  it('volume mode keeps volume for the unique slots', () => {
+    const p = monthlyPlan(1134, 25.91, 'volume', 3)
+    expect(p.mode).toBe('volume')
+    expect(p.iterations).toMatchObject({ ads: 3, dailyBudget: 22.21 })
+    expect(p.weekly).toEqual({ slots: 2, adsPerAdset: 3, total: 6 })
+    expect(p.adsetDailyBudget).toBeCloseTo(7.55, 2)
+  })
+})
+
+describe('iteration names', () => {
+  it('ad set T_<week>_<audience>_ITER, ads I<k> in place of A<slot>', () => {
+    expect(iterationAdsetName({ launchDate: '2026-12-14', audience: 'COLD' })).toBe('T_26W51_COLD_ITER')
+    expect(iterationAdsetName({ launchDate: '2026-12-14', audience: 'RT_ATC' })).toBe('T_26W51_RT_ATC_ITER')
+    const name = iterationAdName({ launchDate: '2026-12-14', audience: 'COLD', source: 1, n: 2, format: 'native_ugc', hook: 'objection_flip' })
+    expect(name).toBe('T_26W51_COLD_I1_02_Native_UGC_Objection_Flip')
+    expect(isValidName(name)).toBe(true)
+    expect(isValidName('T_26W51_COLD_ITER')).toBe(true)
+  })
+
+  it('isTestAdName accepts angle slot and iteration ads, nothing else', () => {
+    expect(isTestAdName('T_26W50_COLD_A2_03_Native_UGC_Objection_Flip')).toBe(true)
+    expect(isTestAdName(testAdName({ launchDate: '2026-12-14', audience: 'RT_ATC', slot: 1, n: 3, format: 'comparison', hook: 'question' }))).toBe(true)
+    expect(isTestAdName('T_26W51_COLD_I1_02_Native_UGC_Objection_Flip')).toBe(true)
+    expect(isTestAdName('T_26W51_RT_VC_I2_01_Meme_POV')).toBe(true)
+    for (const bad of ['T_26W51_COLD_X1_01_Meme_POV', 'T_26W51_COLD_I1_1_Meme_POV', 'T_26W51_COLD_ITER', 'T_26W51_WARM_I1_01_Meme_POV', 'T_26W51_COLD_I1_01', 'T 26W51_COLD_I1_01_Meme_POV']) {
+      expect(isTestAdName(bad)).toBe(false)
+    }
+    expect(isIterationAdName('T_26W51_COLD_I1_02_Native_UGC_Objection_Flip')).toBe(true)
+    expect(isIterationAdName('T_26W50_COLD_A2_03_Native_UGC_Objection_Flip')).toBe(false)
+  })
+
+  it('isTestAdsetName accepts angle slots and the ITER ad set', () => {
+    expect(isTestAdsetName('T_26W51_COLD_A1_Bloat_Pain')).toBe(true)
+    expect(isTestAdsetName('T_26W51_COLD_ITER')).toBe(true)
+    expect(isTestAdsetName('T_26W51_RT_ATC_ITER')).toBe(true)
+    expect(isTestAdsetName('T_26W51_COLD_ITER_Extra')).toBe(false)
+    expect(isTestAdsetName('T_26W51_COLD_I1_Bloat')).toBe(false)
+  })
+})
+
+describe('SCALE ads proven over 14 days', () => {
+  const bar: ScaleBar = { targetCpa: 30, conversion: 'purchase', minRoas: 3.5, medianConvRate: 3, medianLinkCtr: 1.2 }
+  const good: ScaleStats = { spend: 450, conversions: 15, revenue: 1800, linkClicks: 400, impressions: 25000 }
+
+  it('qualifies with the numbers in the reason', () => {
+    expect(scaleQualifies(good, bar)).toEqual({
+      ok: true,
+      reason:
+        'Proven in SCALE over the last 14 days: $450 spent (needs $90), 15 purchases at $30 CPA (target $30), conversion rate 3.75% (median 3.00%), link CTR 1.60% (median 1.20%), ROAS 4.00 (needs 3.50).',
+    })
+  })
+
+  it('needs 3x target CPA of spend', () => {
+    expect(scaleQualifies({ ...good, spend: 89, revenue: 400 }, bar)).toMatchObject({ ok: false, reason: expect.stringMatching(/under 3x target CPA \(\$90\)/) })
+  })
+  it('needs CPA on target', () => {
+    expect(scaleQualifies({ ...good, conversions: 14 }, bar)).toMatchObject({ ok: false, reason: expect.stringMatching(/over the \$30 target/) })
+    expect(scaleQualifies({ ...good, conversions: 0 }, bar).ok).toBe(false)
+  })
+  it('needs conversion rate and link CTR at or above the median', () => {
+    expect(scaleQualifies({ ...good, linkClicks: 600 }, bar)).toMatchObject({ ok: false, reason: expect.stringMatching(/Conversion rate 2\.50% is under/) })
+    expect(scaleQualifies({ ...good, impressions: 40000 }, bar)).toMatchObject({ ok: false, reason: expect.stringMatching(/Link CTR 1\.00% is under/) })
+    // Exactly the median passes.
+    expect(scaleQualifies(good, { ...bar, medianConvRate: 3.75, medianLinkCtr: 1.6 }).ok).toBe(true)
+  })
+  it('purchase clients need ROAS of max(iterate_min_roas, target ROAS)', () => {
+    expect(scaleQualifies({ ...good, revenue: 1500 }, bar)).toMatchObject({ ok: false, reason: 'ROAS 3.33 is under 3.50.' })
+    expect(scaleQualifies({ ...good, revenue: 1700 }, { ...bar, minRoas: 4 }).ok).toBe(false)
+    expect(scaleQualifies({ ...good, revenue: 1575 }, { ...bar, minRoas: 3.5 }).ok).toBe(true)
+  })
+  it('lead and booked-call clients: no ROAS, but lead quality must not be flagged', () => {
+    const lead: ScaleBar = { ...bar, conversion: 'lead', qualityRate: 0.4, qualityTag: 'showed' }
+    expect(scaleQualifies({ ...good, revenue: 0 }, lead).ok).toBe(true)
+    expect(scaleQualifies({ ...good, revenue: 0, quality: { leads: 10, good: 4 } }, lead).ok).toBe(true)
+    const low = scaleQualifies({ ...good, revenue: 0, quality: { leads: 10, good: 1 } }, lead)
+    expect(low.ok).toBe(false)
+    expect(low.reason).toMatch(/Lead quality is low\. Only 1 of 10 traced leads/)
+    const call = scaleQualifies({ ...good, revenue: 0 }, { ...bar, conversion: 'schedule' })
+    expect(call.reason).toMatch(/15 booked calls at \$30 CPA/)
+  })
+  it('the judge and the SCALE check share the lead quality rule', () => {
+    expect(lowLeadQuality({ leads: 6, good: 0 }, 0.4, 'showed')).toMatch(/Only 0 of 6/)
+    expect(lowLeadQuality({ leads: 6, good: 3 }, 0.4, 'showed')).toBeNull()
+    expect(lowLeadQuality({ leads: 3, good: 0 }, 0.4, 'showed')).toBeNull() // too few to tell
+    expect(lowLeadQuality({ leads: 6, good: 0 }, null, 'showed')).toBeNull()
   })
 })
 
@@ -72,9 +196,9 @@ describe('winner iterations: same image, new hooks', () => {
     expect(ITERATE_INSTRUCTION).toBe('Make 2-3 new hooks on this same image')
   })
 
-  it('only iterates real winners, case-insensitively', () => {
+  it('only iterates ads on the iterate list, case-insensitively', () => {
     expect(checkIterations([it_(1, { iterates_concept_id: winner.concept_id.toLowerCase() }), it_(2)], winners).errors).toEqual([])
-    expect(checkIterations([it_(1, { iterates_concept_id: 'T_26W49_COLD_A1_03_Stat_Stat' })], winners).errors[0]).toMatch(/not a winner/)
+    expect(checkIterations([it_(1, { iterates_concept_id: 'T_26W49_COLD_A1_03_Stat_Stat' })], winners).errors[0]).toMatch(/not on this client.s iterate list/)
   })
 
   it('keeps the image and changes the hook', () => {

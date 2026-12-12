@@ -184,7 +184,11 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
   return out
 }
 
-/** Weekly batches per angle, oldest first, once every ad in the batch has a final result or its week is over. */
+/**
+ * Weekly batches per angle, oldest first, once every ad in the batch has a
+ * final result or its week is over. Iteration ad sets don't count: they test
+ * new hooks on a proven image, not the angle.
+ */
 export async function updateAngleStatuses(clientId: string, today: string): Promise<JudgeSummary['angles']> {
   const { rows } = await db.query<{ angle_id: string; name: string; status: string; launch_date: string; winners: string; read: string; open: string }>(
     `SELECT a.id AS angle_id, a.name, a.status, c.launch_date::text AS launch_date,
@@ -193,7 +197,7 @@ export async function updateAngleStatuses(clientId: string, today: string): Prom
             COUNT(*) FILTER (WHERE c.result IS NULL OR c.result = 'watch') AS open
      FROM creative_angles a
      JOIN creative_concepts c ON c.angle_id = a.id
-     JOIN creative_adsets s ON s.id = c.adset_id AND s.kind = 'test' AND s.status IN ('live', 'manual_done', 'ended')
+     JOIN creative_adsets s ON s.id = c.adset_id AND s.kind = 'test' AND NOT s.is_iteration AND s.status IN ('live', 'manual_done', 'ended')
      WHERE a.client_id = $1 AND a.status IN ('testing', 'proven') AND c.launch_date <= $2::date - $3::int
      GROUP BY a.id, a.name, a.status, c.launch_date
      ORDER BY a.id, c.launch_date`,

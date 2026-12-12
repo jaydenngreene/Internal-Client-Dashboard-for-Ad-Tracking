@@ -4,11 +4,13 @@ import { db } from '../../db'
 import { getClientTarget } from '../recommendations/targets'
 import { runShopifyQL, shopifyAuth } from '../../jobs/shopifyAnalytics/run'
 import { MonthlyPlan, monthlyPlan, resolveInputs, ResolvedInputs, TestMode } from './plan'
-import { Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isValidName, testAdName, testAdsetName, weekCode } from './naming'
+import {
+  Audience, AUDIENCES, Format, FORMATS, Hook, HOOKS, isTestAdName, isValidName, iterationAdName, iterationAdsetName, testAdName, testAdsetName, weekCode,
+} from './naming'
 import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, differingDimensions, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
 import { judge, linkCtr, median, Decision } from './decisions'
-import { adsetDailyBudget, MIN_SLOTS, normalMaxSlots } from './plan'
-import { checkIterations, IterableWinner, IterationAd, loadWinners } from './iterate'
+import { adsetDailyBudget, iterationAdsWanted, MAX_ITERATION_ADS, MIN_ITERATION_ADS, MIN_SLOTS, normalMaxSlots } from './plan'
+import { checkIterations, DEFAULT_ITERATE_MIN_ROAS, IterableWinner, IterationAd, listIterationsDue } from './iterate'
 
 // Creative testing data layer (2026-12-11): settings, plan math, angle bank,
 // concept log with Meta results, and batch intake with every hard check run
@@ -35,6 +37,8 @@ export interface CreativeSettings {
   instagram_actor_id: string | null
   image_model: string
   test_mode: TestMode
+  /** A SCALE ad's 14-day ROAS must reach max(this, target_roas) to be iterated (purchase-based clients). */
+  iterate_min_roas: number
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -63,6 +67,7 @@ export async function getSettings(clientId: string): Promise<CreativeSettings> {
     instagram_actor_id: (r.instagram_actor_id as string) ?? null,
     image_model: (r.image_model as string) ?? 'nano_banana_3',
     test_mode: r.test_mode === 'volume' ? 'volume' : 'standard',
+    iterate_min_roas: num(r.iterate_min_roas) ?? DEFAULT_ITERATE_MIN_ROAS,
   }
 }
 
@@ -70,6 +75,8 @@ export interface PlanView {
   audience: 'COLD' | 'RT'
   inputs: ResolvedInputs
   plan: MonthlyPlan | null
+  /** Ads on the iterate list for this audience group (each gets 2-3 new hooks). */
+  iterateDue: number
 }
 
 // Step 1 for one audience group, from settings with Kado's fallbacks.
@@ -95,8 +102,15 @@ export async function getPlan(clientId: string, s: CreativeSettings, group: 'COL
     testBudget: group === 'COLD' ? s.cold_test_budget : s.rt_test_budget,
     dailySpendRecent: group === 'COLD' ? Number(r?.spend3 ?? 0) / 3 : null,
   })
-  const plan = inputs.targetCpa && inputs.testBudget ? monthlyPlan(inputs.testBudget, inputs.targetCpa, s.test_mode) : null
-  return { audience: group, inputs, plan }
+  if (!inputs.targetCpa || !inputs.testBudget) return { audience: group, inputs, plan: null, iterateDue: 0 }
+  // Iterations are paid for first, in their own ad set (plan.ts monthlyPlan).
+  const due = await listIterationsDue(
+    clientId,
+    { targetCpa: { COLD: group === 'COLD' ? inputs.targetCpa : null, RT: group === 'RT' ? inputs.targetCpa : null }, targetRoas: s.target_roas, iterateMinRoas: s.iterate_min_roas },
+    group
+  )
+  const plan = monthlyPlan(inputs.testBudget, inputs.targetCpa, s.test_mode, iterationAdsWanted(due.length))
+  return { audience: group, inputs, plan, iterateDue: due.length }
 }
 
 // ---------- Angle bank ----------
@@ -356,7 +370,14 @@ export interface BatchAdsetInput {
 export interface BatchInput {
   launch_date: string
   audience: Audience
+  /** Unique concepts, one ad set per angle slot. */
   adsets: BatchAdsetInput[]
+  /**
+   * This week's iterations (2-3 new hooks on each ad from the iterate list,
+   * same image). Kado puts them in their own ad set, T_<week>_<audience>_ITER,
+   * apart from the angle slots. Each needs iterates_concept_id.
+   */
+  iterations?: BatchAdInput[]
 }
 
 const HEX_RE = /^#[0-9A-Fa-f]{6}$/
@@ -365,10 +386,14 @@ const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length
 export interface CheckedAd extends BatchAdInput {
   concept_id: string
   closest: { conceptId: string; differs: string[] } | null
+  /** Iterations: the source ad's angle (the ad set itself has none). */
+  angle_id?: string | null
 }
 export interface CheckedAdset {
   name: string
-  slot: number
+  /** Angle slot 1 to 6; null for the iteration ad set. */
+  slot: number | null
+  is_iteration: boolean
   angle: string
   angle_id: string | null
   daily_budget: number | null
@@ -397,10 +422,20 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b.launch_date ?? '')) return fail('launch_date must be YYYY-MM-DD')
   if (!AUDIENCES.includes(b.audience)) return fail(`audience must be one of: ${AUDIENCES.join(', ')}`)
   if (b.audience !== 'COLD' && !s.rt_enabled) return fail('Retargeting testing is off for this client (COLD only).')
-  if (!Array.isArray(b.adsets) || b.adsets.length === 0) return fail('adsets required')
+  if (b.adsets !== undefined && !Array.isArray(b.adsets)) return fail('adsets must be a list')
+  if (b.iterations !== undefined && b.iterations !== null && !Array.isArray(b.iterations)) return fail('iterations must be a list of ads')
+  const adsetsIn = Array.isArray(b.adsets) ? b.adsets : []
+  const iterIn = Array.isArray(b.iterations) ? b.iterations : []
+  if (adsetsIn.length === 0 && iterIn.length === 0) return fail('adsets required (and/or iterations)')
   if (dateWeekday(b.launch_date) !== s.launch_weekday) errors.push(`launch_date ${b.launch_date} is not this client's launch weekday (${s.launch_weekday}, 0 = Sunday).`)
   if (!plan.plan) return fail(`No plan: ${plan.inputs.notes.join(' ')}`)
-  const p = plan.plan
+  const targetCpa = plan.inputs.targetCpa!
+  // Unique slots are sized after this week's iterations are paid for. A batch
+  // that carries no iterations gets the whole test budget for unique slots.
+  const p = iterIn.length || plan.plan.iterations.ads === 0 ? plan.plan : monthlyPlan(plan.inputs.testBudget!, targetCpa, s.test_mode)
+  if (!iterIn.length && plan.plan.iterations.ads > 0) {
+    warnings.push(`${plan.iterateDue} ad(s) are on the iterate list but this batch has no iterations. Add 2-3 new hooks on each in iterations.`)
+  }
   const weekly = p.weekly ?? p.tooLow!.biweekly
   if (!p.weekly) {
     // Too low for weekly testing (Step 1): 2 angles x 3 ads every two weeks,
@@ -416,12 +451,21 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
     if (recent.length) errors.push(`This client tests every two weeks, and a batch already launches ${recent[0].launch_date}. The next batch can launch 14 days after it.`)
   }
 
-  const totalAds = b.adsets.reduce((n, a) => n + (a.ads?.length ?? 0), 0)
+  const totalAds = adsetsIn.reduce((n, a) => n + (a?.ads?.length ?? 0), 0)
   const capacity = Math.max(p.weeklyCapacity, weekly.total)
-  if (totalAds > capacity) errors.push(`${totalAds} ads is over this week's capacity of ${capacity}.`)
-  // Small budgets test fewer angles (plan.ts angleRule).
-  const maxSlots = Math.min(p.maxSlots, Math.max(MIN_SLOTS, normalMaxSlots(capacity)))
-  if (b.adsets.length > maxSlots) errors.push(`${b.adsets.length} angle slots is over the maximum of ${maxSlots}. ${p.angleRule.reason}`)
+  if (totalAds > capacity) errors.push(`${totalAds} unique ads is over this week's capacity of ${capacity}. ${p.angleRule.reason}`)
+  // Slots come from the budget and target CPA only (plan.ts angleRule).
+  const maxSlots = Math.max(MIN_SLOTS, normalMaxSlots(capacity))
+  if (adsetsIn.length > maxSlots) errors.push(`${adsetsIn.length} angle slots is over the maximum of ${maxSlots}. ${p.angleRule.reason}`)
+
+  // Iterations: their own ad set, paid for before the unique slots (plan.ts).
+  if (iterIn.length) {
+    const it = plan.plan.iterations
+    if (it.waiting) errors.push(`Iterations can't run this week. ${it.reason}`)
+    else if (it.ads > 0 && iterIn.length > it.ads) errors.push(`${iterIn.length} iteration ads is over this week's ${it.ads}. ${it.reason}`)
+    if (iterIn.length > MAX_ITERATION_ADS) errors.push(`${iterIn.length} iteration ads; the iteration ad set takes ${MAX_ITERATION_ADS} at most.`)
+    if (iterIn.length < MIN_ITERATION_ADS) errors.push(`1 iteration ad; the iteration ad set takes ${MIN_ITERATION_ADS} to ${MAX_ITERATION_ADS} (2-3 new hooks on each ad).`)
+  }
 
   const { rows: angleRows } = await db.query<{ id: string; name: string; status: string; retired_at: string | null }>(
     `SELECT id, name, status, retired_at::text FROM creative_angles WHERE client_id = $1`,
@@ -455,11 +499,22 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
   )
   const relaunchable = new Map(unreadRows.map((r) => [r.concept_id.toLowerCase(), r]))
   const relaunchedHere = new Set<string>()
-  // Winner iterations: same image, new hooks (iterate.ts).
+  // Iterations: same image, new hooks, only on ads from the iterate list (iterate.ts).
   const iterationAds: IterationAd[] = []
-  const winners = b.adsets.some((a) => (a?.ads ?? []).some((ad) => ad?.iterates_concept_id)) ? await loadWinners(clientId) : new Map<string, IterableWinner>()
+  const sources = new Map<string, IterableWinner & Record<string, unknown>>()
+  if (iterIn.length) {
+    const due = await listIterationsDue(
+      clientId,
+      { targetCpa: { COLD: group === 'COLD' ? targetCpa : null, RT: group === 'RT' ? targetCpa : null }, targetRoas: s.target_roas, iterateMinRoas: s.iterate_min_roas },
+      group
+    )
+    for (const d of due) sources.set(String(d.concept_id).toLowerCase(), d)
+  }
 
-  for (const set of b.adsets) {
+  // Angle slots first, then the week's iteration ad set.
+  interface Group { where: string; iteration: boolean; slot: number | null; angleName: string; angleId: string | null; ads: BatchAdInput[] }
+  const groups: Group[] = []
+  for (const set of adsetsIn) {
     const where = `Slot A${set?.slot}`
     if (!Number.isInteger(set?.slot) || set.slot < 1 || set.slot > 6 || slots.has(set.slot)) { errors.push(`${where}: slot must be a unique number from 1 to 6.`); continue }
     slots.add(set.slot)
@@ -468,12 +523,19 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
     else if (angle.status === 'retired') errors.push(`${where}: angle "${angle.name}" is retired. A retired angle can come back after 90 days only as a revisit.`)
     const n = set.ads?.length ?? 0
     if (n < 3 || n > 5) errors.push(`${where}: ${n} ads; an ad set takes 3 to 5.`)
+    groups.push({ where, iteration: false, slot: set.slot, angleName: angle?.name ?? String(set.angle ?? ''), angleId: angle?.id ?? null, ads: Array.isArray(set.ads) ? set.ads : [] })
+  }
+  if (iterIn.length) groups.push({ where: 'Iterations', iteration: true, slot: null, angleName: '', angleId: null, ads: iterIn })
 
+  for (const set of groups) {
+    const where = set.where
+    // Iteration ads: I<k> numbers each source ad, nn the hooks on it.
+    const sourceIndex = new Map<string, { k: number; n: number }>()
     const shapes: ConceptShape[] = []
     const checked: CheckedAd[] = []
     const elementSets: string[][] = []
-    ;(set.ads ?? []).forEach((ad, i) => {
-      const at = `${where} ad ${i + 1}`
+    ;set.ads.forEach((ad, i) => {
+      const at = set.iteration ? `Iteration ${i + 1}` : `${where} ad ${i + 1}`
       if (!(ad?.format in FORMATS)) { errors.push(`${at}: unknown format "${ad?.format}".`); return }
       if (!(ad.hook in HOOKS)) { errors.push(`${at}: unknown hook "${ad.hook}".`); return }
       if (!PRESENTATIONS.includes(ad.presentation)) errors.push(`${at}: presentation must be one of ${PRESENTATIONS.join(', ')}.`)
@@ -497,15 +559,31 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       for (const e of checkElements(ad.elements, extra, ad.landing_url ?? '')) errors.push(`${at}: ${e}.`)
       elementSets.push(Array.isArray(ad.elements) ? ad.elements.map(String) : [])
 
-      const conceptId = testAdName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, n: i + 1, format: ad.format, hook: ad.hook })
-      if (!isValidName(conceptId)) errors.push(`${at}: built an invalid name ${conceptId}.`)
+      const iterKey = typeof ad.iterates_concept_id === 'string' ? ad.iterates_concept_id.trim().toLowerCase() : ''
+      if (ad.iterates_concept_id !== undefined && ad.iterates_concept_id !== null && typeof ad.iterates_concept_id !== 'string') {
+        errors.push(`${at}: iterates_concept_id must be the source ad's concept_id.`)
+      }
+      if (!set.iteration && iterKey) errors.push(`${at}: iterations go in the batch's iterations list (their own ad set), not in an angle slot.`)
+      if (set.iteration && !iterKey) errors.push(`${at}: iterates_concept_id required (the concept_id of the ad from the iterate list).`)
+      let conceptId: string
+      let angleName = set.angleName
+      let angleId = set.angleId
+      if (set.iteration) {
+        const idx = sourceIndex.get(iterKey) ?? { k: sourceIndex.size + 1, n: 0 }
+        idx.n++
+        sourceIndex.set(iterKey, idx)
+        conceptId = iterationAdName({ launchDate: b.launch_date, audience: b.audience, source: idx.k, n: idx.n, format: ad.format, hook: ad.hook })
+        const src = sources.get(iterKey)
+        angleName = src?.angle ?? ''
+        angleId = (src?.angle_id as string | null | undefined) ?? null
+      } else {
+        conceptId = testAdName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot!, n: i + 1, format: ad.format, hook: ad.hook })
+      }
+      if (!isValidName(conceptId) || !isTestAdName(conceptId)) errors.push(`${at}: built an invalid name ${conceptId}.`)
       if (existingIds.has(conceptId.toLowerCase())) errors.push(`${at}: ${conceptId} already exists in the log.`)
       const shape: ConceptShape = {
-        conceptId, audience: b.audience, angle: angle?.name ?? String(set.angle ?? ''), format: ad.format, hook: ad.hook,
+        conceptId, audience: b.audience, angle: angleName, format: ad.format, hook: ad.hook,
         presentation: ad.presentation, scene: ad.scene ?? null, offer: ad.offer_framing ?? 'none', products: (ad.products ?? []).map((x) => x.handle),
-      }
-      if (ad.iterates_concept_id !== undefined && ad.iterates_concept_id !== null && typeof ad.iterates_concept_id !== 'string') {
-        errors.push(`${at}: iterates_concept_id must be the winner's concept_id.`)
       }
       // A relaunch is the same ad again, so it's only compared with everything else.
       let compareTo = log
@@ -519,10 +597,10 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
         relaunchedHere.add(key)
         compareTo = log.filter((l) => l.conceptId.toLowerCase() !== key)
       }
-      if (typeof ad.iterates_concept_id === 'string' && ad.iterates_concept_id.trim()) {
-        // An iteration is the winner's image with new hooks, so it's only
-        // compared with ads outside the winner's family.
-        const key = ad.iterates_concept_id.trim().toLowerCase()
+      if (set.iteration && typeof ad.iterates_concept_id === 'string' && iterKey) {
+        // An iteration is the source ad's image with new hooks, so it's only
+        // compared with ads outside the source's family.
+        const key = iterKey
         shape.family = key
         // A winner that was itself an iteration: its own family shares the image too.
         const parent = log.find((l) => l.conceptId.toLowerCase() === key)?.family ?? key
@@ -538,24 +616,38 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
       if (closest && closest.differs.length < 2) errors.push(`${at}: closest existing ad ${closest.conceptId} differs only on ${closest.differs.join(', ') || 'nothing'}. Write a new concept.`)
       shapes.push(shape)
       log.push(shape)
-      checked.push({ ...ad, concept_id: conceptId, closest })
+      checked.push({ ...ad, concept_id: conceptId, closest, angle_id: set.iteration ? angleId : null })
     })
     for (const e of checkInsideAdset(shapes)) errors.push(`${where}: ${e}`)
     const sameElements = checkElementVariety(elementSets)
-    if (sameElements) warnings.push(`${where}: ${sameElements}.`)
+    if (sameElements && !set.iteration) warnings.push(`${where}: ${sameElements}.`)
 
-    out.push({
-      name: testAdsetName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot, angle: angle?.name ?? String(set.angle ?? '') }),
-      slot: set.slot,
-      angle: angle?.name ?? String(set.angle ?? ''),
-      angle_id: angle?.id ?? null,
-      // Volume mode splits the whole test budget evenly; standard gives each ad ~2x CPA over the week.
-      daily_budget: p.mode === 'volume' ? p.adsetDailyBudget : plan.inputs.targetCpa ? adsetDailyBudget(checked.length, plan.inputs.targetCpa) : null,
-      ads: checked,
-    })
+    out.push(
+      set.iteration
+        ? {
+            name: iterationAdsetName({ launchDate: b.launch_date, audience: b.audience }),
+            slot: null,
+            is_iteration: true,
+            angle: 'Iterations',
+            angle_id: null,
+            // Same per-ad math as any test ad: 2x target CPA each over the week.
+            daily_budget: adsetDailyBudget(checked.length, targetCpa),
+            ads: checked,
+          }
+        : {
+            name: testAdsetName({ launchDate: b.launch_date, audience: b.audience, slot: set.slot!, angle: set.angleName }),
+            slot: set.slot,
+            is_iteration: false,
+            angle: set.angleName,
+            angle_id: set.angleId,
+            // Volume mode splits the unique test budget evenly; standard gives each ad ~2x CPA over the week.
+            daily_budget: p.mode === 'volume' ? p.adsetDailyBudget : adsetDailyBudget(checked.length, targetCpa),
+            ads: checked,
+          }
+    )
   }
   if (iterationAds.length) {
-    const it = checkIterations(iterationAds, winners)
+    const it = checkIterations(iterationAds, sources)
     errors.push(...it.errors)
     warnings.push(...it.warnings)
   }
@@ -568,12 +660,12 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
   const ids: string[] = []
   for (const set of checked.adsets) {
     const { rows } = await db.query<{ id: string }>(
-      `INSERT INTO creative_adsets (client_id, kind, name, audience, slot, angle_id, launch_date, daily_budget)
-       VALUES ($1, 'test', $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [clientId, set.name, b.audience, set.slot, set.angle_id, b.launch_date, set.daily_budget]
+      `INSERT INTO creative_adsets (client_id, kind, name, audience, slot, angle_id, launch_date, daily_budget, is_iteration)
+       VALUES ($1, 'test', $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [clientId, set.name, b.audience, set.slot, set.angle_id, b.launch_date, set.daily_budget, set.is_iteration]
     )
     ids.push(rows[0].id)
-    await db.query(
+    if (set.angle_id) await db.query(
       `UPDATE creative_angles SET status = 'testing', first_tested_week = COALESCE(first_tested_week, $3)
        WHERE id = $1 AND client_id = $2 AND status = 'untested'`,
       [set.angle_id, clientId, weekCode(b.launch_date)]
@@ -587,7 +679,7 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,
            (SELECT w.concept_id FROM creative_concepts w WHERE w.client_id = $1 AND lower(w.concept_id) = lower($29) AND w.result = 'winner'))`,
         [
-          clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
+          clientId, ad.concept_id, rows[0].id, b.launch_date, b.audience, ad.angle_id ?? set.angle_id, ad.ica_segment ?? null, ad.awareness, ad.concept.trim(),
           ad.format, ad.hook, ad.on_image_headline.trim(), ad.primary_text.trim(), ad.ad_headline.trim(), ad.ad_description.trim(),
           ad.presentation, ad.background_hex ?? null, ad.scene ?? null, ad.offer_framing ?? 'none', JSON.stringify(ad.products),
           ad.landing_url, ad.closest?.conceptId ?? null, ad.closest?.differs ?? null, ad.compliance, ad.compliance_note ?? null,
@@ -633,10 +725,11 @@ export async function rejectAdset(clientId: string, adsetId: string, note: strin
 /** Rejected ad sets that don't have a redo yet: the agent must redo each one. */
 export async function listRedosOwed(clientId: string) {
   const { rows } = await db.query(
-    `SELECT s.id, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.reject_note, s.redo_round,
+    `SELECT s.id, s.name, s.audience, s.slot, s.is_iteration, a.name AS angle, s.launch_date::text AS launch_date, s.reject_note, s.redo_round,
             COALESCE(json_agg(json_build_object(
               'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'presentation', c.presentation,
-              'scene', c.scene, 'offer_framing', c.offer_framing, 'on_image_headline', c.on_image_headline, 'concept', c.concept
+              'scene', c.scene, 'offer_framing', c.offer_framing, 'on_image_headline', c.on_image_headline, 'concept', c.concept,
+              'iterates_concept_id', c.iterates_concept_id
             )) FILTER (WHERE c.id IS NOT NULL), '[]') AS rejected_ads
      FROM creative_adsets s
      LEFT JOIN creative_angles a ON a.id = s.angle_id
@@ -658,24 +751,35 @@ export interface RedoInput {
 /**
  * Checks a redo: the same slot, launch date and audience, the same number of
  * ads, every batch check, and each new ad must differ on 2+ of format, hook,
- * visual world and offer from every ad the team rejected.
+ * visual world and offer from every ad the team rejected. A rejected
+ * iteration ad set is redone as iterations (same images): each new hook must
+ * differ from the rejected ones on the same source ad.
  */
 export async function checkRedo(clientId: string, rejectedId: string, r: RedoInput): Promise<BatchCheck & { batch: BatchInput | null }> {
   const owed = (await listRedosOwed(clientId)).find((x) => x.id === rejectedId)
   if (!owed) {
     return { ok: false, errors: ['That ad set is not waiting for a redo (not rejected, or already redone).'], warnings: [], adsets: [], plan: null as unknown as PlanView, batch: null }
   }
-  const rejected = owed.rejected_ads as { concept_id: string; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string }[]
-  const batch: BatchInput = {
-    launch_date: owed.launch_date,
-    audience: owed.audience,
-    adsets: [{ slot: owed.slot, angle: r?.angle ?? owed.angle, ads: r?.ads ?? [] }],
-  }
+  const rejected = owed.rejected_ads as { concept_id: string; format: Format; hook_type: Hook; presentation: Presentation; scene: string | null; offer_framing: string; on_image_headline: string; iterates_concept_id: string | null }[]
+  const ads = Array.isArray(r?.ads) ? r.ads : []
+  const batch: BatchInput = owed.is_iteration
+    ? { launch_date: owed.launch_date, audience: owed.audience, adsets: [], iterations: ads }
+    : { launch_date: owed.launch_date, audience: owed.audience, adsets: [{ slot: owed.slot, angle: r?.angle ?? owed.angle, ads }] }
   const checked = await checkBatch(clientId, batch)
-  if ((r?.ads?.length ?? 0) !== rejected.length) {
+  if (ads.length !== rejected.length) {
     checked.errors.push(`The redo needs ${rejected.length} ads, the same as the rejected ad set, so weekly volume stays on plan.`)
   }
-  const shapes = (r?.ads ?? []).map((ad, i) => ({ ad, i }))
+  if (owed.is_iteration) {
+    const clean = (t: string | null | undefined) => String(t ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    ads.forEach((ad, i) => {
+      const src = String(ad?.iterates_concept_id ?? '').trim().toLowerCase()
+      const old = rejected.find((o) => String(o.iterates_concept_id ?? '').toLowerCase() === src && clean(o.on_image_headline) === clean(ad?.on_image_headline))
+      if (old) checked.errors.push(`Iteration ${i + 1} reuses the rejected hook "${old.on_image_headline}". The team rejected it${owed.reject_note ? `: "${owed.reject_note}"` : ''}. Write a new hook.`)
+    })
+    if (owed.flag_to_team) checked.warnings.push(`This iteration ad set has been rejected ${Number(owed.redo_round) + 1} times. Flag it to the team in the post.`)
+    return { ...checked, ok: checked.errors.length === 0, batch }
+  }
+  const shapes = ads.map((ad, i) => ({ ad, i }))
   for (const { ad, i } of shapes) {
     for (const old of rejected) {
       const diff = differingDimensions(

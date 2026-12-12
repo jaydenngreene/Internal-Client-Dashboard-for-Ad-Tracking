@@ -2680,6 +2680,8 @@ export interface CreativeTestAdset {
   name: string;
   audience: string;
   slot: number | null;
+  /** The week's iteration ad set (new hooks on proven ads), not an angle slot. */
+  is_iteration?: boolean;
   angle: string | null;
   launch_date: string;
   daily_budget: number | null;
@@ -2712,6 +2714,8 @@ export interface CreativeTestingSettings {
   paused_at?: string | null;
   conversion_event?: "purchase" | "lead" | "schedule" | null;
   quality_tag?: string | null;
+  /** Least 14-day ROAS a SCALE ad needs to be iterated (the higher of this and target ROAS). Default 3.5. */
+  iterate_min_roas?: number | null;
 }
 
 export interface CreativeTestingData {
@@ -2740,10 +2744,18 @@ export interface CreativeTestingData {
       weekly: { slots: number; adsPerAdset: number; total: number } | null;
       tooLow?: { budgetFor2x3Weekly: number; biweekly: { slots: number; adsPerAdset: number; total: number } } | null;
       adsetDailyBudget?: number | null;
-      /** Small budgets (under $100/day) test 2 to 3 angles; reason is one line for the plan. */
-      angleRule?: { dailyTestBudget: number; small: boolean; maxSlots: number; reason: string };
+      /** Angles come from the budget and target CPA; reason is one line of that math for the plan. */
+      angleRule?: { dailyTestBudget: number; maxSlots: number; reason: string };
+      /** Test budget left for unique concepts after this week's iterations. */
+      uniqueTestBudget?: number;
+      /** This week's iteration ad set, paid for before the unique slots are sized. */
+      iterations?: { wanted: number; ads: number; dailyBudget: number; waiting: boolean; reason: string };
+      /** "Iterations: 3 ads, $25.71/day. Unique tests: ..." */
+      summary?: string;
       [k: string]: unknown;
     } | null;
+    /** Ads on the iterate list for this audience. */
+    iterateDue?: number;
   };
   adsets: CreativeTestAdset[];
   ads: CreativeTestAd[];

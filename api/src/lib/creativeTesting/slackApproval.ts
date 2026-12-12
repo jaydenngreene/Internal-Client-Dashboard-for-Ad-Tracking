@@ -33,12 +33,16 @@ export interface ApprovalAd {
   image_url: string | null
   image_url_916: string | null
   relaunch_of?: string | null
+  /** Iterations: the proven ad whose image this reuses with a new hook. */
+  iterates_concept_id?: string | null
 }
 export interface ApprovalAdset {
   id: string
   client_id: string
   client_name: string
   name: string
+  /** The week's iteration ad set (new hooks on proven ads), not an angle slot. */
+  is_iteration?: boolean
   angle: string | null
   audience: string
   launch_date: string
@@ -91,7 +95,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
       type: 'mrkdwn',
       text:
         `:art: *Creative test for approval: ${esc(a.client_name)}*${redo}\n` +
-        `*${esc(a.name)}*\nAngle: *${esc(a.angle ?? 'n/a')}* · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
+        `*${esc(a.name)}*\n${a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
     },
   })
   a.ads.forEach((ad, i) => {
@@ -101,6 +105,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
       ad.compliance === 'needs_client_approval' ? ':warning: *Needs client approval before launch*' : null,
       ad.compliance === 'revised' && ad.compliance_note ? `_Compliance fix: ${esc(ad.compliance_note)}_` : null,
       ad.relaunch_of ? `_Relaunch of unread ad ${esc(ad.relaunch_of)}_` : null,
+      ad.iterates_concept_id ? `_New hook on ${esc(ad.iterates_concept_id)}'s image_` : null,
     ].filter(Boolean)
     blocks.push({
       type: 'section',
@@ -264,13 +269,14 @@ export async function isApprover(slackUserId: string): Promise<boolean> {
 
 export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset | null> {
   const { rows } = await db.query(
-    `SELECT s.id, s.client_id, cl.name AS client_name, s.name, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
+    `SELECT s.id, s.client_id, cl.name AS client_name, s.name, s.is_iteration, a.name AS angle, s.audience, s.launch_date::text AS launch_date,
             s.daily_budget::float AS daily_budget, s.redo_round, s.status,
             COALESCE(json_agg(json_build_object(
               'concept_id', c.concept_id, 'format', c.format, 'hook_type', c.hook_type, 'on_image_headline', c.on_image_headline, 'on_image_extra', c.on_image_extra, 'elements', c.elements,
               'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
               'landing_url', c.landing_url, 'products', c.products, 'compliance', c.compliance, 'compliance_note', c.compliance_note,
-              'image_url', c.image_url, 'image_url_916', c.image_url_916, 'relaunch_of', c.relaunch_of
+              'image_url', c.image_url, 'image_url_916', c.image_url_916, 'relaunch_of', c.relaunch_of,
+              'iterates_concept_id', c.iterates_concept_id
             ) ORDER BY c.concept_id) FILTER (WHERE c.id IS NOT NULL), '[]') AS ads
      FROM creative_adsets s
      JOIN clients cl ON cl.id = s.client_id

@@ -104,7 +104,7 @@ function TestsTab({ data }: { data: CreativeTestingData }) {
                 <div>
                   <p className="font-mono text-sm font-medium">{s.name}</p>
                   <p className="text-xs text-muted-foreground">
-                    {s.angle ?? "No angle"} · launches {s.launch_date}
+                    {s.is_iteration ? "Iterations: new hooks on proven ads" : s.angle ?? "No angle"} · launches {s.launch_date}
                     {s.daily_budget !== null ? ` · ${formatCurrency(s.daily_budget)}/day` : ""}
                     {s.redo_round > 0 ? ` · redo ${s.redo_round}` : ""}
                   </p>
@@ -271,6 +271,7 @@ const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["def
   url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
   scale_refresh_days: s.scale_refresh_days?.toString() ?? "21",
+  iterate_min_roas: s.iterate_min_roas?.toString() ?? "3.5",
   conversion_event: s.conversion_event ?? "",
   quality_tag: s.quality_tag ?? "",
 });
@@ -419,8 +420,19 @@ function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; 
               <span className="font-semibold">{chosen.adsPerMonth} ads a month</span> can be fully judged
               {mode === "volume" ? `; volume mode launches about ${chosen.launchPerMonth}` : ""}.
             </p>
+            {chosen.iterations && (
+              <p className="font-medium">
+                Iterations:{" "}
+                {chosen.iterations.ads > 0
+                  ? `${chosen.iterations.ads} ads, ${formatCurrency(chosen.iterations.dailyBudget)}/day, in their own ad set (new hooks on proven ads, same images).`
+                  : chosen.iterations.waiting
+                    ? "wait this week."
+                    : "none due (no proven ads to iterate)."}
+              </p>
+            )}
+            {chosen.iterations && chosen.iterations.wanted > 0 && <p className="text-muted-foreground">{chosen.iterations.reason}</p>}
             <p className="font-medium">
-              {mode === "volume" ? "Volume" : "Standard"}: {cadence(chosen, mode)}
+              Unique tests ({mode === "volume" ? "volume" : "standard"}): {cadence(chosen, mode)}
             </p>
             {chosen.angleRule && <p className="text-muted-foreground">{chosen.angleRule.reason}</p>}
             {other && (
@@ -519,6 +531,12 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
               hint="Once a graduated ad has run this long in SCALE, Kado reminds the team to plan a refresh: new hooks on it, or a new winner. 14 to 28 days."
             >
               <Input inputMode="numeric" value={draft.scale_refresh_days as string} onChange={set("scale_refresh_days")} placeholder="21" />
+            </Field>
+            <Field
+              label="Iterate SCALE ads from ROAS"
+              hint="A SCALE ad gets new hooks on its image only if its last 14 days hit this ROAS (or the target ROAS, if higher), along with 3x target CPA of spend, CPA on target, and conversion rate and link CTR at or above this client's median. Purchase-based clients only. Empty: 3.5."
+            >
+              <Input inputMode="decimal" value={draft.iterate_min_roas as string} onChange={set("iterate_min_roas")} placeholder="3.5" />
             </Field>
           </div>
           {biz && (

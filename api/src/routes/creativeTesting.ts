@@ -7,6 +7,7 @@ import { checkUrlTags, STANDARD_URL_TAGS } from '../lib/creativeTesting/metaBuil
 import { setTestingEnabled } from '../lib/creativeTesting/toggle'
 import { testingProfile } from '../lib/creativeTesting/businessType'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
+import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -57,7 +58,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       await testingContext(id)
     )
     const { rows: adsets } = await db.query(
-      `SELECT s.id, s.kind, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.daily_budget::float AS daily_budget,
+      `SELECT s.id, s.kind, s.is_iteration, s.name, s.audience, s.slot, a.name AS angle, s.launch_date::text AS launch_date, s.daily_budget::float AS daily_budget,
               s.status, s.reject_note, s.error, s.redo_round, s.decided_by
        FROM creative_adsets s LEFT JOIN creative_angles a ON a.id = s.angle_id
        WHERE s.client_id = $1 ORDER BY s.launch_date DESC, s.kind, s.slot`,
@@ -159,6 +160,12 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       const v = b.scale_refresh_days === null || b.scale_refresh_days === '' ? 21 : Number(b.scale_refresh_days)
       if (!Number.isInteger(v) || v < 14 || v > 28) errors.push('scale_refresh_days: a whole number of days from 14 to 28')
       else sets.scale_refresh_days = v
+    }
+    if ('iterate_min_roas' in b) {
+      // Least 14-day ROAS a SCALE ad needs to be iterated (with the target ROAS, the higher wins). Empty = 3.5.
+      const v = b.iterate_min_roas === null || b.iterate_min_roas === '' ? DEFAULT_ITERATE_MIN_ROAS : num(b.iterate_min_roas, 0.5, 50)
+      if (v === 'bad' || v === null) errors.push('iterate_min_roas: a number from 0.5 to 50, or empty for 3.5')
+      else sets.iterate_min_roas = v
     }
     if ('quality_tag' in b) {
       const v = String(b.quality_tag ?? '').trim()

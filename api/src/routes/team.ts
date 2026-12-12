@@ -1,5 +1,7 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db'
+import { buildOnboardingChannel, SopFile } from '../lib/onboardingChannel'
+import { SlackError } from '../lib/slackChannels'
 import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
 import { isValidEmail } from '../lib/validation'
@@ -56,6 +58,26 @@ export async function teamRoutes(app: FastifyInstance) {
       invites: invites.rows,
       clients: clients.rows,
     })
+  })
+
+  // #gcg-employee-onboarding: build the channel and post the SOP files sent.
+  app.post('/team/onboarding-channel', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    const files: SopFile[] = []
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        if (!/\.(docx|md|pdf)$/i.test(part.filename)) return reply.code(400).send({ error: `${part.filename}: only .docx, .md or .pdf SOP files.` })
+        files.push({ filename: part.filename, data: await part.toBuffer() })
+      }
+    }
+    if (files.length > 30) return reply.code(400).send({ error: 'Up to 30 files at a time.' })
+    try {
+      return reply.send(await buildOnboardingChannel(req.userId!, files))
+    } catch (err) {
+      const scope = err instanceof SlackError && err.slackError === 'missing_scope'
+      return reply.code(502).send({ error: scope ? 'The Kado Slack app is missing a permission for this.' : (err as Error).message })
+    }
   })
 
   app.post<{

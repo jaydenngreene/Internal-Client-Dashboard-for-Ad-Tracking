@@ -20,6 +20,9 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatCurrency, formatPercent } from "@/lib/format";
+import { SettingsCard, SaveNote } from "@/components/settings-ui";
+import { Power, SlidersHorizontal, Plug } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 // Creative Testing (2026-12-11). The agent writes weekly test batches, the
 // team approves each ad set in Slack, Kado builds it in Meta, judges every ad
@@ -252,9 +255,9 @@ function ElementsTab({ data }: { data: CreativeTestingData }) {
   );
 }
 
-type Draft = Record<keyof CreativeTestingSettings, string | boolean>;
-const toDraft = (s: CreativeTestingSettings): Draft => ({
-  enabled: s.enabled,
+type DraftKey = Exclude<keyof CreativeTestingSettings, "enabled" | "paused_at">;
+type Draft = Record<DraftKey, string | boolean>;
+const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["defaults"]): Draft => ({
   auto_pause_kills: s.auto_pause_kills,
   test_mode: s.test_mode,
   brand_code: s.brand_code ?? "",
@@ -264,17 +267,98 @@ const toDraft = (s: CreativeTestingSettings): Draft => ({
   target_roas: s.target_roas?.toString() ?? "",
   pixel_id: s.pixel_id ?? "",
   page_id: s.page_id ?? "",
-  url_tags: s.url_tags ?? "",
+  // Shown filled in with Kado's standard tags, so you can see what goes on every ad.
+  url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
 });
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Field({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <label className="flex flex-col gap-1 text-sm">
+    <label className="flex flex-col gap-1.5 text-sm">
       <span className="font-medium">{label}</span>
       {children}
-      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      {hint && <span className="text-xs leading-relaxed text-muted-foreground">{hint}</span>}
     </label>
+  );
+}
+
+/** The master switch. Saves on its own, right away. */
+function TestingSwitch({ clientId, data, canEdit }: { clientId: string; data: CreativeTestingData; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const on = data.settings.enabled;
+  const [confirming, setConfirming] = useState(false);
+  const toggle = useMutation({
+    mutationFn: (next: boolean) => updateCreativeTestingSettings(clientId, { enabled: next }),
+    onSuccess: () => {
+      setConfirming(false);
+      qc.invalidateQueries({ queryKey: ["creative-testing", clientId] });
+    },
+  });
+  const res = toggle.data?.toggle;
+  const failed = res?.campaigns.filter((c) => !c.ok) ?? [];
+  return (
+    <SettingsCard
+      icon={Power}
+      title={on ? "Creative testing is on" : "Creative testing is off"}
+      description={
+        on
+          ? "New test batches every week, built in the TEST campaign and judged every morning."
+          : `Paused${data.settings.paused_at ? ` since ${new Date(data.settings.paused_at).toLocaleDateString()}` : ""}. Your settings below are kept. Turn it back on and testing picks up where it left off.`
+      }
+      action={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          disabled={!canEdit || toggle.isPending}
+          onClick={() => (on ? setConfirming(true) : toggle.mutate(true))}
+          className={cn(
+            "relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50",
+            on ? "bg-status-good" : "bg-muted-foreground/30"
+          )}
+        >
+          <span className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow transition-all", on ? "left-[22px]" : "left-0.5")} />
+        </button>
+      }
+    >
+      {confirming ? (
+        <div className="flex flex-col gap-3 text-sm">
+          <p>Turning it off will:</p>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+            <li>Pause the TEST campaign in Meta (every test ad set stops spending).</li>
+            <li>Stop new batches, builds and the daily judging.</li>
+            <li>Leave the SCALE campaign and graduated winners running, untouched.</li>
+            <li>Keep every setting. When you turn it back on, tests resume with their clocks moved forward by the days it was off.</li>
+          </ul>
+          <div className="flex gap-2">
+            <Button size="sm" variant="destructive" disabled={toggle.isPending} onClick={() => toggle.mutate(false)}>
+              {toggle.isPending ? "Turning off…" : "Turn off testing"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+              Keep it on
+            </Button>
+          </div>
+        </div>
+      ) : res ? (
+        <div className="text-xs">
+          {res.enabled ? (
+            <p className="text-status-good">
+              Back on. {res.campaigns.length ? "TEST campaign running again in Meta." : ""}
+              {res.shiftedDays > 0 ? ` Unfinished tests moved forward ${res.shiftedDays} day${res.shiftedDays === 1 ? "" : "s"}.` : ""}
+            </p>
+          ) : (
+            <p className="text-muted-foreground">Off. {res.campaigns.length ? "TEST campaign paused in Meta. SCALE untouched." : "No TEST campaign in Meta yet."}</p>
+          )}
+          {failed.map((f) => (
+            <p key={f.id} className="text-status-critical">
+              Couldn&apos;t change campaign {f.id} in Meta: {f.error}. Change it by hand in Ads Manager.
+            </p>
+          ))}
+        </div>
+      ) : toggle.isError ? (
+        <SaveNote error={toggle.error} />
+      ) : null}
+    </SettingsCard>
   );
 }
 
@@ -354,89 +438,143 @@ function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; 
 function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTestingData }) {
   const qc = useQueryClient();
   const canEdit = useCanEdit(clientId);
-  const [draft, setDraft] = useState<Draft>(() => toDraft(data.settings));
+  const initial = toDraft(data.settings, data.defaults);
+  const [draft, setDraft] = useState<Draft>(initial);
   const save = useMutation({
     mutationFn: () => {
       const body: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(draft)) body[k] = typeof v === "string" ? v.trim() : v;
       const daily = String(draft.cold_test_budget).trim();
       body.cold_test_budget = daily === "" ? "" : String(Math.round(Number(daily) * DAYS_PER_MONTH * 100) / 100);
+      // Kado's standard tags are the default: don't store a copy of them.
+      if (data.defaults && String(draft.url_tags).trim() === data.defaults.url_tags) body.url_tags = "";
       return updateCreativeTestingSettings(clientId, body as Partial<CreativeTestingSettings>);
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["creative-testing", clientId] }),
   });
-  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft((d) => ({ ...d, [k]: e.target.value }));
+  const set = (k: DraftKey) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft((d) => ({ ...d, [k]: e.target.value }));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
+  const integrationPixel = data.defaults?.pixel_id ?? null;
 
   return (
-    <div className="flex max-w-2xl flex-col gap-5">
+    <div className="flex max-w-3xl flex-col gap-5">
+      <TestingSwitch clientId={clientId} data={data} canEdit={canEdit === true} />
+
       <PlanPreview
         clientId={clientId}
         daily={String(draft.cold_test_budget)}
         cpa={String(draft.cold_target_cpa)}
         mode={draft.test_mode as "standard" | "volume"}
-        saved={String(draft.cold_test_budget) === toDraft(data.settings).cold_test_budget && String(draft.cold_target_cpa) === toDraft(data.settings).cold_target_cpa}
+        saved={String(draft.cold_test_budget) === initial.cold_test_budget && String(draft.cold_target_cpa) === initial.cold_target_cpa}
       />
 
-      <div className="flex flex-wrap gap-6">
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={draft.enabled as boolean} onChange={(e) => setDraft((d) => ({ ...d, enabled: e.target.checked }))} />
-          Creative testing on
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={draft.auto_pause_kills as boolean}
-            onChange={(e) => setDraft((d) => ({ ...d, auto_pause_kills: e.target.checked }))}
-          />
-          Kado pauses killed and unread test ads
-        </label>
-      </div>
+      <SettingsCard
+        icon={SlidersHorizontal}
+        title="Testing rules"
+        description="How much to test and what counts as a winner."
+        footer={
+          <>
+            <SaveNote ok={!dirty && save.isSuccess} error={save.error} />
+            <Button size="sm" onClick={() => save.mutate()} disabled={!dirty || save.isPending || canEdit !== true}>
+              {save.isPending ? "Saving…" : "Save changes"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-5">
+          <Field label="Mode" hint="Standard: every ad gets about 2x target CPA. Volume: about 2x more ads, Meta picks; ads it barely spends on are unread, not losers, and get one more week in the next batch.">
+            <SegmentedToggle
+              value={draft.test_mode as string}
+              onChange={(v) => setDraft((d) => ({ ...d, test_mode: v }))}
+              options={[
+                { value: "standard", label: "Standard" },
+                { value: "volume", label: "Volume" },
+              ]}
+            />
+          </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Test budget per day" hint="On top of current spend. Empty: 25% of the last 3 days' Meta spend.">
+              <Input inputMode="decimal" value={draft.cold_test_budget as string} onChange={set("cold_test_budget")} placeholder="Kado default" />
+            </Field>
+            <Field label="Target CPA (fallback)" hint="Kado uses the real 30-day CPA once there are 30 days of data. This is only used before that.">
+              <Input inputMode="decimal" value={draft.cold_target_cpa as string} onChange={set("cold_target_cpa")} placeholder="Kado default" />
+            </Field>
+            <Field
+              label="Target ROAS"
+              hint="A winner needs 3+ purchases at target CPA or this ROAS, and must still be hitting it over its last 3 days. Set it above this client's break-even."
+            >
+              <Input inputMode="decimal" value={draft.target_roas as string} onChange={set("target_roas")} placeholder="e.g. 2.5" />
+            </Field>
+            <Field label="SCALE starting budget / day" hint="Used once, when Kado makes the SCALE campaign. Empty: the first winner's test budget.">
+              <Input inputMode="decimal" value={draft.scale_daily_budget as string} onChange={set("scale_daily_budget")} placeholder="Kado default" />
+            </Field>
+          </div>
+          <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={draft.auto_pause_kills as boolean}
+              onChange={(e) => setDraft((d) => ({ ...d, auto_pause_kills: e.target.checked }))}
+            />
+            <span>
+              <span className="font-medium">Pause losers automatically</span>
+              <span className="block text-xs text-muted-foreground">
+                Each morning Kado pauses test ads it has judged killed or unread, and ends finished test ad sets. Unchecked, it
+                only marks them and you pause by hand. It never touches SCALE.
+              </span>
+            </span>
+          </label>
+        </div>
+      </SettingsCard>
 
-      <Field label="Mode" hint="Standard: every ad gets about 2x target CPA. Volume: about 2x more ads, Meta picks; under-spent ads are unread, not losers.">
-        <SegmentedToggle
-          value={draft.test_mode as string}
-          onChange={(v) => setDraft((d) => ({ ...d, test_mode: v }))}
-          options={[
-            { value: "standard", label: "Standard" },
-            { value: "volume", label: "Volume" },
-          ]}
-        />
-      </Field>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Test budget per day" hint="On top of current spend. Empty: 25% of the last 3 days' Meta spend.">
-          <Input inputMode="decimal" value={draft.cold_test_budget as string} onChange={set("cold_test_budget")} placeholder="Kado default" />
-        </Field>
-        <Field label="Target CPA (fallback)" hint="Kado uses the real 30-day CPA once there are 30 days of data. This number is only used before that.">
-          <Input inputMode="decimal" value={draft.cold_target_cpa as string} onChange={set("cold_target_cpa")} placeholder="Kado default" />
-        </Field>
-        <Field label="Target ROAS" hint="A winner hits target CPA or this ROAS, with 2+ purchases.">
-          <Input inputMode="decimal" value={draft.target_roas as string} onChange={set("target_roas")} />
-        </Field>
-        <Field label="SCALE starting budget / day" hint="Used once, when Kado makes the SCALE campaign. Empty: the first winner's test budget.">
-          <Input inputMode="decimal" value={draft.scale_daily_budget as string} onChange={set("scale_daily_budget")} />
-        </Field>
-        <Field label="Brand code" hint="In campaign names: TEST_COLD_<code>, SCALE_COLD_<code>.">
-          <Input value={draft.brand_code as string} onChange={set("brand_code")} />
-        </Field>
-        <Field label="Meta pixel id" hint="Purchases are optimized on this pixel.">
-          <Input inputMode="numeric" value={draft.pixel_id as string} onChange={set("pixel_id")} />
-        </Field>
-        <Field label="Facebook page id" hint="Empty: Kado finds it if the ad account has one page.">
-          <Input inputMode="numeric" value={draft.page_id as string} onChange={set("page_id")} />
-        </Field>
-      </div>
-      <Field label="URL parameters" hint="Empty: Kado's standard tags (ids, so purchases match exactly).">
-        <Input value={draft.url_tags as string} onChange={set("url_tags")} className="font-mono text-xs" placeholder="utm_source=facebook&utm_medium=paid&..." />
-      </Field>
-
-      <div className="flex items-center gap-3">
-        <Button onClick={() => save.mutate()} disabled={save.isPending || canEdit !== true}>
-          {save.isPending ? "Saving…" : "Save settings"}
-        </Button>
-        {save.isSuccess && <span className="text-sm text-status-good">Saved</span>}
-        {save.isError && <span className="text-sm text-destructive">{(save.error as Error).message}</span>}
-      </div>
+      <SettingsCard
+        icon={Plug}
+        title="Meta setup"
+        description="Filled in from Integrations where Kado can. Only change these if this client is different."
+        footer={
+          <>
+            <SaveNote ok={!dirty && save.isSuccess} error={save.error} />
+            <Button size="sm" onClick={() => save.mutate()} disabled={!dirty || save.isPending || canEdit !== true}>
+              {save.isPending ? "Saving…" : "Save changes"}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field
+            label="Meta pixel"
+            hint={
+              draft.pixel_id
+                ? "Using this pixel for test ad sets."
+                : integrationPixel
+                  ? `Using ${integrationPixel} from Integrations > Facebook Conversions API. Nothing to enter.`
+                  : "Add it once in Integrations > Facebook Conversions API (or here)."
+            }
+          >
+            <Input inputMode="numeric" value={draft.pixel_id as string} onChange={set("pixel_id")} placeholder={integrationPixel ?? "Pixel ID"} />
+          </Field>
+          <Field
+            label="Facebook page"
+            hint={draft.page_id ? "The page the ads run from." : "Empty: Kado finds it when the ad account can use one page, and saves it here after the first build."}
+          >
+            <Input inputMode="numeric" value={draft.page_id as string} onChange={set("page_id")} placeholder="Found automatically" />
+          </Field>
+          <Field
+            label="Brand code"
+            hint={`A short tag for this client in Meta campaign names, e.g. TEST_COLD_${(draft.brand_code as string) || "OKO"}. Empty: the client name.`}
+          >
+            <Input value={draft.brand_code as string} onChange={set("brand_code")} placeholder="e.g. OKO" />
+          </Field>
+        </div>
+        <div className="mt-4">
+          <Field
+            label="URL parameters"
+            hint="Kado's standard tags, already filled in: ids, so every purchase matches the exact ad. Only change this if the client's tracking needs something extra."
+          >
+            <Input value={draft.url_tags as string} onChange={set("url_tags")} className="font-mono text-xs" />
+          </Field>
+        </div>
+      </SettingsCard>
     </div>
   );
 }
@@ -488,7 +626,7 @@ export function CreativeTestingClient({ clientId }: { clientId: string }) {
       {data && tab === "tests" && <TestsTab data={data} />}
       {data && tab === "angles" && <AnglesTab data={data} />}
       {data && tab === "elements" && <ElementsTab data={data} />}
-      {data && tab === "settings" && <SettingsTab key={JSON.stringify(data.settings)} clientId={clientId} data={data} />}
+      {data && tab === "settings" && <SettingsTab key={JSON.stringify([data.settings, data.defaults])} clientId={clientId} data={data} />}
     </div>
   );
 }

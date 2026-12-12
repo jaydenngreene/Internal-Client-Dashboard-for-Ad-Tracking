@@ -144,6 +144,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   // Team page (agency level): handlers check admin themselves.
   '/team': 'skip',
   '/team/invites': 'skip',
+  '/team/onboarding-channel': 'skip',
   '/team/invites/:inviteId': 'skip',
   '/team/members/:userId': 'skip',
   '/jobs/status': 'skip',

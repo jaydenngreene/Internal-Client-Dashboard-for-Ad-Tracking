@@ -61,6 +61,17 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       plan: { cold, retargeting: rt },
       // Rejected ad sets the agent must redo before launch. Never skip one.
       redosOwed: await listRedosOwed(id),
+      // Volume mode: unread ads not yet relaunched. Each gets one more week in
+      // the next batch (same ad, relaunch_of) before it's done for good.
+      relaunchDue: (
+        await db.query<{ concept_id: string; launch_date: string }>(
+          `SELECT c.concept_id, c.launch_date::text AS launch_date FROM creative_concepts c
+           WHERE c.client_id = $1 AND c.result = 'unread'
+             AND NOT EXISTS (SELECT 1 FROM creative_concepts r WHERE r.client_id = c.client_id AND lower(r.relaunch_of) = lower(c.concept_id))
+           ORDER BY c.launch_date`,
+          [id]
+        )
+      ).rows,
       angles,
       adsets,
       concepts,

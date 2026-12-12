@@ -181,13 +181,17 @@ export async function listConcepts(clientId: string) {
   const { rows } = await db.query<ConceptRow & Record<string, unknown>>(
     `SELECT c.*, c.watch_since::text AS watch_since, c.launch_date::text AS launch_date, a.name AS angle, s.name AS adset_name, s.status AS adset_status,
             COALESCE(r.spend, 0) AS spend, COALESCE(r.impressions, 0) AS impressions, COALESCE(r.link_clicks, 0) AS link_clicks,
-            COALESCE(r.add_to_carts, 0) AS add_to_carts, COALESCE(r.purchases, 0) AS purchases, COALESCE(r.revenue, 0) AS revenue
+            COALESCE(r.add_to_carts, 0) AS add_to_carts, COALESCE(r.purchases, 0) AS purchases, COALESCE(r.revenue, 0) AS revenue,
+            COALESCE(r.recent_spend, 0) AS recent_spend, COALESCE(r.recent_purchases, 0) AS recent_purchases, COALESCE(r.recent_revenue, 0) AS recent_revenue
      FROM creative_concepts c
      LEFT JOIN creative_angles a ON a.id = c.angle_id
      LEFT JOIN creative_adsets s ON s.id = c.adset_id
      LEFT JOIN LATERAL (
        SELECT SUM(spend) AS spend, SUM(impressions) AS impressions, SUM(link_clicks) AS link_clicks,
-              SUM(add_to_carts) AS add_to_carts, SUM(platform_purchases) AS purchases, SUM(platform_purchase_value) AS revenue
+              SUM(add_to_carts) AS add_to_carts, SUM(platform_purchases) AS purchases, SUM(platform_purchase_value) AS revenue,
+              SUM(spend) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_spend,
+              SUM(platform_purchases) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_purchases,
+              SUM(platform_purchase_value) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_revenue
        FROM ad_costs ac
        WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads'
          AND (ac.ad_id = c.meta_ad_id OR (c.meta_ad_id IS NULL AND LOWER(ac.ad_name) = LOWER(c.concept_id)))
@@ -208,6 +212,7 @@ export async function listConcepts(clientId: string) {
       add_to_carts: Number(r.add_to_carts),
       purchases,
       revenue: Number(r.revenue),
+      recent: { spend: Number(r.recent_spend), purchases: Number(r.recent_purchases), revenue: Number(r.recent_revenue) },
       link_ctr: linkCtr({ linkClicks: clicks, impressions: Number(r.impressions) }),
       cpc: clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : null,
       cpm: Number(r.impressions) > 0 ? Math.round((spend / Number(r.impressions)) * 100000) / 100 : null,
@@ -240,7 +245,7 @@ export function judgeAll(
       decision: judge(
         {
           spend: c.spend, purchases: c.purchases, revenue: c.revenue, impressions: c.impressions, linkClicks: c.link_clicks,
-          addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null, launchDate: c.launch_date ?? null,
+          addToCarts: c.add_to_carts, watchSince: c.watch_since ?? null, launchDate: c.launch_date ?? null, recent: c.recent,
         },
         { targetCpa: bar.targetCpa, targetRoas: bar.targetRoas, medianLinkCtr: medians[g], today, mode: bar.mode }
       ),

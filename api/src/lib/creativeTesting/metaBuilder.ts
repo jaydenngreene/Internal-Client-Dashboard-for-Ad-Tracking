@@ -230,7 +230,16 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
   const { rows: srows } = await db.query<Record<string, any>>(`SELECT * FROM creative_settings WHERE client_id = $1`, [clientId])
   const s = srows[0]
   if (!s) throw new MetaError('Creative testing is not set up for this client.', null, false)
-  if (!s.pixel_id) throw new MetaError('No pixel set for creative tests (Creative settings > pixel). Set it once, then retry.', null, false)
+  // The pixel from Integrations > Facebook Conversions API unless one is set here.
+  let pixelId: string | null = s.pixel_id
+  if (!pixelId) {
+    const { rows: capi } = await db.query<{ pixel_id: string | null }>(
+      `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_capi' LIMIT 1`,
+      [clientId]
+    )
+    pixelId = capi[0]?.pixel_id ?? null
+  }
+  if (!pixelId) throw new MetaError('No Meta pixel: add it in Integrations > Facebook Conversions API (or Creative settings), then retry.', null, false)
 
   let pageId: string | null = s.page_id
   let instagramId: string | null = s.instagram_actor_id
@@ -249,7 +258,7 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
   const tagProblems = checkUrlTags(urlTags)
   if (tagProblems.length) throw new MetaError(`Link tags in Creative settings are wrong: ${tagProblems.join('; ')}.`, null, false)
   return {
-    token: cfg.access_token, account, pixelId: s.pixel_id, pageId, instagramId,
+    token: cfg.access_token, account, pixelId, pageId, instagramId,
     countries: s.countries?.length ? s.countries : ['US'], minAge: Number(s.min_age ?? 18), urlTags,
   }
 }
@@ -302,7 +311,8 @@ export interface BuildResult {
 export async function buildAdset(adsetId: string): Promise<BuildResult> {
   // Claim it, so two runs never build the same ad set.
   const claim = await db.query(
-    `UPDATE creative_adsets SET status = 'building', error = NULL WHERE id = $1 AND status = 'approved' RETURNING client_id`,
+    `UPDATE creative_adsets SET status = 'building', error = NULL WHERE id = $1 AND status = 'approved'
+       AND EXISTS (SELECT 1 FROM creative_settings cs WHERE cs.client_id = creative_adsets.client_id AND cs.enabled) RETURNING client_id`,
     [adsetId]
   )
   if (!claim.rowCount) return { adsetId, status: 'skipped', built: [], failed: [] }
@@ -382,7 +392,11 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
 
 /** Every approved ad set, oldest launch first (scheduler + right after an Approve). */
 export async function buildApproved(): Promise<BuildResult[]> {
-  const { rows } = await db.query<{ id: string }>(`SELECT id FROM creative_adsets WHERE status = 'approved' ORDER BY launch_date, created_at LIMIT 20`)
+  // Only clients with creative testing on: an approved ad set waits while it's off.
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT a.id FROM creative_adsets a JOIN creative_settings s ON s.client_id = a.client_id AND s.enabled
+     WHERE a.status = 'approved' ORDER BY a.launch_date, a.created_at LIMIT 20`
+  )
   const out: BuildResult[] = []
   for (const r of rows) out.push(await buildAdset(r.id))
   return out

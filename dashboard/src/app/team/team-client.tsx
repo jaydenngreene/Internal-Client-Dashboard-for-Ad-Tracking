@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cancelTeamInvite,
+  buildOnboardingChannel,
   getTeam,
   inviteTeamMember,
   removeTeamMember,
@@ -14,7 +15,7 @@ import {
   type TeamMember,
 } from "@/lib/api";
 import { SettingsCard } from "@/components/settings-ui";
-import { UserPlus, Users2, MailOpen } from "lucide-react";
+import { UserPlus, Users2, MailOpen, BookOpen, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -286,6 +287,57 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
   );
 }
 
+function OnboardingChannelCard() {
+  const [files, setFiles] = useState<File[]>([]);
+  const build = useMutation({ mutationFn: () => buildOnboardingChannel(files), onSuccess: () => setFiles([]) });
+  return (
+    <SettingsCard
+      icon={BookOpen}
+      title="Employee onboarding channel"
+      description="Builds the private #gcg-employee-onboarding Slack channel with a description, a pinned index of every SOP (what it is and when to use it) and the SOP files. Pick the files from E:\GCG Internal Docs\SOPs. Run it again to post new or updated SOPs."
+      footer={
+        <>
+          {build.isSuccess && (
+            <p className="mr-auto text-xs text-status-good">
+              #{build.data.channel} {build.data.status === "created" ? "created" : "updated"}, {build.data.posted} file
+              {build.data.posted === 1 ? "" : "s"} posted.
+            </p>
+          )}
+          {build.isError && <p className="mr-auto text-xs text-status-critical">{(build.error as Error).message}</p>}
+          <input
+            id="sop-files"
+            type="file"
+            multiple
+            accept=".docx,.md,.pdf"
+            className="hidden"
+            onChange={(e) => {
+              setFiles(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <Button size="sm" variant="outline" onClick={() => document.getElementById("sop-files")?.click()}>
+            <Upload />
+            {files.length ? `${files.length} file${files.length === 1 ? "" : "s"} picked` : "Pick SOP files"}
+          </Button>
+          <Button size="sm" disabled={!files.length || build.isPending} onClick={() => build.mutate()}>
+            {build.isPending ? "Building…" : "Build channel & post"}
+          </Button>
+        </>
+      }
+    >
+      {files.length > 0 ? (
+        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {files.map((f) => (
+            <li key={f.name} className="font-mono">
+              {f.name}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </SettingsCard>
+  );
+}
+
 export function TeamClient() {
   const queryClient = useQueryClient();
   const { data: team, isLoading, error } = useQuery({ queryKey: ["team"], queryFn: getTeam });
@@ -377,6 +429,7 @@ export function TeamClient() {
           )}
 
           {team.can_manage && <InviteForm team={team} />}
+          {team.can_manage && <OnboardingChannelCard />}
         </>
       )}
     </div>

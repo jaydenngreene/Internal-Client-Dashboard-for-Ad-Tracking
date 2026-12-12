@@ -15,6 +15,8 @@ export interface AdResult {
   watchSince: string | null
   /** Launch date, for volume mode's end-of-week "unread" call. */
   launchDate?: string | null
+  /** The last 3 days only: a winner must still be hitting the bar now. */
+  recent?: { spend: number; purchases: number; revenue: number }
 }
 
 export interface Bar {
@@ -33,6 +35,10 @@ export const WATCH_DAYS = 3
 export const EARLY_KILL_CTR_GAP = 0.3 // 30% below the median
 export const KILL_CPA_OVER = 0.5 // 50% over target
 export const WATCH_CPA_OVER = 0.2 // 20% over target
+/** Purchases a winner needs (2026-12-11, Jayden: 2 can be luck). */
+export const MIN_WINNER_PURCHASES = 3
+/** Days in the "still hitting it now" check. */
+export const RECENT_DAYS = 3
 
 export const linkCtr = (r: Pick<AdResult, 'linkClicks' | 'impressions'>) => (r.impressions > 0 ? (r.linkClicks / r.impressions) * 100 : null)
 
@@ -75,8 +81,25 @@ export function judge(r: AdResult, bar: Bar): Decision {
 
   const hitsCpa = cpa !== null && cpa <= bar.targetCpa
   const hitsRoas = bar.targetRoas !== null && roas !== null && roas >= bar.targetRoas
-  if (r.purchases >= 2 && (hitsCpa || hitsRoas)) {
-    return { verdict: 'winner', reason: `${r.purchases} purchases at ${money(cpa!)} CPA${roas !== null ? ` (${roas.toFixed(2)} ROAS)` : ''} on ${money(r.spend)} spend.` }
+  if (r.purchases >= MIN_WINNER_PURCHASES && (hitsCpa || hitsRoas)) {
+    // Started hot but fading? With enough recent spend to read (1x target
+    // CPA), the last 3 days must still hit the bar, or it stays on Watch.
+    const rec = r.recent
+    if (rec && rec.spend >= bar.targetCpa) {
+      const recCpa = rec.purchases > 0 ? rec.spend / rec.purchases : null
+      const recRoas = rec.spend > 0 ? rec.revenue / rec.spend : null
+      const recHits = (recCpa !== null && recCpa <= bar.targetCpa) || (bar.targetRoas !== null && recRoas !== null && recRoas >= bar.targetRoas)
+      if (!recHits) {
+        if (r.watchSince && daysBetween(r.watchSince, bar.today) >= WATCH_DAYS) {
+          return { verdict: 'kill', reason: `Started strong (${r.purchases} purchases at ${money(cpa!)} CPA) but the last ${RECENT_DAYS} days kept missing: ${money(rec.spend)} spent, ${rec.purchases} purchase(s)${recRoas !== null ? `, ${recRoas.toFixed(2)} ROAS` : ''}.` }
+        }
+        return {
+          verdict: 'watch',
+          reason: `Overall ${r.purchases} purchases at ${money(cpa!)} CPA${roas !== null ? ` (${roas.toFixed(2)} ROAS)` : ''}, but the last ${RECENT_DAYS} days slipped: ${money(rec.spend)} spent, ${rec.purchases} purchase(s)${recRoas !== null ? `, ${recRoas.toFixed(2)} ROAS` : ''}. Winner only if it holds up; decide in ${WATCH_DAYS} days.`,
+        }
+      }
+    }
+    return { verdict: 'winner', reason: `${r.purchases} purchases at ${money(cpa!)} CPA${roas !== null ? ` (${roas.toFixed(2)} ROAS)` : ''} on ${money(r.spend)} spend, and still hitting it in the last ${RECENT_DAYS} days.` }
   }
   if (r.purchases === 0) return { verdict: 'kill', reason: `Spent ${money(r.spend)} (2x+ target CPA) with 0 purchases.` }
   if (cpa! > bar.targetCpa * (1 + KILL_CPA_OVER)) {

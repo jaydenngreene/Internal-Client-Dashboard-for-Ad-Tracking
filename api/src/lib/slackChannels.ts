@@ -83,7 +83,7 @@ export async function ensureChannel(name: string, isPrivate: boolean, known?: Ch
 }
 
 /** Workspace owners/admins (always in client channels) and other bots worth inviting (GCG Ops). */
-async function teamAndBots(): Promise<{ admins: string[]; gcgOpsBot: string | null }> {
+export async function teamAndBots(): Promise<{ admins: string[]; gcgOpsBot: string | null }> {
   const admins: string[] = []
   let gcgOpsBot: string | null = null
   let cursor = ''
@@ -122,7 +122,7 @@ async function assignedSlackIds(clientId: string): Promise<string[]> {
   return ids
 }
 
-async function invite(channel: string, users: string[]) {
+export async function invite(channel: string, users: string[]) {
   const unique = [...new Set(users)].filter(Boolean)
   if (!unique.length) return
   try {

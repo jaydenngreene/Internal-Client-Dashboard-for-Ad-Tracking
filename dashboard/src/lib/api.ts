@@ -2667,10 +2667,13 @@ export interface CreativeTestingSettings {
   url_tags: string | null;
   scale_daily_budget: number | null;
   auto_pause_kills: boolean;
+  paused_at?: string | null;
 }
 
 export interface CreativeTestingData {
   settings: CreativeTestingSettings;
+  /** What Kado uses when a field is empty. */
+  defaults?: { pixel_id: string | null; url_tags: string };
   plan: {
     inputs: { targetCpa: number | null; testBudget: number | null; notes?: string[]; [k: string]: unknown };
     plan: {
@@ -2695,7 +2698,16 @@ export function getCreativeTesting(clientId: string): Promise<CreativeTestingDat
   return fetchJson<CreativeTestingData>(`/clients/${clientId}/creative-testing`);
 }
 
-export function updateCreativeTestingSettings(clientId: string, body: Partial<CreativeTestingSettings>): Promise<{ ok: true }> {
+export interface CreativeToggleResult {
+  enabled: boolean;
+  campaigns: { id: string; ok: boolean; error?: string }[];
+  shiftedDays: number;
+}
+
+export function updateCreativeTestingSettings(
+  clientId: string,
+  body: Partial<CreativeTestingSettings>
+): Promise<{ ok: true; toggle?: CreativeToggleResult | null }> {
   return sendJson(`/clients/${clientId}/creative-testing/settings`, "PATCH", body);
 }
 
@@ -2842,4 +2854,15 @@ export type SlackChannelStatus =
 /** Build (or find) the client's private gcg-<brand> and client-<brand> Slack channels. */
 export function buildSlackChannels(clientId: string): Promise<{ team: SlackChannelStatus; client: SlackChannelStatus; notes: string[] }> {
   return mutateJson(`/clients/${clientId}/slack-channels`, "POST");
+}
+
+/** Build #gcg-employee-onboarding and post the SOP files (index pinned at the top). */
+export function buildOnboardingChannel(files: File[]): Promise<{ channel: string; status: string; posted: number }> {
+  const formData = new FormData();
+  for (const f of files) formData.append("file", f, f.name);
+  return apiRequest(`${API_URL}/team/onboarding-channel`, { method: "POST", body: formData }).then(async (res) => {
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
+    return body;
+  });
 }

@@ -3,7 +3,8 @@ import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
 import { getPlan, getSettings, judgeAll, listAngles, listConcepts, listRedosOwed } from '../lib/creativeTesting/store'
 import { elementStats } from '../lib/creativeTesting/elements'
-import { checkUrlTags } from '../lib/creativeTesting/metaBuilder'
+import { checkUrlTags, STANDARD_URL_TAGS } from '../lib/creativeTesting/metaBuilder'
+import { setTestingEnabled } from '../lib/creativeTesting/toggle'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
@@ -22,10 +23,16 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
     const settings = await getSettings(id)
     const { rows: extra } = await db.query(
-      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id
+      `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at
        FROM creative_settings WHERE client_id = $1`,
       [id]
     )
+    // What Kado uses when a field is left empty, so the page can show it.
+    const { rows: capi } = await db.query<{ pixel_id: string | null }>(
+      `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform IN ('facebook_capi', 'facebook-capi') LIMIT 1`,
+      [id]
+    )
+    const defaults = { pixel_id: capi[0]?.pixel_id ?? null, url_tags: STANDARD_URL_TAGS }
     const cold = await getPlan(id, settings, 'COLD')
     const concepts = judgeAll(
       await listConcepts(id),
@@ -52,6 +59,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     }))
     return reply.send({
       settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true }) },
+      defaults,
       plan: cold,
       adsets,
       ads,
@@ -98,7 +106,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const b = req.body ?? {}
     const sets: Record<string, unknown> = {}
     const errors: string[] = []
-    if ('enabled' in b) sets.enabled = Boolean(b.enabled)
+    const toggleTo = 'enabled' in b ? Boolean(b.enabled) : null
     if ('auto_pause_kills' in b) sets.auto_pause_kills = Boolean(b.auto_pause_kills)
     if ('test_mode' in b) {
       if (b.test_mode === 'standard' || b.test_mode === 'volume') sets.test_mode = b.test_mode
@@ -129,12 +137,13 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     }
     if (errors.length) return reply.code(422).send({ error: errors.join('. '), errors })
     const keys = Object.keys(sets)
-    if (!keys.length) return reply.code(400).send({ error: 'Nothing to change' })
-    await db.query(
+    if (!keys.length && toggleTo === null) return reply.code(400).send({ error: 'Nothing to change' })
+    if (keys.length) await db.query(
       `INSERT INTO creative_settings (client_id, ${keys.join(', ')}) VALUES ($1, ${keys.map((_, i) => `$${i + 2}`).join(', ')})
        ON CONFLICT (client_id) DO UPDATE SET ${keys.map((k) => `${k} = EXCLUDED.${k}`).join(', ')}, updated_at = NOW()`,
       [req.params.id, ...keys.map((k) => sets[k])]
     )
-    return reply.send({ ok: true })
+    const toggle = toggleTo === null ? null : await setTestingEnabled(req.params.id, toggleTo)
+    return reply.send({ ok: true, toggle })
   })
 }

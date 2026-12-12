@@ -118,8 +118,9 @@ describe('Step 6: kill, watch, graduate', () => {
     expect(judge(r({ spend: 60, addToCarts: 3 }), bar).verdict).toBe('kill')
     expect(judge(r({ spend: 92, purchases: 2 }), bar).verdict).toBe('kill') // $46 CPA
   })
-  it('crowns 2+ purchases at or under target CPA', () => {
-    expect(judge(r({ spend: 60, purchases: 2 }), bar).verdict).toBe('winner')
+  it('crowns 3+ purchases at or under target CPA', () => {
+    expect(judge(r({ spend: 90, purchases: 3 }), bar).verdict).toBe('winner')
+    expect(judge(r({ spend: 60, purchases: 2 }), bar).verdict).toBe('watch') // on target, but 2 can be luck
     expect(judge(r({ spend: 60, purchases: 1 }), bar).verdict).toBe('kill') // 1 purchase = $60 CPA, 100% over
     expect(judge(r({ spend: 66, purchases: 2, revenue: 0 }), bar).verdict).toBe('watch') // $33 CPA: close, not a winner
   })
@@ -129,7 +130,17 @@ describe('Step 6: kill, watch, graduate', () => {
     expect(judge(r({ spend: 70, purchases: 2, watchSince: '2026-12-18' }), bar).verdict).toBe('watch')
   })
   it('accepts ROAS at or over target instead of CPA', () => {
-    expect(judge(r({ spend: 70, purchases: 2, revenue: 210 }), { ...bar, targetRoas: 3 }).verdict).toBe('winner')
+    expect(judge(r({ spend: 100, purchases: 3, revenue: 300 }), { ...bar, targetRoas: 3 }).verdict).toBe('winner')
+  })
+  it('a winner must still be hitting it in the last 3 days', () => {
+    // Hot start, then 3 days at $40 spent and 0 purchases: Watch, not Winner.
+    const fading = r({ spend: 90, purchases: 3, recent: { spend: 40, purchases: 0, revenue: 0 } })
+    expect(judge(fading, bar).verdict).toBe('watch')
+    expect(judge({ ...fading, watchSince: '2026-12-17' }, bar).verdict).toBe('kill')
+    // Still on target lately: Winner.
+    expect(judge(r({ spend: 90, purchases: 3, recent: { spend: 40, purchases: 2, revenue: 120 } }), bar).verdict).toBe('winner')
+    // Too little recent spend to read: judged on the whole test.
+    expect(judge(r({ spend: 90, purchases: 3, recent: { spend: 10, purchases: 0, revenue: 0 } }), bar).verdict).toBe('winner')
   })
   it('median', () => {
     expect(median([3, 1, 2])).toBe(2)

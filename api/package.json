@@ -10,6 +10,7 @@
     "sync:ad-costs": "node -r tsx/cjs src/jobs/adCosts/run.ts",
     "refresh:ltv": "node -r tsx/cjs src/jobs/ltv/run.ts",
     "sync:audiences": "node -r tsx/cjs src/jobs/audienceSync/run.ts",
+    "archive-creatives": "node -r tsx/cjs scripts/archiveCreatives.ts",
     "test": "vitest run"
   },
   "dependencies": {

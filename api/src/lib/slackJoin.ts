@@ -2,43 +2,26 @@ import { db } from '../db'
 import { ensureIcaRun } from './ica/pipeline'
 import { slackCall } from './slackChannels'
 import { testingProfile } from './creativeTesting/businessType'
+import { accessItemDefs, brandName, KICKOFF_URL, welcomeIntro } from './setupSlack/render'
+import { postWelcome } from './setupSlack/run'
 
 // Client joins their #client- channel (2026-12-11). The account lead invites
 // the client as a guest by hand (Slack has no guest-invite API on Pro). When
-// they land, Kado posts one welcome that tags them: 1. their ICA form, 2. the
-// kickoff booking link, 3. the access checklist for their business type, then
+// they land, Kado posts one welcome that tags them, with their setup
+// checklist as real Slack checkboxes (setupSlack/): 1. their ICA form, 2. the
+// kickoff booking link, 3. the access items for their business type, then
 // who to add: only the account owner (his access email and GCG's Meta
-// Business ID). He gives the rest of the team access himself.
+// Business ID). He gives the rest of the team access himself. The welcome
+// becomes the live checklist that carries over each weekday at 10 AM ET.
 // Only in #client- channels Kado made itself (GCG Ops posts its own in the
 // ones it made at "Contract Signed"), only for guests or people from another
 // workspace (never GCG staff), and once per person per channel.
 
-/** GHL calendar "GCG Onboarding Call" (same link the GCG Ops bot sends). */
-export const KICKOFF_URL = 'https://api.leadconnectorhq.com/widget/bookings/partnerwithgcg-onboarding'
+export { KICKOFF_URL } from './setupSlack/render'
 
-/** What we need access to, by the client's business type (clients.niche). */
+/** What we need access to, by the client's business type (clients.niche). Same lines as the Slack checklist. */
 export function accessChecklist(niche: string | null | undefined): string[] {
-  const type = testingProfile(niche).type
-  const meta = '*Meta:* partner access to your Business Manager with full control (ad account, pixel, page, Instagram)'
-  const ga4 = "*Google Analytics (GA4):* editor access if it's set up. If not, we'll set it up."
-  if (type === 'ecommerce' || type === 'other') {
-    return [
-      '*Shopify:* add us as a collaborator (Settings, Users and permissions, Collaborators)',
-      meta.replace('Instagram)', 'Instagram, catalog)'),
-      '*Klaviyo:* invite us as an admin user (Settings, Users). Using a different email tool? Let us know.',
-      ga4,
-      '*TikTok Shop:* seller center access, if you have a shop',
-      '*Brand assets:* a shared folder with your logo, fonts, brand guide and product photos',
-    ]
-  }
-  const crm = '*CRM (GoHighLevel or yours):* a user login for GCG, so we can see which leads show up, book and buy'
-  const site =
-    type === 'info_product'
-      ? '*Funnel and checkout:* access to your landing pages, booking calendar and checkout (ClickFunnels, GHL, Kajabi, Stripe or whatever you use)'
-      : '*Website:* access to your site or landing pages (WordPress, Webflow, GHL or whatever you use)'
-  const out = [meta, crm, site, '*Google Ads:* admin access, if you run Google ads', ga4, '*Brand assets:* a shared folder with your logo, photos, past ads and any reviews or testimonials']
-  if (type === 'call') out.splice(3, 0, '*Google Business Profile:* manager access, so we can track calls and reviews')
-  return out
+  return accessItemDefs(niche).map((d) => d.text)
 }
 
 /**
@@ -139,17 +122,20 @@ export async function onMemberJoined(event: { user?: string; channel?: string })
     [c.client_id, user]
   )
   if (!rowCount) return 'skipped'
-  const raw = c.name.trim()
-  const brand = raw !== raw.toLowerCase() ? raw : raw.length <= 4 ? raw.toUpperCase() : raw.replace(/\b\w/g, (x) => x.toUpperCase())
+  const brand = brandName(c.name)
   const first = u.profile?.first_name || (u.profile?.real_name ?? '').split(' ')[0] || ''
   const ica = await ensureIcaRun(c.client_id)
     .then((r) => r.url)
     .catch(() => null)
   const owner = await clientOwnerAccess(c.client_id).catch(() => null)
-  await slackCall('chat.postMessage', {
+  await postWelcome({
+    clientId: c.client_id,
     channel,
-    text: joinMessage(user, first, brand, accessChecklist(c.niche), ica, owner, c.niche),
-    unfurl_links: false,
+    intro: welcomeIntro(user, first, brand),
+    // Notification and fallback text: the same steps in plain words.
+    fallback: joinMessage(user, first, brand, accessChecklist(c.niche), ica, owner, c.niche),
+    icaUrl: ica,
+    whoToAdd: owner ? whoToAddLine(owner, c.niche) : null,
   })
   return 'posted'
 }

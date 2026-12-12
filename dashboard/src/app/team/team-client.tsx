@@ -395,7 +395,8 @@ function OnboardingChannelCard() {
           {build.isSuccess && (
             <p className="mr-auto text-xs text-status-good">
               #{build.data.channel} {build.data.status === "created" ? "created" : "updated"}, {build.data.posted} file
-              {build.data.posted === 1 ? "" : "s"} posted.
+              {build.data.posted === 1 ? "" : "s"} posted
+              {build.data.replaced ? `, ${build.data.replaced} old post${build.data.replaced === 1 ? "" : "s"} removed` : ""}.
             </p>
           )}
           {build.isError && <p className="mr-auto text-xs text-status-critical">{(build.error as Error).message}</p>}
@@ -420,8 +421,9 @@ function OnboardingChannelCard() {
         </>
       }
     >
+      <p className="text-xs text-muted-foreground">Posting replaces the SOPs Kado posted before.</p>
       {files.length > 0 ? (
-        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <ul className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
           {files.map((f) => (
             <li key={f.name} className="font-mono">
               {f.name}

@@ -6,6 +6,8 @@ const ensureIcaRun = vi.fn()
 vi.mock('../../db', () => ({ db: { query: (...a: unknown[]) => query(...a) } }))
 vi.mock('../slackChannels', () => ({ slackCall: (...a: unknown[]) => slackCall(...a) }))
 vi.mock('../ica/pipeline', () => ({ ensureIcaRun: (...a: unknown[]) => ensureIcaRun(...a) }))
+const postWelcome = vi.fn()
+vi.mock('../setupSlack/run', () => ({ postWelcome: (...a: unknown[]) => postWelcome(...a) }))
 
 import { accessChecklist, joinMessage, onMemberJoined, ownerAccess, whoToAddLine } from '../slackJoin'
 
@@ -58,6 +60,7 @@ describe('onMemberJoined', () => {
     query.mockReset()
     slackCall.mockReset()
     ensureIcaRun.mockReset()
+    postWelcome.mockReset()
   })
   const clientRow = { rows: [{ client_id: 'c1', name: 'oko', niche: 'ecommerce', joined: [] }] }
 
@@ -70,7 +73,7 @@ describe('onMemberJoined', () => {
     )
     expect(await onMemberJoined({ user: 'U_STAFF', channel: 'C1' })).toBe('skipped')
     expect(query).toHaveBeenCalledTimes(1) // never claimed
-    expect(slackCall).not.toHaveBeenCalledWith('chat.postMessage', expect.anything())
+    expect(postWelcome).not.toHaveBeenCalled()
     expect(ensureIcaRun).not.toHaveBeenCalled()
   })
 
@@ -88,10 +91,12 @@ describe('onMemberJoined', () => {
           : { ok: true }
     )
     expect(await onMemberJoined({ user: 'U_GUEST', channel: 'C1' })).toBe('posted')
-    const post = slackCall.mock.calls.find((c) => c[0] === 'chat.postMessage')![1] as { text: string }
-    expect(post.text).toContain('OKO')
-    expect(post.text).toContain('1. <https://k/ica/t|')
-    expect(post.text).toContain('Meta partner access with Business ID 111222333, and lead@example.com for Shopify')
-    expect(post.text).not.toContain('(Owner)')
+    const post = postWelcome.mock.calls[0][0] as { clientId: string; channel: string; fallback: string; intro: string; icaUrl: string; whoToAdd: string }
+    expect(post).toMatchObject({ clientId: 'c1', channel: 'C1', icaUrl: 'https://k/ica/t' })
+    expect(post.intro).toContain('<@U_GUEST>')
+    expect(post.intro).toContain('OKO')
+    expect(post.fallback).toContain('1. <https://k/ica/t|')
+    expect(post.whoToAdd).toContain('Meta partner access with Business ID 111222333, and lead@example.com for Shopify')
+    expect(post.fallback).not.toContain('(Owner)')
   })
 })

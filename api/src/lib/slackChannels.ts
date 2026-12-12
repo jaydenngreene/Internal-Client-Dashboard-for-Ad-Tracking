@@ -204,8 +204,8 @@ export async function findChannelId(name: string): Promise<string | null> {
   return hit && hit.is_member ? hit.id : null
 }
 
-/** Upload a file into a channel (Kado app needs files:write and must be in the channel). */
-export async function uploadFile(channelId: string, filename: string, title: string, data: Buffer, comment?: string): Promise<void> {
+/** Upload a file into a channel (Kado app needs files:write and must be in the channel). Returns the Slack file id. */
+export async function uploadFile(channelId: string, filename: string, title: string, data: Buffer, comment?: string): Promise<string> {
   const token = process.env.KADO_SLACK_BOT_TOKEN
   if (!token) throw new SlackError('files.upload', 'KADO_SLACK_BOT_TOKEN not set')
   const url = await slackCall('files.getUploadURLExternal', { filename, length: String(data.length) }, true)
@@ -216,6 +216,7 @@ export async function uploadFile(channelId: string, filename: string, title: str
     channel_id: channelId,
     ...(comment ? { initial_comment: comment } : {}),
   })
+  return String(url.file_id)
 }
 
 const mentionCache = new Map<string, { text: string; at: number }>()

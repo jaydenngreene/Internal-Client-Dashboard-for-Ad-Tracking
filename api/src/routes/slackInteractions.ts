@@ -9,6 +9,8 @@ import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
 import { openVideoAdForm, refreshVideoAdForm, submitVideoAd } from '../lib/videoAds/flow'
+import { decodeChecklistAction, isChecklistAction } from '../lib/setupSlack/render'
+import { handleChecklistAction, onSetupChanged } from '../lib/setupSlack/run'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -172,6 +174,25 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         const view = { ...payload.view, state: { values: (payload.view.state?.values ?? {}) as ViewState } }
         setImmediate(() => refreshVideoAdForm(view).catch((err) => console.error('[video-ad] refresh failed', err)))
       }
+      return reply.send()
+    }
+
+    // Setup checklists (lib/setupSlack): the client's list in #client-<brand>
+    // (a tick = "client says done") and the team's in #gcg-<brand> (ticks the
+    // Kado item; owner-only items need the account owner). Either way both
+    // live lists are redrawn from the database, which also undoes a refused tick.
+    if (isChecklistAction(payload.actions[0].action_id)) {
+      const a = decodeChecklistAction(payload.actions[0])
+      if (!a) return reply.send()
+      const channelId = payload.channel?.id ?? payload.container?.channel_id ?? ''
+      setImmediate(async () => {
+        const r = await handleChecklistAction(a, userId, channelId).catch((err) => {
+          console.error('[setup-slack] click failed', err)
+          return { ok: false as const, message: 'Kado hit an error saving that. Try again in a minute.' }
+        })
+        if (!r.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: r.message })
+        await onSetupChanged(a.clientId).catch((err) => console.error('[setup-slack] redraw failed', err))
+      })
       return reply.send()
     }
 

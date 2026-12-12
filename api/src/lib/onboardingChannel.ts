@@ -5,6 +5,12 @@ import { ensureChannel, invite, slackCall, SlackError, teamAndBots, uploadFile }
 // GCG SOP, labeled, with what it is and when to use it. The channel
 // description gives the rundown; an index message is pinned at the top and
 // each SOP file is posted under it. Run again to post new or updated SOPs.
+//
+// Re-posting replaces (2026-12-11): every message and file Kado posts here is
+// saved (onboarding_channel_posts, migration 092). Before posting a new set,
+// Kado deletes the ones it posted before (chat.delete / files.delete with its
+// own bot token), so the channel only ever holds one current set. Posts made
+// by people are never touched: only what Kado saved is deleted.
 
 export const ONBOARDING_CHANNEL = 'gcg-employee-onboarding'
 
@@ -77,7 +83,43 @@ async function teamSlackIds(userId: string): Promise<string[]> {
   return ids
 }
 
-export async function buildOnboardingChannel(userId: string, files: SopFile[]): Promise<{ channel: string; status: string; posted: number }> {
+async function recordPost(channelId: string, kind: 'message' | 'file', ref: string): Promise<void> {
+  if (!ref || ref === 'undefined') return
+  await db.query(`INSERT INTO onboarding_channel_posts (channel_id, kind, ref) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [channelId, kind, ref])
+}
+
+/** Already gone in Slack: fine, forget it. */
+const GONE = new Set(['message_not_found', 'file_not_found', 'file_deleted', 'channel_not_found'])
+
+/**
+ * Deletes the SOP messages and files Kado posted here before. Only rows Kado
+ * saved itself are deleted. A post Slack won't delete stays saved, so the next
+ * run tries again.
+ */
+export async function deletePreviousPosts(channelId: string): Promise<{ deleted: number; failed: number }> {
+  const { rows } = await db.query<{ id: string; kind: 'message' | 'file'; ref: string }>(
+    `SELECT id, kind, ref FROM onboarding_channel_posts WHERE channel_id = $1 ORDER BY posted_at`,
+    [channelId]
+  )
+  let deleted = 0, failed = 0
+  for (const r of rows) {
+    try {
+      if (r.kind === 'file') await slackCall('files.delete', { file: r.ref })
+      else await slackCall('chat.delete', { channel: channelId, ts: r.ref })
+    } catch (err) {
+      if (!(err instanceof SlackError && GONE.has(err.slackError))) {
+        console.warn(`[onboarding] could not delete old ${r.kind} ${r.ref}`, err)
+        failed++
+        continue
+      }
+    }
+    await db.query(`DELETE FROM onboarding_channel_posts WHERE id = $1`, [r.id])
+    deleted++
+  }
+  return { deleted, failed }
+}
+
+export async function buildOnboardingChannel(userId: string, files: SopFile[]): Promise<{ channel: string; status: string; posted: number; replaced: number }> {
   const ch = await ensureChannel(ONBOARDING_CHANNEL, true)
   if (ch.status === 'needs_invite') throw new Error(`#${ONBOARDING_CHANNEL} already exists and Kado isn't in it. Invite the Kado app to the channel, then try again.`)
   if (ch.status === 'webhook') throw new Error('unexpected channel state')
@@ -86,8 +128,11 @@ export async function buildOnboardingChannel(userId: string, files: SopFile[]): 
   await slackCall('conversations.setPurpose', { channel: ch.id, purpose: PURPOSE }).catch(() => {})
   await slackCall('conversations.setTopic', { channel: ch.id, topic: TOPIC }).catch(() => {})
 
+  let replaced = 0
   if (files.length) {
+    replaced = (await deletePreviousPosts(ch.id)).deleted
     const msg = await slackCall('chat.postMessage', { channel: ch.id, text: sopIndexText(files), unfurl_links: false })
+    await recordPost(ch.id, 'message', String(msg.ts))
     try {
       await slackCall('pins.add', { channel: ch.id, timestamp: msg.ts })
     } catch (err) {
@@ -99,8 +144,9 @@ export async function buildOnboardingChannel(userId: string, files: SopFile[]): 
     for (const f of ordered) {
       const info = SOP_INFO[baseName(f.filename)]
       const kind = /\.md$/i.test(f.filename) ? 'Markdown, for Claude' : /\.docx$/i.test(f.filename) ? 'Word' : 'file'
-      await uploadFile(ch.id, f.filename, `${info?.title ?? baseName(f.filename).replace(/_/g, ' ')} (${kind})`, f.data)
+      const fileId = await uploadFile(ch.id, f.filename, `${info?.title ?? baseName(f.filename).replace(/_/g, ' ')} (${kind})`, f.data)
+      await recordPost(ch.id, 'file', fileId)
     }
   }
-  return { channel: ch.name, status: ch.status, posted: files.length }
+  return { channel: ch.name, status: ch.status, posted: files.length, replaced }
 }

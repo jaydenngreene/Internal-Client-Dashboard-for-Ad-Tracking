@@ -1,6 +1,7 @@
 import { db } from '../db'
 import { shopifyAuth } from '../jobs/shopifyAnalytics/run'
 import { getSlackConfig, postSlack } from './slackUpdates'
+import { BusinessType, testingProfile } from './creativeTesting/businessType'
 
 // Per-client setup checklist and connection health (2026-12-11).
 //
@@ -29,27 +30,36 @@ export interface SetupItemDef {
   health?: boolean
   /** Manual items only the account owner (Jayden) can tick (2026-12-11). */
   ownerOnly?: boolean
+  /** Only for these business types (clients.niche); every type when unset. */
+  types?: BusinessType[]
 }
+
+/** Shopify stores (and "other", which is treated as a store) vs. lead and call businesses. */
+export const STORE_TYPES: BusinessType[] = ['ecommerce', 'other']
+export const SERVICE_TYPES: BusinessType[] = ['info_product', 'call', 'lead_gen', 'saas']
 
 export const SETUP_ITEMS: SetupItemDef[] = [
   // Kickoff
   { key: 'onboarding_call', group: 'Kickoff', label: 'Onboarding call done', kind: 'manual', fix: 'Book it from the client channel (GHL onboarding calendar).' },
   { key: 'ica_questionnaire', group: 'Kickoff', label: 'ICA questionnaire filled out (same as the discovery questionnaire)', kind: 'manual', fix: 'Send the ICA questionnaire and save the answers to the client folder (context/ica.md).' },
   // Access the client grants
-  { key: 'access_shopify', group: 'Access', label: 'Shopify collaborator access', kind: 'manual', fix: 'Client adds GCG as a collaborator (Settings, Users and permissions, Collaborators).' },
+  { key: 'access_shopify', group: 'Access', label: 'Shopify collaborator access', kind: 'manual', fix: 'Client adds GCG as a collaborator (Settings, Users and permissions, Collaborators).', types: STORE_TYPES },
   { key: 'access_meta', group: 'Access', label: 'Meta Business Manager: partner access with full control (ad account, pixel, page, Instagram, catalog)', kind: 'manual', fix: 'Client shares each asset with GCG as a partner, with full control.' },
-  { key: 'access_klaviyo', group: 'Access', label: 'Klaviyo admin access', kind: 'manual', fix: 'Client invites GCG as an admin user (Settings, Users).', canSkip: true },
-  { key: 'access_tiktok_shop', group: 'Access', label: 'TikTok Shop seller center access', kind: 'manual', fix: 'Client adds GCG in TikTok Shop Seller Center (Account, User management).', canSkip: true },
+  { key: 'access_klaviyo', group: 'Access', label: 'Klaviyo admin access', kind: 'manual', fix: 'Client invites GCG as an admin user (Settings, Users).', canSkip: true, types: STORE_TYPES },
+  { key: 'access_tiktok_shop', group: 'Access', label: 'TikTok Shop seller center access', kind: 'manual', fix: 'Client adds GCG in TikTok Shop Seller Center (Account, User management).', canSkip: true, types: STORE_TYPES },
+  // Lead, call and info businesses (2026-12-11): CRM, site or funnel, Google Business Profile.
+  { key: 'access_crm', group: 'Access', label: 'CRM user login for GCG (GoHighLevel or theirs)', kind: 'manual', fix: 'Client adds a GCG user to their CRM so we can see which leads show up, book and buy.', types: SERVICE_TYPES },
+  { key: 'access_website', group: 'Access', label: 'Website or funnel access (landing pages, booking calendar, checkout)', kind: 'manual', fix: 'Client gives GCG access to their site or funnel builder (WordPress, Webflow, GHL, ClickFunnels, Kajabi, Stripe...).', types: SERVICE_TYPES },
+  { key: 'access_gbp', group: 'Access', label: 'Google Business Profile manager access', kind: 'manual', fix: 'Client adds GCG as a manager on their Google Business Profile.', canSkip: true, types: ['call'] },
   { key: 'access_google_ads', group: 'Access', label: 'Google Ads admin access', kind: 'manual', fix: 'Client adds GCG as an admin in Google Ads (Admin, Access and security).', canSkip: true },
   { key: 'access_tiktok_ads', group: 'Access', label: 'TikTok Ads Manager access', kind: 'manual', fix: 'Client adds GCG to their TikTok Business Center ad account.', canSkip: true },
   { key: 'brand_assets', group: 'Access', label: 'Brand assets shared (logo, fonts, brand guide, product photos)', kind: 'manual', fix: 'Client shares a folder with logo files, fonts, brand guide and product photos.' },
-  { key: 'product_samples', group: 'Access', label: 'Product samples sent for UGC', kind: 'manual', fix: 'Client ships samples to GCG or straight to the creators.', canSkip: true },
   { key: 'access_ga4', group: 'Access', label: 'Google Analytics (GA4) editor access', kind: 'manual', fix: 'Client adds GCG with editor access, or GCG sets GA4 up.', canSkip: true },
   // Kado connections (checked automatically)
   { key: 'meta_connected', group: 'Kado', label: 'Meta ad account connected to Kado', kind: 'auto', fix: 'Assign the ad account to the Kado system user in Business Manager, then add it in Kado Settings.', owner: 'Jayden (system user)' },
   { key: 'meta_spend', group: 'Kado', label: 'Meta spend syncing', kind: 'auto', health: true, fix: 'Check the ad account is still assigned to the Kado system user and the token works (Kado Settings, Facebook Ads).', owner: 'Jayden (system user)' },
-  { key: 'shopify_connected', group: 'Kado', label: 'Shopify orders reaching Kado', kind: 'auto', health: true, fix: 'Check the Shopify order webhooks in Kado Settings, Shopify.' },
-  { key: 'shopify_app', group: 'Kado', label: 'Kado Shopify app installed (read orders + read reports)', kind: 'auto', health: true, fix: 'Install the Kado app on the store with read_orders and read_reports, release the new version, and approve it on the store.', owner: 'Jayden or the store owner' },
+  { key: 'shopify_connected', group: 'Kado', label: 'Shopify orders reaching Kado', kind: 'auto', health: true, fix: 'Check the Shopify order webhooks in Kado Settings, Shopify.', types: STORE_TYPES },
+  { key: 'shopify_app', group: 'Kado', label: 'Kado Shopify app installed (read orders + read reports)', kind: 'auto', health: true, fix: 'Install the Kado app on the store with read_orders and read_reports, release the new version, and approve it on the store.', owner: 'Jayden or the store owner', types: STORE_TYPES },
   { key: 'kado_pixel', group: 'Kado', label: 'Kado pixel seeing visits', kind: 'auto', health: true, fix: 'Add the Kado pixel (Shopify Customer Events snippet) from Kado Settings.' },
   { key: 'klaviyo_connected', group: 'Kado', label: 'Klaviyo connected to Kado', kind: 'auto', fix: 'Add the Klaviyo private API key in Kado Settings.' },
   { key: 'slack_team', group: 'Kado', label: 'Team Slack channel hooked up (gcg-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
@@ -148,8 +158,10 @@ export async function refreshChecks(clientId: string): Promise<{ results: Record
     `SELECT check_key, ok, applies FROM client_health_state WHERE client_id = $1`, [clientId])
   const before = new Map(prev.map((p) => [p.check_key, p]))
   const broke: string[] = [], fixed: string[] = []
+  let changed = false
   for (const [key, r] of Object.entries(results)) {
     const p = before.get(key)
+    if (!p || p.ok !== r.ok || p.applies !== r.applies) changed = true
     const wasBad = p ? p.applies && !p.ok : false
     const isBad = r.applies && !r.ok
     if (BY_KEY.get(key)?.health) {
@@ -163,6 +175,12 @@ export async function refreshChecks(clientId: string): Promise<{ results: Record
          ok = EXCLUDED.ok, applies = EXCLUDED.applies, detail = EXCLUDED.detail, checked_at = NOW()`,
       [clientId, key, r.ok, r.applies, r.detail]
     )
+  }
+  // An auto item passed or broke: redraw the live Slack checklists right away.
+  if (changed) {
+    import('./setupSlack/run')
+      .then((m) => m.onSetupChanged(clientId))
+      .catch((err) => console.warn('[client-setup] Slack checklist redraw failed', err))
   }
   return { results, broke, fixed }
 }
@@ -200,27 +218,51 @@ export async function runHealthChecks(): Promise<{ clients: number; alerts: numb
   return { clients: clients.length, alerts }
 }
 
+export type SetupStatus = 'done' | 'todo' | 'not_needed' | 'not_yet' | 'client_done'
+
 export interface SetupItemView extends SetupItemDef {
-  status: 'done' | 'todo' | 'not_needed' | 'not_yet'
+  /**
+   * client_done (2026-12-11): the client ticked it in their Slack channel.
+   * It still counts as left until a GCG person confirms it.
+   */
+  status: SetupStatus
   detail: string | null
   doneBy: string | null
   doneAt: string | null
   checkedAt: string | null
 }
 
-/** The checklist as the dashboard shows it (uses stored check results; no live calls). */
-export async function getSetup(clientId: string): Promise<{ items: SetupItemView[]; left: number; total: number }> {
-  const [{ rows: manual }, { rows: health }] = await Promise.all([
-    db.query<{ item_key: string; status: 'done' | 'not_needed'; done_by: string | null; done_at: Date }>(
+/** The checklist items for one business type (clients.niche). */
+export function itemsFor(niche: string | null | undefined): SetupItemDef[] {
+  const type = testingProfile(niche).type
+  return SETUP_ITEMS.filter((i) => !i.types || i.types.includes(type))
+}
+
+export function setupItemDef(key: string): SetupItemDef | undefined {
+  return BY_KEY.get(key)
+}
+
+/** The checklist as the dashboard (and Slack) shows it (uses stored check results; no live calls). */
+export async function getSetup(clientId: string): Promise<{ items: SetupItemView[]; left: number; total: number; niche: string | null }> {
+  const [{ rows: manual }, { rows: health }, { rows: cl }] = await Promise.all([
+    db.query<{ item_key: string; status: 'done' | 'not_needed' | 'client_done'; done_by: string | null; done_at: Date }>(
       `SELECT item_key, status, done_by, done_at FROM client_setup_items WHERE client_id = $1`, [clientId]),
     db.query<{ check_key: string; ok: boolean; applies: boolean; detail: string | null; checked_at: Date }>(
       `SELECT check_key, ok, applies, detail, checked_at FROM client_health_state WHERE client_id = $1`, [clientId]),
+    db.query<{ niche: string | null; ica_submitted: Date | null }>(
+      `SELECT c.niche, (SELECT MAX(r.submitted_at) FROM ica_runs r WHERE r.client_id = c.id) AS ica_submitted FROM clients c WHERE c.id = $1`, [clientId]),
   ])
   const m = new Map(manual.map((r) => [r.item_key, r]))
   const h = new Map(health.map((r) => [r.check_key, r]))
-  const items: SetupItemView[] = SETUP_ITEMS.map((d) => {
+  const niche = cl[0]?.niche ?? null
+  const icaSubmitted = cl[0]?.ica_submitted ?? null
+  const items: SetupItemView[] = itemsFor(niche).map((d) => {
     if (d.kind === 'manual') {
       const r = m.get(d.key)
+      // The ICA ticks itself once the form is submitted.
+      if (d.key === 'ica_questionnaire' && icaSubmitted && r?.status !== 'done') {
+        return { ...d, status: 'done', detail: null, doneBy: 'ICA form', doneAt: new Date(icaSubmitted).toISOString(), checkedAt: null }
+      }
       return { ...d, status: r?.status ?? 'todo', detail: null, doneBy: r?.done_by ?? null, doneAt: r ? new Date(r.done_at).toISOString() : null, checkedAt: null }
     }
     const r = h.get(d.key)
@@ -228,7 +270,7 @@ export async function getSetup(clientId: string): Promise<{ items: SetupItemView
     return { ...d, status, detail: r?.detail ?? 'Not checked yet', doneBy: null, doneAt: null, checkedAt: r ? new Date(r.checked_at).toISOString() : null }
   })
   const counted = items.filter((i) => i.status !== 'not_yet' && i.status !== 'not_needed')
-  return { items, left: counted.filter((i) => i.status === 'todo').length, total: counted.length }
+  return { items, left: counted.filter((i) => i.status === 'todo' || i.status === 'client_done').length, total: counted.length, niche }
 }
 
 /** Items only the account owner can tick. */
@@ -236,7 +278,12 @@ export function isOwnerOnlyItem(key: string): boolean {
   return BY_KEY.get(key)?.ownerOnly === true
 }
 
-export async function setManualItem(clientId: string, key: string, status: 'done' | 'not_needed' | 'todo', by: string): Promise<boolean> {
+export async function setManualItem(
+  clientId: string,
+  key: string,
+  status: 'done' | 'not_needed' | 'todo' | 'client_done',
+  by: string
+): Promise<boolean> {
   const d = BY_KEY.get(key)
   if (!d || d.kind !== 'manual') return false
   if (status === 'not_needed' && !d.canSkip) return false

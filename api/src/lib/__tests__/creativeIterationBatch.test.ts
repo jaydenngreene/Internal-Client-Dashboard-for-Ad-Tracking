@@ -149,6 +149,25 @@ describe('the plan with one proven SCALE ad ($150/day, $30 CPA)', () => {
   })
 })
 
+describe("the plan's 30-day actual CPA counts the client's own conversion", () => {
+  const planSql = async () => {
+    const { db } = await import('../../db')
+    const calls = (db.query as unknown as { mock: { calls: [string][] } }).mock.calls.map((c) => c[0])
+    return calls.filter((q) => q.includes('AS spend30')).pop()!
+  }
+  it('purchases for ecommerce, leads for lead gen and local service, booked calls for info products', async () => {
+    const want: Record<string, string> = { ecommerce: 'platform_purchases', lead_gen: 'platform_leads', call: 'platform_leads', saas: 'platform_leads', info_product: 'platform_schedules' }
+    for (const [niche, col] of Object.entries(want)) {
+      state.niche = niche
+      await getPlan('c1', await getSettings('c1'), 'COLD')
+      const sql = await planSql()
+      expect(sql).toContain(`SUM(${col})`)
+      for (const other of Object.values(want).filter((c) => c !== col)) expect(sql).not.toContain(`SUM(${other})`)
+    }
+    state.niche = 'ecommerce'
+  })
+})
+
 describe('batch intake with iterations', () => {
   const batch = (o: Partial<BatchInput> = {}): BatchInput => ({
     launch_date: '2026-12-14', audience: 'COLD',

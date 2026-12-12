@@ -151,7 +151,7 @@ describe('naming', () => {
 
 describe('archiveClient', () => {
   it('downloads images and carousel cards into ads/static, videos into ads/video, and writes the index', async () => {
-    const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    const s = await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
     const meta = path.join(out, 'oko', 'creatives', 'ads')
 
     expect(s.ads).toBe(4)
@@ -193,9 +193,9 @@ describe('archiveClient', () => {
   })
 
   it('is idempotent: a rerun downloads nothing and keeps one row per ad', async () => {
-    await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
     const fetchedFirst = cdnFetches.length
-    const s2 = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    const s2 = await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
     expect(cdnFetches.length).toBe(fetchedFirst)
     expect(s2.downloaded).toBe(0)
     expect(s2.kadoDownloaded).toBe(0)
@@ -209,8 +209,8 @@ describe('archiveClient', () => {
   })
 
   it('keeps rows for older ads when a later run uses --since', async () => {
-    await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
-    const s = await core.archiveClient(CLIENT, { out, since: '2026-11-01', query: fakeQuery(), log })
+    await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
+    const s = await core.archiveClient(CLIENT, { out, since: '2026-11-01', floor: null, query: fakeQuery(), log })
     expect(s.ads).toBe(2)
     const rows = await core.readIndex(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))
     expect(rows.size).toBe(4)
@@ -226,7 +226,7 @@ describe('archiveClient', () => {
       }
       return new Response('nope', { status: 403 })
     }))
-    const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    const s = await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
     expect(s.failed).toBe(1)
     const dir = path.join(out, 'oko', 'creatives', 'ads', 'static')
     expect(existsSync(dir) ? await fs.readdir(dir) : []).toEqual([])
@@ -235,7 +235,7 @@ describe('archiveClient', () => {
   })
 
   it('without a Meta connection still saves the Kado test images', async () => {
-    const s = await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery({ connected: false }), log })
+    const s = await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery({ connected: false }), log })
     expect(s.notes[0]).toMatch(/No Meta ad account/)
     expect(s.kadoDownloaded).toBe(3) // nothing is known to be on Meta, so all of them
     expect(existsSync(path.join(out, 'oko', 'creatives', 'ads', '_meta_ads_index.csv'))).toBe(false)
@@ -244,18 +244,21 @@ describe('archiveClient', () => {
 
 describe('ours only and no duplicates', () => {
   it('only takes ads from the GCG start date on, and the later of start date and --since', async () => {
-    expect(core.effectiveSince('2026-10-15', null)).toBe('2026-10-15')
-    expect(core.effectiveSince('2026-10-15', '2026-11-01')).toBe('2026-11-01')
-    expect(core.effectiveSince('2026-10-15', '2026-09-01')).toBe('2026-10-15')
-    expect(core.effectiveSince(null, null)).toBe(null)
-    const s = await core.archiveClient({ ...CLIENT, gcg_start_date: '2026-11-01' }, { out, since: null, query: fakeQuery(), log })
+    expect(core.effectiveSince('2026-10-15', null, null)).toBe('2026-10-15')
+    expect(core.effectiveSince('2026-10-15', '2026-11-01', null)).toBe('2026-11-01')
+    expect(core.effectiveSince('2026-10-15', '2026-09-01', null)).toBe('2026-10-15')
+    expect(core.effectiveSince(null, null, null)).toBe(null)
+    // Going forward only: a current client's older ads are never archived.
+    expect(core.effectiveSince('2025-12-01', null)).toBe(core.ARCHIVE_FROM)
+    expect(core.effectiveSince('2027-02-01', null)).toBe('2027-02-01')
+    const s = await core.archiveClient({ ...CLIENT, gcg_start_date: '2026-11-01' }, { out, since: null, floor: null, query: fakeQuery(), log })
     expect(s.ads).toBe(2)
   })
   it('skips a file already saved by hand under another name', async () => {
     const dir = path.join(out, 'oko', 'creatives', 'ads', 'static')
     await fs.mkdir(dir, { recursive: true })
     await fs.writeFile(path.join(dir, 'my upload.png'), Buffer.from('bytes of /orig1.png'))
-    await core.archiveClient(CLIENT, { out, since: null, query: fakeQuery(), log })
+    await core.archiveClient(CLIENT, { out, since: null, floor: null, query: fakeQuery(), log })
     const files = await fs.readdir(dir)
     expect(files.filter((f) => f.includes('__A1'))).toEqual([])
   })
@@ -264,7 +267,7 @@ describe('ours only and no duplicates', () => {
       if (sql.includes('WHERE LOWER(name)')) return { rows: [{ ...CLIENT, gcg_start_date: null }] }
       return fakeQuery()(sql)
     })
-    const r = await core.runArchive({ target: 'OKO', all: false, since: null, out }, query, log)
+    const r = await core.runArchive({ target: 'OKO', all: false, since: null, floor: null, out }, query, log)
     expect(r).toEqual([])
     expect(logs.join('\n')).toMatch(/no GCG start date/)
   })
@@ -277,7 +280,7 @@ describe('runArchive', () => {
       if (sql.includes('FROM clients c')) return { rows: [CLIENT, { id: '22222222-2222-4333-8444-555555555555', name: 'Old Client' }] }
       return fakeQuery()(sql)
     })
-    const results = await core.runArchive({ target: null, all: true, since: null, out }, query, log)
+    const results = await core.runArchive({ target: null, all: true, since: null, floor: null, out }, query, log)
     expect(results.map((r: { client: string }) => r.client)).toEqual(['OKO'])
     expect(existsSync(path.join(out, 'old-client'))).toBe(false)
     expect(logs.join('\n')).toMatch(/Old Client: skipped/)
@@ -289,6 +292,6 @@ describe('runArchive', () => {
       if (sql.includes('FROM clients ORDER BY name')) return { rows: [{ id: 'x', name: 'Nothing But Buckets' }, { id: 'y', name: 'OKO' }] }
       return { rows: [] }
     })
-    expect(await core.findClients(query, { target: 'nothing-but-buckets', all: false, since: null, out })).toEqual([{ id: 'x', name: 'Nothing But Buckets' }])
+    expect(await core.findClients(query, { target: 'nothing-but-buckets', all: false, since: null, floor: null, out })).toEqual([{ id: 'x', name: 'Nothing But Buckets' }])
   })
 })

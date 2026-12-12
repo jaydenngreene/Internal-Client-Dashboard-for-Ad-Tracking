@@ -368,11 +368,16 @@ export interface ClientRow {
   gcg_start_date?: string | null
 }
 
-/** Ads we made: created on or after the GCG start date (and --since, if later). */
-export function effectiveSince(start: string | null | undefined, since: string | null): string | null {
-  const s = start ? String(start).slice(0, 10) : null
-  if (s && since) return s > since ? s : since
-  return s ?? since
+/**
+ * Archiving starts 2026-12-11 (Jayden): only ads made from then on are saved, never a
+ * current client's older ads. New clients start at their GCG start date.
+ */
+export const ARCHIVE_FROM = '2026-12-11'
+
+/** Ads we made going forward: the latest of ARCHIVE_FROM, the GCG start date and --since. */
+export function effectiveSince(start: string | null | undefined, since: string | null, floor: string | null = ARCHIVE_FROM): string | null {
+  const dates = [floor, start ? String(start).slice(0, 10) : null, since].filter((d): d is string => !!d)
+  return dates.length ? dates.sort().at(-1)! : null
 }
 
 /** Content hashes of the files already in a folder, so a file saved by hand under another name isn't saved twice. */
@@ -423,6 +428,8 @@ export interface Summary {
 export interface ArchiveOptions {
   out: string
   since: string | null
+  /** Earliest date ever archived (default ARCHIVE_FROM; tests pass null). */
+  floor?: string | null
   query: Query
   log?: Log
 }
@@ -447,7 +454,7 @@ export async function archiveClient(client: ClientRow, opts: ArchiveOptions): Pr
   const metaDir = path.join(creativesDir, 'ads')
   const staticDir = path.join(metaDir, 'static')
   const videoDir = path.join(metaDir, 'video')
-  const since = effectiveSince(client.gcg_start_date, opts.since)
+  const since = effectiveSince(client.gcg_start_date, opts.since, opts.floor === undefined ? ARCHIVE_FROM : opts.floor)
   const seen = { static: await folderHashes(staticDir), video: await folderHashes(videoDir) }
   const s: Summary = { client: client.name, folder, ads: 0, downloaded: 0, skipped: 0, failed: 0, videosWithoutSource: 0, kadoDownloaded: 0, kadoSkipped: 0, kadoFailed: 0, notes: [] }
   const metaAdIds = new Set<string>()
@@ -598,6 +605,7 @@ export interface Args {
   all: boolean
   since: string | null
   out: string
+  floor?: string | null
 }
 
 export const DEFAULT_OUT = 'E:\\Clients'
@@ -678,8 +686,8 @@ export async function runArchive(args: Args, query: Query, log: Log = console.lo
       log(`${c.name}: skipped, no GCG start date in Kado (Settings > General > Client profile), so Kado can't tell which ads are ours. Set it, or pass --since YYYY-MM-DD.`)
       continue
     }
-    log(`Archiving ${c.name} (ads created since ${effectiveSince(c.gcg_start_date, args.since)})...`)
-    const s = await archiveClient(c, { out: args.out, since: args.since, query, log })
+    log(`Archiving ${c.name} (ads created since ${effectiveSince(c.gcg_start_date, args.since, args.floor === undefined ? ARCHIVE_FROM : args.floor)})...`)
+    const s = await archiveClient(c, { out: args.out, since: args.since, floor: args.floor, query, log })
     results.push(s)
     log(formatSummary(s, args.out))
   }

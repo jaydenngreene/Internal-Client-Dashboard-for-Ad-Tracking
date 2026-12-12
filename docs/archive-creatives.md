@@ -44,7 +44,7 @@ E:\Clients\<client>\creatives\ads\        (the same folders ads are filed in by 
     <ad name>__<ad id>__video-thumb.jpg    thumbnail, when Meta won't give the video file
 ```
 
-- **Which ads: only ours.** Ads created on or after the client's GCG start date in Kado (Settings > General > Client profile). With `--since`, the later of the two dates. A client with no start date is skipped until one is set (or `--since` is given). Deleted ads can't be listed by Meta.
+- **Which ads: only ours, going forward.** Ads created on or after 2026-12-11 (`ARCHIVE_FROM`) and on or after the client's GCG start date in Kado (Settings > General > Client profile), whichever is later; with `--since`, the latest of the three. Older ads of current clients are never archived. A client with no start date is skipped until one is set (or `--since` is given). Deleted ads can't be listed by Meta.
 - **No duplicates.** A file whose content is already in the folder (saved by hand under another name) isn't saved again; its row says "already saved under another name".
 - **Client folders** follow a fixed map: OKO → `oko`, BlackB4U → `blackb4u`, Nothing But Buckets → `nothing-but-buckets`, DW Appeal → `dw-appeal`, IKO Sportswear → `iko-sportswear`. Any other name becomes a slug (`api/scripts/archiveCreatives/core.ts`, `CLIENT_FOLDER_MAP`).
 - **Images** come from the original upload (adimages) when Meta has one. Otherwise the script saves the creative's image URL.

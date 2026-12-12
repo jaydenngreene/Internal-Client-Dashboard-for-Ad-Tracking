@@ -77,7 +77,7 @@ describe('reading the ad', () => {
     expect(readCreative({ product_set_id: '9', object_story_spec: { template_data: { message: 'Come back', name: '{{product.name}}', link: 'https://x' } } })).toMatchObject({ ok: true, source: { kind: 'catalog', primary_text: 'Come back', ad_headline: '{{product.name}}', hashes: [] } })
   })
   it('refuses videos and carousels', () => {
-    for (const c of [{ video_id: '1' }, { object_story_spec: { link_data: { child_attachments: [{}] } } }, {}]) expect(readCreative(c).ok).toBe(false)
+    for (const c of [{ video_id: '1' }, { product_set_id: '9', object_story_spec: { template_data: { child_attachments: [{ static_card: true, video_id: '3' }] } } }, { object_story_spec: { link_data: { child_attachments: [{}] } } }, {}]) expect(readCreative(c).ok).toBe(false)
   })
 })
 

@@ -75,6 +75,7 @@ export function readCreative(creative: Record<string, any> | null | undefined): 
   if (spec.template_data) {
     const t = spec.template_data
     if (!c.product_set_id) return { ok: false, why: 'Meta did not return the product set for this catalog ad.' }
+    if ((t.child_attachments ?? []).some((k: { video_id?: string }) => k.video_id)) return { ok: false, why: 'Catalog ad with a video card. Kado only makes new versions of image ads.' }
     return {
       ok: true,
       source: { kind: 'catalog', hashes: [], url: null, primary_text: String(t.message ?? ''), ad_headline: String(t.name ?? t.child_attachments?.[0]?.name ?? ''), ad_description: String(t.description ?? ''), landing_url: String(t.link ?? '') },

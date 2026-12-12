@@ -41,6 +41,8 @@ export interface AdCostRow {
   // metrics the weekly review judges on. Facebook-only for now.
   link_clicks?: number | null
   add_to_carts?: number | null
+  // 3-second video plays (Meta "video_view"), for hook rate. Facebook-only.
+  video_3s_views?: number | null
 }
 
 // Ad Breakdown tab (2026-08-04) — one row per ad per day per single breakdown

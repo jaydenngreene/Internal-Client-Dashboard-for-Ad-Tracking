@@ -1,6 +1,49 @@
 import { db } from '../../db'
 import { AdCostRow, AdBreakdownRow } from './types'
 import { convertToBaseCurrency, getClientCurrency } from '../../lib/currency'
+import { DeliveryStatusRow, isLearningLimited } from './facebook'
+
+// Diagnostic alerts (2026-12-11, migration 089): latest Meta delivery state
+// per campaign / ad set. learning_limited_since keeps the first day an ad set
+// was seen Learning Limited, so "limited for 3+ days" survives the 6-hourly
+// refresh; it clears as soon as the ad set isn't limited.
+export async function upsertDeliveryStatus(clientId: string, rows: DeliveryStatusRow[]): Promise<void> {
+  for (const r of rows) {
+    await db.query(
+      `INSERT INTO meta_delivery_status
+         (client_id, level, entity_id, name, campaign_id, campaign_name, effective_status, learning_status,
+          learning_limited_since, uses_custom_audience, reach_7d, frequency_7d, impressions_7d, checked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::boolean THEN CURRENT_DATE END, $10, $11, $12, $13, NOW())
+       ON CONFLICT (client_id, level, entity_id) DO UPDATE SET
+         name                   = COALESCE(EXCLUDED.name, meta_delivery_status.name),
+         campaign_id            = COALESCE(EXCLUDED.campaign_id, meta_delivery_status.campaign_id),
+         campaign_name          = COALESCE(EXCLUDED.campaign_name, meta_delivery_status.campaign_name),
+         effective_status       = EXCLUDED.effective_status,
+         learning_status        = EXCLUDED.learning_status,
+         learning_limited_since = CASE WHEN $9::boolean THEN COALESCE(meta_delivery_status.learning_limited_since, CURRENT_DATE) END,
+         uses_custom_audience   = COALESCE(EXCLUDED.uses_custom_audience, meta_delivery_status.uses_custom_audience),
+         reach_7d               = EXCLUDED.reach_7d,
+         frequency_7d           = EXCLUDED.frequency_7d,
+         impressions_7d         = EXCLUDED.impressions_7d,
+         checked_at             = NOW()`,
+      [
+        clientId,
+        r.level,
+        r.entityId,
+        r.name,
+        r.campaignId,
+        r.campaignName,
+        r.effectiveStatus,
+        r.learningStatus,
+        r.level === 'adset' && r.effectiveStatus === 'ACTIVE' && isLearningLimited(r.learningStatus),
+        r.usesCustomAudience,
+        r.reach7d,
+        r.frequency7d,
+        r.impressions7d,
+      ]
+    )
+  }
+}
 
 // Step 48 — an ad account has one fixed currency; declared by the user per
 // integration (Settings), not detected dynamically per-request (would mean a
@@ -36,8 +79,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
           creative_thumbnail_url, creative_asset_url, creative_type,
           creative_headline, creative_primary_text, creative_description, creative_landing_page_url,
           video_plays, video_p25_watched, video_p50_watched, video_p75_watched, video_p100_watched, frequency,
-          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules, video_3s_views)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
        ON CONFLICT (client_id, platform, ad_id, date)
        DO UPDATE SET
          campaign_id               = EXCLUDED.campaign_id,
@@ -66,7 +109,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
          link_clicks               = EXCLUDED.link_clicks,
          add_to_carts              = EXCLUDED.add_to_carts,
          platform_leads            = EXCLUDED.platform_leads,
-         platform_schedules        = EXCLUDED.platform_schedules`,
+         platform_schedules        = EXCLUDED.platform_schedules,
+         video_3s_views            = EXCLUDED.video_3s_views`,
       [
         clientId,
         platform,
@@ -99,6 +143,7 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
         row.add_to_carts ?? null,
         row.platform_leads ?? null,
         row.platform_schedules ?? null,
+        row.video_3s_views ?? null,
       ]
     )
   }

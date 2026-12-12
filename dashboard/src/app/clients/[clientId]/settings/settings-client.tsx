@@ -40,6 +40,7 @@ import {
   getRecommendationTarget,
   updateClientCurrency,
   updateReportSchedule,
+  updateDiagnosticAlerts,
   updateClientBranding,
   updateBudgetTarget,
   updateRevenueGoal,
@@ -687,6 +688,10 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
     onSuccess: invalidateClient,
   });
   const slackTestMutation = useMutation({ mutationFn: () => sendSlackUpdateTest(clientId) });
+  const diagnosticMutation = useMutation({
+    mutationFn: (on: boolean) => updateDiagnosticAlerts(clientId, on),
+    onSuccess: invalidateClient,
+  });
 
   return (
     <SettingsCard icon={Mail} title="Reports & updates" description="Scheduled summaries for you and the client.">
@@ -719,6 +724,24 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
           </Button>
           {slackTestMutation.isSuccess && <p className="text-xs text-status-good">Sent. Check the team channel.</p>}
           <SaveNote error={slackTestMutation.error} />
+        </SettingRow>
+        <SettingRow
+          label="Ad account checks"
+          description="Daily at 8 AM (client's timezone) in the team channel: creative fatigue, CPM jumps, Learning Limited ad sets, weak video hooks and the warm campaign monitor. Each issue posts once a week. Saves right away."
+        >
+          <Select
+            value={client.diagnostic_alerts === false ? "off" : "on"}
+            onValueChange={(v) => diagnosticMutation.mutate(v === "on")}
+          >
+            <SelectTrigger className="w-44">
+              <SelectValue>{(v: string) => (v === "on" ? "On" : "Off")}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="on">On</SelectItem>
+              <SelectItem value="off">Off</SelectItem>
+            </SelectContent>
+          </Select>
+          <SaveNote error={diagnosticMutation.error} />
         </SettingRow>
       </SettingsRows>
     </SettingsCard>

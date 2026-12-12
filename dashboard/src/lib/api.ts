@@ -253,6 +253,9 @@ export interface Client {
   currency: string;
   // Step 57 — opt-in periodic report email, sent to the owning user's address.
   report_schedule_frequency: "none" | "weekly" | "monthly";
+  // 2026-12-11: diagnostic alerts + warm campaign monitor in the team Slack
+  // channel (fatigue, CPM jumps, Learning Limited, weak hooks). On by default.
+  diagnostic_alerts?: boolean;
   // Step 58 — white-label branding shown on the public share link (Step 40).
   brand_logo_url: string | null;
   brand_accent_color: string | null;
@@ -417,6 +420,20 @@ export function updateClientCurrency(clientId: string, currency: string): Promis
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ currency }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
+}
+
+export function updateDiagnosticAlerts(clientId: string, diagnostic_alerts: boolean): Promise<Client> {
+  return apiRequest(`${API_URL}/clients/${clientId}/diagnostic-alerts`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ diagnostic_alerts }),
   }).then(async (res) => {
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));

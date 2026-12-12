@@ -1,9 +1,10 @@
 import { db } from '../db'
 import { sendEmail } from './email'
-import { postColored, SLACK_COLORS } from './slackPost'
+import { postColored, SLACK_COLORS, slackUrls } from './slackPost'
 
 export interface AlertConfig {
   slack_webhook_url?: string
+  slack_team_channel_id?: string // a #gcg- channel Kado built (no webhook)
   alert_email?: string
   alert_phone?: string
 }
@@ -21,8 +22,8 @@ async function getAlertConfig(clientId: string): Promise<AlertConfig | null> {
   return rows[0]?.config ?? null
 }
 
-async function sendSlackAlert(webhookUrl: string, title: string, message: string, color: string): Promise<void> {
-  await postColored(webhookUrl, { color, title: `*${title}*`, body: message })
+async function sendSlackAlert(url: string, title: string, message: string, color: string): Promise<void> {
+  await postColored(url, { color, title: `*${title}*`, body: message })
 }
 
 // Reuses whatever Twilio account_sid/auth_token the client already has configured
@@ -71,9 +72,12 @@ export async function sendAlert(clientId: string, title: string, message: string
   if (!config) return
 
   const tasks: Promise<void>[] = []
-  if (config.slack_webhook_url) {
+  // 2026-12-11: the team webhook if set, otherwise the #gcg- channel Kado
+  // built (same resolution as every other team post, slackPost.slackUrls).
+  const { teamUrl } = slackUrls(config)
+  if (teamUrl) {
     tasks.push(
-      sendSlackAlert(config.slack_webhook_url, title, message, color).catch((err) =>
+      sendSlackAlert(teamUrl, title, message, color).catch((err) =>
         console.error(`[alerts] Slack send failed for client ${clientId}:`, (err as Error).message)
       )
     )

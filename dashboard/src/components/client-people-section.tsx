@@ -7,6 +7,7 @@ import {
   addCollaborator,
   getCollaborators,
   removeCollaborator,
+  canManageRole,
   ROLE_LABEL,
   roleAtLeast,
   updateCollaboratorRole,
@@ -23,10 +24,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { RoleLegend, RoleSelect } from "@/components/role-select";
 
 // 2026-12-08: who can see this client and what each person can do. Everyone
-// with access sees the list; only admins and the owner can change it.
+// with access sees the list; admins and the owner can change it, and so can
+// account leads (2026-12-11) for anyone up to account lead.
 export function ClientPeopleSection({ clientId, myRole }: { clientId: string; myRole: EffectiveRole | null | undefined }) {
   const queryClient = useQueryClient();
-  const canManage = roleAtLeast(myRole, "admin");
+  const canManage = roleAtLeast(myRole, "account_lead");
   const [email, setEmail] = useState("");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -95,16 +97,17 @@ export function ClientPeopleSection({ clientId, myRole }: { clientId: string; my
                       All clients
                     </Badge>
                   )}
-                  {p.source === "owner" || !canManage ? (
+                  {p.source === "owner" || !canManageRole(myRole, p.role) ? (
                     <Badge variant="secondary">{ROLE_LABEL[p.role]}</Badge>
                   ) : (
                     <RoleSelect
                       value={p.role as Role}
+                      actorRole={myRole}
                       disabled={roleMutation.isPending}
                       onChange={(r) => roleMutation.mutate({ userId: p.user_id, role: r })}
                     />
                   )}
-                  {canManage && p.source === "client" && (
+                  {canManageRole(myRole, p.role) && p.source === "client" && (
                     <Button
                       size="xs"
                       variant="outline"
@@ -151,7 +154,7 @@ export function ClientPeopleSection({ clientId, myRole }: { clientId: string; my
               </div>
               <div className="flex flex-col gap-1">
                 <FieldLabel>Role</FieldLabel>
-                <RoleSelect value={role} onChange={setRole} />
+                <RoleSelect value={role} onChange={setRole} actorRole={myRole} />
               </div>
               <Button type="submit" size="sm" disabled={addMutation.isPending || !email.trim()}>
                 {addMutation.isPending ? "Adding…" : "Add"}

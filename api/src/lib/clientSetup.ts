@@ -27,6 +27,8 @@ export interface SetupItemDef {
   canSkip?: boolean
   /** Auto checks that also run as daily health alerts. */
   health?: boolean
+  /** Manual items only the account owner (Jayden) can tick (2026-12-11). */
+  ownerOnly?: boolean
 }
 
 export const SETUP_ITEMS: SetupItemDef[] = [
@@ -55,7 +57,10 @@ export const SETUP_ITEMS: SetupItemDef[] = [
   { key: 'start_date', group: 'Kado', label: 'GCG start date set', kind: 'auto', fix: 'Set it in Kado Settings, General, Client profile (admins).' },
   { key: 'targets', group: 'Kado', label: 'Target ROAS or CPA set', kind: 'auto', fix: 'Set it in Kado Settings, General, Goals & targets.' },
   // Overnight agents
-  { key: 'agent_rules', group: 'Agents', label: 'Client rules added to gcg-agents', kind: 'manual', fix: 'Add clients/<client>/rules.md and client.json (with the Kado client id) to gcg-agents.' },
+  {
+    key: 'agent_rules', group: 'Agents', label: 'Client rules added to gcg-agents', kind: 'manual', owner: 'Jayden only', ownerOnly: true,
+    fix: 'Jayden: save the rules file to E:\\Clients\\<client>\\context\\rules.md, then copy it to gcg-agents clients/<client>/rules.md with client.json (Kado client id, #gcg- channel name and id).',
+  },
 ]
 const BY_KEY = new Map(SETUP_ITEMS.map((i) => [i.key, i]))
 
@@ -129,8 +134,8 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
     set('kado_pixel', h <= 24, f.last_visit ? `Last visit ${h < 1 ? 'under an hour' : `${Math.round(h)}h`} ago` : 'The Kado pixel has never seen a visit', live)
   }
   set('klaviyo_connected', !!cfg.get('klaviyo')?.api_key, cfg.get('klaviyo')?.api_key ? 'Connected' : 'Not connected')
-  set('slack_team', !!slack.teamUrl, slack.teamUrl ? 'Connected' : 'No team channel webhook')
-  set('slack_client', !!slack.clientUrl, slack.clientUrl ? 'Connected' : 'No client channel webhook')
+  set('slack_team', !!slack.teamUrl, slack.teamUrl ? 'Connected' : 'No team channel (webhook or Kado channel)')
+  set('slack_client', !!slack.clientUrl, slack.clientUrl ? 'Connected' : 'No client channel (webhook or Kado channel)')
   set('start_date', !!c.gcg_start_date, c.gcg_start_date ? `Started ${c.gcg_start_date}` : 'Not set')
   set('targets', !!(c.target_roas || c.target_cpa), c.target_roas ? `Target ROAS ${Number(c.target_roas)}x` : c.target_cpa ? `Target CPA $${Number(c.target_cpa)}` : 'No target set')
   return out
@@ -224,6 +229,11 @@ export async function getSetup(clientId: string): Promise<{ items: SetupItemView
   })
   const counted = items.filter((i) => i.status !== 'not_yet' && i.status !== 'not_needed')
   return { items, left: counted.filter((i) => i.status === 'todo').length, total: counted.length }
+}
+
+/** Items only the account owner can tick. */
+export function isOwnerOnlyItem(key: string): boolean {
+  return BY_KEY.get(key)?.ownerOnly === true
 }
 
 export async function setManualItem(clientId: string, key: string, status: 'done' | 'not_needed' | 'todo', by: string): Promise<boolean> {

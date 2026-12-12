@@ -45,10 +45,10 @@ function Avatar({ name, tone = "default" }: { name: string; tone?: "default" | "
   );
 }
 
-// The email clients invite on Shopify, Klaviyo, Google and TikTok, and the Meta
-// Business ID for partner requests. Kado lists these in a client's Slack
-// welcome so they know who to add. Each person edits their own; the owner can
-// edit anyone's.
+// The email clients invite on Shopify, Klaviyo, Google and TikTok, and GCG's
+// Meta Business ID for partner requests. Kado lists these in a client's Slack
+// welcome. Since 2026-12-11 clients add only the owner, who then gives the
+// team access himself, so only the owner's row shows these and only he edits.
 function AccessIds({
   userId,
   loginEmail,
@@ -377,15 +377,6 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
           </div>
         </div>
       )}
-      <div className="sm:ml-12">
-        <AccessIds
-          userId={member.user_id}
-          loginEmail={member.email}
-          accessEmail={member.access_email}
-          metaBusinessId={member.meta_business_id}
-          canEdit={member.user_id === team.my_user_id || team.my_role === "owner"}
-        />
-      </div>
       {error && <p className="text-xs text-status-critical">{error.message}</p>}
     </li>
   );

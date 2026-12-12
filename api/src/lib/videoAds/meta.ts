@@ -108,9 +108,17 @@ export function audienceGroup(a: { name?: string; subtype?: string }): MetaAudie
 /** Purchaser audiences, for "Exclude purchasers" (picked by name). */
 export const isPurchaserAudience = (a: MetaAudience) => /purchas|buyer|customer/i.test(a.name)
 
+/** Every custom audience in the account, following Meta's pages (up to 25 pages of 200). */
 export async function listAudiences(ctx: VideoContext): Promise<MetaAudience[]> {
-  const r = await metaGraph('GET', `${ctx.account}/customaudiences`, ctx.token, { fields: 'id,name,subtype', limit: 200 })
-  return (r.data ?? []).map((a: Record<string, string>) => ({ id: String(a.id), name: String(a.name ?? a.id), group: audienceGroup(a) }))
+  const out: MetaAudience[] = []
+  let after: string | undefined
+  for (let page = 0; page < 25; page++) {
+    const r = await metaGraph('GET', `${ctx.account}/customaudiences`, ctx.token, { fields: 'id,name,subtype', limit: 200, ...(after ? { after } : {}) })
+    for (const a of (r.data ?? []) as Record<string, string>[]) out.push({ id: String(a.id), name: String(a.name ?? a.id), group: audienceGroup(a) })
+    after = r.paging?.next ? r.paging?.cursors?.after : undefined
+    if (!after) break
+  }
+  return out
 }
 
 // ---------- making the ad ----------

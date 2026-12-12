@@ -6,7 +6,7 @@ import { slackCall } from '../slackChannels'
 // Only in a client's internal #gcg- channel (the client is the one whose
 // alerts config has that channel as slack_team_channel_id), never in the
 // shared #client- channel, never for Slack guests, and only for Kado users
-// with edit access (media buyer or above) on that client. Slack people are
+// with edit access (media buyer, account lead, admin or owner) on that client. Slack people are
 // matched to Kado logins by email (needs users:read.email).
 
 export type ChannelGate = { ok: true; clientId: string; clientName: string } | { ok: false; message: string }
@@ -44,7 +44,7 @@ export async function kadoUserFor(slackUserId: string, clientId: string): Promis
   const { rows } = await db.query<{ id: string }>(`SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, [email])
   if (!rows[0]) return { ok: false, message: `No Kado login uses ${email}. Ask an admin to add you in Kado (Team).` }
   const role = await getClientRole(clientId, rows[0].id)
-  if (!atLeast(role, 'media_buyer')) return { ok: false, message: 'You need edit access on this client in Kado (media buyer or admin) to make ads.' }
+  if (!atLeast(role, 'media_buyer')) return { ok: false, message: 'You need edit access on this client in Kado (media buyer, account lead or admin) to make ads.' }
   return { ok: true, kadoUserId: rows[0].id }
 }
 

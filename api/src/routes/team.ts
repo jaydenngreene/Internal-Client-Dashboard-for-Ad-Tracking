@@ -2,7 +2,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db'
 import { buildOnboardingChannel, SopFile } from '../lib/onboardingChannel'
 import { SlackError } from '../lib/slackChannels'
-import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL } from '../lib/access'
+import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL, roleOrderSql } from '../lib/access'
 import { createInvite } from '../lib/invites'
 import { isValidEmail } from '../lib/validation'
 
@@ -31,14 +31,13 @@ export async function teamRoutes(app: FastifyInstance) {
       ),
       db.query(
         `SELECT u.id AS user_id, u.email, u.first_name, u.last_name, ${displayNameSql('u')} AS name,
-                u.access_email, u.meta_business_id,
                 tm.role, tm.all_clients, tm.added_at,
                 COALESCE((SELECT json_agg(json_build_object('client_id', c.id, 'name', c.name, 'role', cc.role) ORDER BY c.name)
                           FROM client_collaborators cc JOIN clients c ON c.id = cc.client_id
                           WHERE cc.user_id = u.id AND c.owner_user_id = $1), '[]') AS clients
          FROM team_members tm JOIN users u ON u.id = tm.user_id
          WHERE tm.owner_user_id = $1
-         ORDER BY CASE tm.role WHEN 'admin' THEN 0 WHEN 'media_buyer' THEN 1 WHEN 'creative_strategist' THEN 2 ELSE 3 END, u.first_name, u.email`,
+         ORDER BY ${roleOrderSql('tm.role')}, u.first_name, u.email`,
         [ctx.ownerUserId]
       ),
       atLeast(ctx.role, 'admin')
@@ -195,23 +194,17 @@ export async function teamRoutes(app: FastifyInstance) {
   })
 
   // Access identities (2026-12-11): the email clients invite on their platforms
-  // and the Meta Business ID for partner requests. The Slack join welcome lists
-  // them. Each person edits their own; the owner can edit anyone's.
+  // and GCG's Meta Business ID for partner requests. Since 2026-12-11 (Jayden)
+  // clients add only the account owner, who then gives the team access inside
+  // his own Business portfolio, so only the owner has these and only he edits
+  // them. The Slack join welcome lists them.
   app.patch<{ Params: { userId: string }; Body: { access_email?: string | null; meta_business_id?: string | null } }>(
     '/team/access/:userId',
     async (req, reply) => {
       const ctx = await getAgencyContext(req.userId!)
       const { userId } = req.params
-      const self = userId === req.userId
-      if (!self && ctx.role !== 'owner') {
-        return reply.code(403).send({ error: 'You can only change your own access details. The owner can change anyone’s.' })
-      }
-      if (!self) {
-        const { rows } = await db.query(
-          `SELECT 1 FROM team_members WHERE owner_user_id = $1 AND user_id = $2`,
-          [ctx.ownerUserId, userId]
-        )
-        if (!rows[0]) return reply.code(404).send({ error: 'Not on this team' })
+      if (ctx.role !== 'owner' || userId !== req.userId) {
+        return reply.code(403).send({ error: 'Only the account owner has access details. Clients add only him; he gives the team access.' })
       }
       const parsed = parseAccessIds(req.body ?? {})
       if ('error' in parsed) return reply.code(400).send({ error: parsed.error })

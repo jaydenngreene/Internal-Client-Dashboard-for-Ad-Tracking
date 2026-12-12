@@ -5,7 +5,7 @@ import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
 import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
-import { postColored, postSlack, SLACK_COLORS } from './slackPost'
+import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
 
 // Slack updates (2026-12-08). Every Monday at 8am (client's timezone):
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
@@ -29,11 +29,9 @@ export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
     [clientId]
   )
   const c = rows[0]?.config ?? {}
-  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
   return {
     // A webhook if one is set, otherwise the channel Kado built (posted by id, slackPost.ts).
-    teamUrl: str(c.slack_webhook_url) ?? (str(c.slack_team_channel_id) ? `slack-channel:${str(c.slack_team_channel_id)}` : null),
-    clientUrl: str(c.slack_client_webhook_url) ?? (str(c.slack_client_channel_id) ? `slack-channel:${str(c.slack_client_channel_id)}` : null),
+    ...slackUrls(c),
     clientAutoSend: c.client_auto_send === true || c.client_auto_send === 'true',
   }
 }

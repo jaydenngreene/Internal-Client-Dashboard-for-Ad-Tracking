@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify'
-import { getSetup, refreshChecks, setManualItem } from '../lib/clientSetup'
+import { getSetup, isOwnerOnlyItem, refreshChecks, setManualItem } from '../lib/clientSetup'
 import { kadoActor } from '../lib/budgetChanges'
 import { ensureClientChannels, SlackError } from '../lib/slackChannels'
 
@@ -29,6 +29,10 @@ export async function clientSetupRoutes(app: FastifyInstance) {
   app.patch<{ Params: { id: string; key: string }; Body: { status?: string } }>('/clients/:id/setup/items/:key', async (req, reply) => {
     const status = req.body?.status
     if (status !== 'done' && status !== 'not_needed' && status !== 'todo') return reply.code(400).send({ error: "status must be 'done', 'not_needed' or 'todo'" })
+    // The gcg-agents rules step is Jayden's alone (2026-12-11).
+    if (isOwnerOnlyItem(req.params.key) && req.clientRole !== 'owner') {
+      return reply.code(403).send({ error: 'Jayden only: only the account owner can tick this.' })
+    }
     const by = (await kadoActor(req.userId)).label
     if (!(await setManualItem(req.params.id, req.params.key, status, by))) {
       return reply.code(400).send({ error: 'Not a checklist item you can tick (or it can’t be marked not needed).' })

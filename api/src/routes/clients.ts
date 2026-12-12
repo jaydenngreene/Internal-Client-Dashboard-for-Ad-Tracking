@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify'
 import { ensureClientChannels } from '../lib/slackChannels'
 import { ensureIcaRun } from '../lib/ica/pipeline'
 import { db } from '../db'
-import { accessibleClientsWhere, atLeast, displayNameSql, getAgencyContext, highestRole, isRole, ROLE_LABEL } from '../lib/access'
+import { accessibleClientsWhere, atLeast, canManageRole, displayNameSql, getAgencyContext, getClientRole, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
 import { normalizeShopDomain, syncShopifyAnalyticsFor } from '../jobs/shopifyAnalytics/run'
 import { recomputeAttributionForClient } from '../lib/attribution'
@@ -1083,9 +1083,11 @@ export async function clientRoutes(app: FastifyInstance) {
   // since self-registration is gone, that email must already belong to a login
   // someone created via `npm run create:user`.
   // 2026-12-08: everyone who can see this client and their role: the owner,
-  // agency-wide team members, and people added to just this client. Only
-  // admins (and the owner) can add, change or remove; route policy in
-  // lib/access.ts enforces that before these handlers run.
+  // agency-wide team members, and people added to just this client. Admins,
+  // the owner and (since 2026-12-11) account leads can add, change or remove;
+  // route policy in lib/access.ts enforces that before these handlers run.
+  // Account leads can't grant or touch anyone ranked above account lead.
+  const MANAGE_DENIED = 'Account leads can add and manage people up to account lead. Ask an admin for anything higher.'
   app.get<{ Params: { id: string } }>('/clients/:id/collaborators', async (req, reply) => {
     const { rows } = await db.query(
       `SELECT u.id AS user_id, u.email, ${displayNameSql('u')} AS name, 'owner' AS role, 'owner' AS source, c.created_at AS added_at
@@ -1112,11 +1114,14 @@ export async function clientRoutes(app: FastifyInstance) {
       const role = req.body.role ?? 'viewer'
       if (!email || !isValidEmail(email)) return reply.code(400).send({ error: 'A valid email is required' })
       if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
+      if (!canManageRole(req.clientRole ?? null, role)) return reply.code(403).send({ error: MANAGE_DENIED })
 
       const { rows: userRows } = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])
       const { rows: owner } = await db.query<{ owner_user_id: string }>('SELECT owner_user_id FROM clients WHERE id = $1', [id])
       if (userRows[0]) {
         if (userRows[0].id === owner[0].owner_user_id) return reply.code(400).send({ error: 'That person owns this client' })
+        const current = await getClientRole(id, userRows[0].id)
+        if (current && current !== 'owner' && !canManageRole(req.clientRole ?? null, current)) return reply.code(403).send({ error: MANAGE_DENIED })
         await db.query(
           `INSERT INTO client_collaborators (client_id, user_id, role) VALUES ($1, $2, $3)
            ON CONFLICT (client_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
@@ -1150,6 +1155,10 @@ export async function clientRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const { id, userId } = req.params
       if (!isRole(req.body.role)) return reply.code(400).send({ error: 'Pick a role' })
+      const current = await getClientRole(id, userId)
+      if (!canManageRole(req.clientRole ?? null, req.body.role) || (current && current !== 'owner' && !canManageRole(req.clientRole ?? null, current))) {
+        return reply.code(403).send({ error: MANAGE_DENIED })
+      }
       // Changing someone with agency-wide access on one client adds a
       // client-specific role that takes precedence only if higher; tell them.
       const { rowCount } = await db.query(
@@ -1166,6 +1175,8 @@ export async function clientRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string; userId: string } }>('/clients/:id/collaborators/:userId', async (req, reply) => {
     const { id, userId } = req.params
+    const current = await getClientRole(id, userId)
+    if (current && current !== 'owner' && !canManageRole(req.clientRole ?? null, current)) return reply.code(403).send({ error: MANAGE_DENIED })
     await db.query('DELETE FROM client_collaborators WHERE client_id = $1 AND user_id = $2', [id, userId])
     return reply.code(204).send()
   })

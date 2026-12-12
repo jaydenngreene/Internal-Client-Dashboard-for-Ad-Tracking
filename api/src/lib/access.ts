@@ -3,19 +3,26 @@ import { db } from '../db'
 // Team roles (2026-12-08, migration 063). One place that answers "what can this
 // person do on this client?" for every route.
 
-export const ROLES = ['viewer', 'creative_strategist', 'media_buyer', 'admin'] as const
+// 2026-12-11 (migration 091): account_lead sits between media_buyer and admin.
+export const ROLES = ['viewer', 'creative_strategist', 'media_buyer', 'account_lead', 'admin'] as const
 export type Role = (typeof ROLES)[number]
 export type EffectiveRole = Role | 'owner'
 
 export const ROLE_LABEL: Record<EffectiveRole, string> = {
   owner: 'Owner',
   admin: 'Admin',
+  account_lead: 'Account lead',
   media_buyer: 'Media buyer',
   creative_strategist: 'Creative strategist',
   viewer: 'Viewer',
 }
 
-const RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, admin: 3, owner: 4 }
+const RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, account_lead: 3, admin: 4, owner: 5 }
+
+// SQL ORDER BY expression for a role column, highest first.
+export function roleOrderSql(col: string): string {
+  return `CASE ${col} WHEN 'admin' THEN 0 WHEN 'account_lead' THEN 1 WHEN 'media_buyer' THEN 2 WHEN 'creative_strategist' THEN 3 ELSE 4 END`
+}
 
 export function isRole(v: unknown): v is Role {
   return typeof v === 'string' && (ROLES as readonly string[]).includes(v)
@@ -61,7 +68,7 @@ export function accessibleClientsWhere(param: string): string {
 export async function getAgencyContext(userId: string): Promise<{ ownerUserId: string; role: EffectiveRole }> {
   const { rows } = await db.query<{ owner_user_id: string; role: Role }>(
     `SELECT owner_user_id, role FROM team_members WHERE user_id = $1
-     ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'media_buyer' THEN 1 WHEN 'creative_strategist' THEN 2 ELSE 3 END, added_at
+     ORDER BY ${roleOrderSql('role')}, added_at
      LIMIT 1`,
     [userId]
   )
@@ -72,7 +79,7 @@ export async function getAgencyContext(userId: string): Promise<{ ownerUserId: s
 // ---------- route policy ----------
 // What a role needs to CHANGE something on each route (reads only need any
 // access). Anything not listed defaults to admin, so a new route fails closed.
-type Need = 'view' | 'creative_strategist' | 'media_buyer' | 'admin' | 'owner'
+type Need = 'view' | 'creative_strategist' | 'media_buyer' | 'account_lead' | 'admin' | 'owner'
 
 const MUTATION_POLICY: Record<string, Need> = {
   // Creative work. Since 2026-12-11 (Jayden): viewers and creative
@@ -119,6 +126,12 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/clients/:id/leads/:email/tags': 'media_buyer',
   '/clients/:id/leads/:email/tags/:tagId': 'media_buyer',
 
+  // Who is on a client. Account leads manage people on the clients they're
+  // on (2026-12-11); the handlers stop them granting or touching anyone
+  // ranked above account lead (see canManageRole).
+  '/clients/:id/collaborators': 'account_lead',
+  '/clients/:id/collaborators/:userId': 'account_lead',
+
   // Calculators sent as POST but only read data
   '/clients/:id/reports/mmm-scenario': 'view',
 }
@@ -127,6 +140,15 @@ export function neededFor(method: string, path: string): Need {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'view'
   if (path === '/clients/:id' && method === 'DELETE') return 'owner'
   return MUTATION_POLICY[path] ?? 'admin'
+}
+
+// Can someone with role `actor` give `target` to a person, or change / remove
+// a person who has `target`? Admins and the owner can do anything except
+// touch the owner; an account lead can only manage roles up to their own.
+export function canManageRole(actor: EffectiveRole | null, target: EffectiveRole): boolean {
+  if (actor === null || target === 'owner') return false
+  if (atLeast(actor, 'admin')) return true
+  return actor === 'account_lead' && RANK[target] <= RANK.account_lead
 }
 
 export function permits(role: EffectiveRole | null, need: Need): boolean {
@@ -141,8 +163,10 @@ export function deniedMessage(role: EffectiveRole, need: Need): string {
       ? 'Only the account owner can do this.'
       : need === 'admin'
         ? 'Only admins can change this.'
-        : need === 'media_buyer'
-          ? 'Only media buyers and admins can do this.'
+        : need === 'account_lead'
+          ? 'Only account leads and admins can do this.'
+          : need === 'media_buyer'
+          ? 'Only media buyers, account leads and admins can do this.'
           : 'Your role can’t make changes here.'
   return `${what} Your role on this client: ${ROLE_LABEL[role]}.`
 }

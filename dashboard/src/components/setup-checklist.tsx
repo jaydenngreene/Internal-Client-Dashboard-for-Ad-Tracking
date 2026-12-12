@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowRight, ClipboardCheck, X } from "lucide-react";
 import { getClientSetup, recheckClientSetup, setClientSetupItem, type ClientSetup, type SetupItem } from "@/lib/api";
-import { useCanEdit } from "@/lib/use-can-edit";
+import { useCanEdit, useClientRole } from "@/lib/use-can-edit";
 import { Button } from "@/components/ui/button";
 
 /** Where in Kado each item gets fixed. Items done outside Kado (client access, calls) have none. */
@@ -34,11 +34,14 @@ const GROUP_LABEL: Record<SetupItem["group"], string> = {
 /**
  * "Setup: N left" to-do on every client page (2026-12-11). Stays until every
  * item is done or marked not needed. Kado ticks connection items itself;
- * people tick the rest (media buyers, admins and the owner).
+ * people tick the rest (media buyers, account leads, admins and the owner).
+ * Owner-only items (the gcg-agents rules step) are Jayden's alone: everyone
+ * else sees them read-only with a "Jayden only" badge.
  */
 export function SetupChecklist({ clientId }: { clientId: string }) {
   const qc = useQueryClient();
   const canEdit = useCanEdit(clientId);
+  const isOwner = useClientRole(clientId) === "owner";
   const [open, setOpen] = useState(false);
   const key = ["client-setup", clientId];
   const { data } = useQuery({ queryKey: key, queryFn: () => getClientSetup(clientId) });
@@ -94,7 +97,9 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                 <section key={g} className="mb-4">
                   <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{GROUP_LABEL[g]}</p>
                   <ul className="flex flex-col gap-2">
-                    {items.map((i) => (
+                    {items.map((i) => {
+                      const canTick = i.ownerOnly ? isOwner : canEdit;
+                      return (
                       <li key={i.key} className="rounded-md border px-3 py-2 text-sm">
                         <div className="flex items-start gap-2">
                           {i.kind === "manual" ? (
@@ -102,7 +107,7 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                               type="checkbox"
                               className="mt-1"
                               checked={i.status === "done"}
-                              disabled={!canEdit || tick.isPending || i.status === "not_needed"}
+                              disabled={!canTick || tick.isPending || i.status === "not_needed"}
                               onChange={(e) => tick.mutate({ item: i.key, status: e.target.checked ? "done" : "todo" })}
                               aria-label={i.label}
                             />
@@ -127,6 +132,11 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                             ) : (
                               <p className={i.status === "done" || i.status === "not_needed" ? "text-muted-foreground line-through" : ""}>{i.label}</p>
                             )}
+                            {i.ownerOnly && !isOwner && (
+                              <span className="mt-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                Jayden only
+                              </span>
+                            )}
                             {i.kind === "auto" && i.detail && (
                               <p className="text-xs text-muted-foreground">
                                 {i.status === "not_yet" ? "Doesn't apply yet: " : ""}
@@ -145,7 +155,7 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                               </p>
                             )}
                           </div>
-                          {i.kind === "manual" && i.canSkip && canEdit && i.status !== "done" && (
+                          {i.kind === "manual" && i.canSkip && canTick && i.status !== "done" && (
                             <button
                               type="button"
                               className="shrink-0 text-xs text-muted-foreground underline"
@@ -157,7 +167,8 @@ export function SetupChecklist({ clientId }: { clientId: string }) {
                           )}
                         </div>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 </section>
               );

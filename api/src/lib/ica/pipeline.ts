@@ -454,9 +454,56 @@ async function runGeneration(id: string) {
   await save(id, { final_md: md, pdf, messages, status: 'done', finished_at: new Date(), error: null })
   await deliver(run, md, pdf)
   await setManualItem(run.client_id, 'ica_questionnaire', 'done', 'Kado (ICA finished)').catch(() => undefined)
+  await pingOwnerForRules(run.client_id, run.client_name, id).catch((err) => console.warn('[ica] owner rules ping failed', err))
 }
 
 // ---------- 4. Delivery ----------
+
+/** The rules-file reminder for the owner (plain Slack mrkdwn). */
+export function rulesPingText(o: { slackUserId: string | null; clientName: string; clientId: string; slug: string; channelId: string | null }): string {
+  const at = o.slackUserId ? `<@${o.slackUserId}> ` : ''
+  const channel = `#gcg-${o.slug}${o.channelId ? ` (${o.channelId})` : ''}`
+  return [
+    `${at}The ${o.clientName} ICA is in. The rules file and the gcg-agents folder are yours to do (Jayden only):`,
+    `1. Save the rules file to \`E:\\Clients\\${o.slug}\\context\\rules.md\``,
+    `2. Copy it to gcg-agents \`clients/${o.slug}/rules.md\` with \`client.json\` (Kado client id ${o.clientId}, ${channel})`,
+    'Then tick "Client rules added to gcg-agents" in the Kado setup checklist.',
+  ].join('\n')
+}
+
+/**
+ * When a client's ICA finishes (2026-12-11): one post in the client's #gcg-
+ * channel tagging the account owner (Slack user found by email; no tag if not
+ * found) saying the rules file and the gcg-agents folder are his to do. Once
+ * per ICA run, claimed in the alerts config so a retry can't post twice.
+ */
+export async function pingOwnerForRules(clientId: string, clientName: string, runId: string): Promise<boolean> {
+  const cfg = await getSlackConfig(clientId)
+  if (!cfg.teamUrl) return false
+  const { rowCount } = await db.query(
+    `UPDATE client_integrations SET config = jsonb_set(config, '{ica_rules_ping}', to_jsonb($2::text))
+     WHERE client_id = $1 AND platform = 'alerts' AND config->>'ica_rules_ping' IS DISTINCT FROM $2`,
+    [clientId, runId]
+  )
+  if (!rowCount) return false
+  const { rows } = await db.query<{ email: string | null; access_email: string | null; slug: string | null; channel_id: string | null }>(
+    `SELECT u.email, u.access_email, ci.config->>'slack_slug' AS slug, ci.config->>'slack_team_channel_id' AS channel_id
+     FROM clients c JOIN users u ON u.id = c.owner_user_id
+     LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+     WHERE c.id = $1`,
+    [clientId]
+  )
+  const r = rows[0]
+  let slackUserId: string | null = null
+  for (const email of [r?.email, r?.access_email]) {
+    if (!email || slackUserId) continue
+    const found = await slackCall('users.lookupByEmail', { email }, true).catch(() => null)
+    slackUserId = (found?.user as { id?: string } | undefined)?.id ?? null
+  }
+  const text = rulesPingText({ slackUserId, clientName, clientId, slug: r?.slug || brandSlug(clientName), channelId: r?.channel_id ?? null })
+  await postColored(cfg.teamUrl, { color: SLACK_COLORS.followUp, title: '*ICA is in: rules file to do*', body: text })
+  return true
+}
 
 async function postTeam(clientId: string, text: string, color: string = SLACK_COLORS.fyi) {
   const cfg = await getSlackConfig(clientId)

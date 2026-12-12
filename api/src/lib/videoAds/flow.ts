@@ -203,8 +203,10 @@ export function budgetText(r: VideoAdRequest): string {
 export function audienceText(r: VideoAdRequest): string | null {
   if (r.placement !== 'new_adset') return null
   const names = (ids: string[]) => ids.map((id) => esc(r.audienceNames[id] ?? id)).join(', ')
-  const parts = [r.cold ? 'Cold (broad, Advantage+ audience)' : '', r.retargetIds.length ? `${r.cold ? 'suggested' : 'retargeting'}: ${names(r.retargetIds)}` : '']
-  return [parts.filter(Boolean).join(', '), r.excludeIds.length ? `excluding ${names(r.excludeIds)}` : ''].filter(Boolean).join('; ')
+  const rt = r.rtAll ? `all retargeting audiences (${r.retargetIds.length})` : names(r.retargetIds)
+  const ex = r.exAll ? `all purchaser audiences (${r.excludeIds.length})` : names(r.excludeIds)
+  const parts = [r.cold ? 'Cold (broad, Advantage+ audience)' : '', r.retargetIds.length ? `${r.cold ? 'suggested' : 'retargeting'}: ${rt}` : '']
+  return [parts.filter(Boolean).join(', '), r.excludeIds.length ? `excluding ${ex}` : ''].filter(Boolean).join('; ')
 }
 
 export function successText(r: VideoAdRequest, userId: string, link: string): string {

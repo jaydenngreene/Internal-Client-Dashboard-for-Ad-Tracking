@@ -57,6 +57,9 @@ const GROUP_LABEL: Record<MetaAudience['group'], string> = {
 
 const VIDEO_TYPES = ['mp4', 'mov']
 
+/** Slack's limit on options in one option group. */
+export const PICKER_MAX = 100
+
 const txt = (t: string) => ({ type: 'plain_text', text: t.length > 75 ? `${t.slice(0, 74)}…` : t, emoji: true })
 const opt = (value: string, label: string) => ({ text: txt(label), value })
 const input = (block_id: string, label: string, element: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
@@ -164,18 +167,46 @@ export function buildVideoModal(meta: ModalMeta, data: ModalData) {
     if (!data.audiences.length) {
       blocks.push(note('No custom audiences in this ad account, so Retargeting and Exclude purchasers are not available.'))
     } else {
-      const groups = (Object.keys(GROUP_LABEL) as MetaAudience['group'][])
-        .map((g) => ({ label: txt(GROUP_LABEL[g]), options: data.audiences.filter((a) => a.group === g).slice(0, 100).map((a) => opt(a.id, a.name)) }))
-        .filter((g) => g.options.length)
-      blocks.push(input('rt_audiences', 'Retargeting audiences', { type: 'multi_static_select', action_id: 'v', placeholder: txt('If Retargeting is ticked'), option_groups: groups }, { optional: true }))
-      const buyers = data.audiences.filter(isPurchaserAudience).slice(0, 100)
+      // Slack lists at most 100 options per group. Anything past that is left
+      // out of the pickers (and we say how many), but the "all" boxes still
+      // use every audience (2026-12-11).
+      const byGroup = (Object.keys(GROUP_LABEL) as MetaAudience['group'][]).map((g) => {
+        const all = data.audiences.filter((a) => a.group === g)
+        return { g, all, shown: all.slice(0, PICKER_MAX) }
+      })
+      const groups = byGroup.filter((x) => x.shown.length).map((x) => ({ label: txt(GROUP_LABEL[x.g]), options: x.shown.map((a) => opt(a.id, a.name)) }))
+      const shownIds = new Set(byGroup.flatMap((x) => x.shown.map((a) => a.id)))
+      const cut = byGroup.filter((x) => x.all.length > PICKER_MAX)
+      const leftOut = cut.reduce((n, x) => n + x.all.length - PICKER_MAX, 0)
+      const buyers = data.audiences.filter(isPurchaserAudience)
+
+      blocks.push(
+        input('rt_all', 'All retargeting audiences', {
+          type: 'checkboxes', action_id: 'v',
+          options: [{ ...opt('all', `Use all retargeting audiences (${data.audiences.length})`), description: txt('Every custom audience in the account, including any not listed below.') }],
+        }, { optional: true })
+      )
+      blocks.push(input('rt_audiences', 'Retargeting audiences', { type: 'multi_static_select', action_id: 'v', placeholder: txt('Or pick any number by hand'), option_groups: groups }, { optional: true }))
+      if (leftOut) {
+        const detail = cut.map((x) => `${GROUP_LABEL[x.g]}: ${x.all.length - PICKER_MAX} of ${x.all.length}`).join('; ')
+        blocks.push(note(`:warning: Slack lists up to ${PICKER_MAX} audiences per group, so ${leftOut} ${leftOut === 1 ? 'audience is' : 'audiences are'} left out of these lists (${detail}). "Use all" still uses every one.`))
+      }
+      if (buyers.length) {
+        blocks.push(
+          input('ex_all', 'All purchaser audiences', {
+            type: 'checkboxes', action_id: 'v',
+            options: [{ ...opt('all', `Exclude all purchaser audiences (${buyers.length})`), description: txt('Every audience named for purchasers, buyers or customers.') }],
+          }, { optional: true })
+        )
+      }
+      const shownBuyers = buyers.filter((a) => shownIds.has(a.id))
       blocks.push(
         input(
           'exclude_audiences',
           'Purchaser audiences to exclude',
           {
-            type: 'multi_static_select', action_id: 'v', placeholder: txt('If Exclude purchasers is ticked'), option_groups: groups,
-            ...(buyers.length ? { initial_options: buyers.map((a) => opt(a.id, a.name)) } : {}),
+            type: 'multi_static_select', action_id: 'v', placeholder: txt('Or pick any number by hand'), option_groups: groups,
+            ...(shownBuyers.length ? { initial_options: shownBuyers.map((a) => opt(a.id, a.name)) } : {}),
           },
           { optional: true }
         )
@@ -232,6 +263,8 @@ export interface VideoAdRequest {
   cold: boolean
   retargetIds: string[]
   excludeIds: string[]
+  rtAll: boolean // "Use all retargeting audiences" ticked
+  exAll: boolean // "Exclude all purchaser audiences" ticked
   audienceNames: Record<string, string>
   status: 'ACTIVE' | 'PAUSED'
 }
@@ -320,6 +353,8 @@ export function validateSubmission(state: ViewState, meta: ModalMeta, known: Par
   let cold = false
   let retargetIds: string[] = []
   let excludeIds: string[] = []
+  let rtAll = false
+  let exAll = false
   if (placement === 'existing_adset') {
     if (campaignId) {
       adsetId = one(state, adsetBlockId(campaignId))
@@ -342,14 +377,35 @@ export function validateSubmission(state: ViewState, meta: ModalMeta, known: Par
     cold = aud.includes('cold')
     const rt = aud.includes('retargeting')
     if (!cold && !rt) errors.audience = 'Tick Cold, Retargeting, or both.'
-    if (rt) {
-      retargetIds = many(state, 'rt_audiences')
-      if (!retargetIds.length) errors[state.rt_audiences ? 'rt_audiences' : 'audience'] = state.rt_audiences ? 'Pick at least one retargeting audience.' : 'This ad account has no custom audiences to retarget.'
-    }
+    const lost = 'Kado lost the audience list. Close the form and run /kado-ad again.'
+    rtAll = many(state, 'rt_all').includes('all')
+    exAll = many(state, 'ex_all').includes('all')
+    if (rtAll && !rt) errors.rt_all = 'Tick Retargeting above too, or untick this.'
+    if (exAll && !aud.includes('exclude_purchasers')) errors.ex_all = 'Tick Exclude purchasers above too, or untick this.'
     if (aud.includes('exclude_purchasers')) {
-      excludeIds = many(state, 'exclude_audiences')
-      if (!excludeIds.length) errors[state.exclude_audiences ? 'exclude_audiences' : 'audience'] = state.exclude_audiences ? 'Pick the purchaser audience to exclude.' : 'This ad account has no purchaser audience to exclude.'
-    }
+      if (exAll) {
+        if (!known.audiences) errors.ex_all = lost
+        else excludeIds = known.audiences.filter(isPurchaserAudience).map((a) => a.id)
+      } else excludeIds = many(state, 'exclude_audiences')
+      if (!excludeIds.length && !errors.ex_all) {
+        errors[state.exclude_audiences ? 'exclude_audiences' : 'audience'] = state.exclude_audiences
+          ? 'Tick "Exclude all purchaser audiences" or pick at least one to exclude.'
+          : 'This ad account has no purchaser audience to exclude.'
+      }
+    } else exAll = false
+    if (rt) {
+      if (rtAll) {
+        // Every audience, minus the ones being excluded.
+        if (!known.audiences) errors.rt_all = lost
+        else retargetIds = known.audiences.map((a) => a.id).filter((id) => !excludeIds.includes(id))
+        if (known.audiences && !retargetIds.length) errors.rt_all = 'Every retargeting audience is also excluded. Untick one of them.'
+      } else retargetIds = many(state, 'rt_audiences')
+      if (!retargetIds.length && !errors.rt_all) {
+        errors[state.rt_audiences ? 'rt_audiences' : 'audience'] = state.rt_audiences
+          ? 'Tick "Use all retargeting audiences" or pick at least one.'
+          : 'This ad account has no custom audiences to retarget.'
+      }
+    } else rtAll = false
     const overlap = retargetIds.filter((id) => excludeIds.includes(id))
     if (overlap.length && !errors.exclude_audiences) errors.exclude_audiences = 'An audience can not be both targeted and excluded.'
   }
@@ -365,7 +421,7 @@ export function validateSubmission(state: ViewState, meta: ModalMeta, known: Par
       clientId: meta.clientId, channelId: meta.channelId, video, adName, primaryText, headline, description: str(state, 'description'), cta,
       landingUrl, urlTags, placement, campaignId, campaignName: campaign?.name ?? campaignId, adsetId, adsetName,
       adsetPaused: placement === 'existing_adset' && (known.adsets ?? []).find((a) => a.id === adsetId)?.status === 'PAUSED',
-      cbo, dailyBudget, cold, retargetIds, excludeIds, audienceNames: names, status,
+      cbo, dailyBudget, cold, retargetIds, excludeIds, rtAll, exAll, audienceNames: names, status,
     },
   }
 }

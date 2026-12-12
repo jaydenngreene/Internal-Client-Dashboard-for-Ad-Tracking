@@ -8,7 +8,7 @@ import { db } from '../../db'
 import { STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 import { adsetBlockId, buildVideoModal, ModalData, ModalMeta, validateSubmission, ViewState, VAD_OPEN, VIDEO_VIEW } from '../videoAds/modal'
 import { clientForChannel, CLIENT_CHANNEL, kadoUserFor, NOT_GCG_CHANNEL } from '../videoAds/gate'
-import { clearVideoAdCache, launchVideoAd, onAppMention } from '../videoAds/flow'
+import { audienceText, clearVideoAdCache, launchVideoAd, onAppMention } from '../videoAds/flow'
 import { videoAdsetParams, VideoContext, videoTiming } from '../videoAds/meta'
 import { VideoAdRequest } from '../videoAds/modal'
 import { slackCommandRoutes } from '../../routes/slackCommands'
@@ -217,7 +217,7 @@ describe('validateSubmission', () => {
       state({ ...newBase, campaign: { selected_option: { value: 'C1' } }, daily_budget: { value: '50' }, audience: { selected_options: [{ value: 'retargeting' }, { value: 'exclude_purchasers' }] }, rt_audiences: { selected_options: [] }, exclude_audiences: { selected_options: [{ value: 'A2' }] } }),
       meta({ placement: 'new_adset' }), data
     )
-    expect(!rtMissing.ok && rtMissing.errors.rt_audiences).toMatch(/at least one/)
+    expect(!rtMissing.ok && rtMissing.errors.rt_audiences).toMatch(/Use all retargeting audiences" or pick at least one/)
 
     const none = validateSubmission(state({ ...newBase, campaign: { selected_option: { value: 'C1' } }, daily_budget: { value: '50' }, audience: { selected_options: [] } }), meta({ placement: 'new_adset' }), data)
     expect(!none.ok && none.errors.audience).toMatch(/Cold, Retargeting/)
@@ -229,6 +229,62 @@ describe('validateSubmission', () => {
     expect(good.ok).toBe(true)
     if (!good.ok) return
     expect(good.req).toMatchObject({ dailyBudget: 50, cold: false, retargetIds: ['A1'], excludeIds: ['A2'], adsetName: 'VID_Adset' })
+  })
+})
+
+describe('video ad audiences: all, or any number by hand', () => {
+  const newBase = { ...base, placement: { selected_option: { value: 'new_adset' } }, adset_name: { value: 'VID_Adset' }, campaign: { selected_option: { value: 'C1' } }, daily_budget: { value: '50' } }
+  const many = (n: number, group: 'website' | 'customers', prefix: string) =>
+    Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, name: `${group === 'customers' ? 'Purchasers' : 'Visitors'} ${i}`, group }))
+  const big: ModalData = { ...data, audiences: [...many(130, 'website', 'W'), ...many(3, 'customers', 'P')] }
+
+  it('offers the "all" boxes, and says how many were left out of a group over 100', () => {
+    const v = buildVideoModal(meta({ placement: 'new_adset', campaignId: 'C1' }), big)
+    expect(ids(v)).toEqual(expect.arrayContaining(['rt_all', 'rt_audiences', 'ex_all', 'exclude_audiences']))
+    const blocks = v.blocks as Block[]
+    expect(JSON.stringify(blocks.find((b) => b.block_id === 'rt_all'))).toContain('Use all retargeting audiences (133)')
+    expect(JSON.stringify(blocks.find((b) => b.block_id === 'ex_all'))).toContain('Exclude all purchaser audiences (3)')
+    const picker = blocks.find((b) => b.block_id === 'rt_audiences')!
+    const website = picker.element!.option_groups.find((g: { label: { text: string } }) => g.label.text === 'Website visitors')
+    expect(website.options).toHaveLength(100)
+    const text = JSON.stringify(blocks)
+    expect(text).toContain('30 audiences are left out of these lists (Website visitors: 30 of 130)')
+    expect(text).toContain('Use all\\" still uses every one')
+    expect(text).not.toContain('—')
+    // no warning when nothing is cut
+    expect(JSON.stringify(buildVideoModal(meta({ placement: 'new_adset', campaignId: 'C1' }), data).blocks)).not.toContain('left out')
+  })
+
+  it('"Use all" retargets every audience, even ones not listed, minus the excluded', () => {
+    const v = validateSubmission(
+      state({ ...newBase, audience: { selected_options: [{ value: 'retargeting' }, { value: 'exclude_purchasers' }] }, rt_all: { selected_options: [{ value: 'all' }] }, rt_audiences: { selected_options: [] }, ex_all: { selected_options: [{ value: 'all' }] }, exclude_audiences: { selected_options: [] } }),
+      meta({ placement: 'new_adset' }), big
+    )
+    expect(v.ok).toBe(true)
+    if (!v.ok) return
+    expect(v.req.retargetIds).toHaveLength(130)
+    expect(v.req.retargetIds).toContain('W129')
+    expect(v.req.excludeIds).toEqual(['P0', 'P1', 'P2'])
+    expect(v.req).toMatchObject({ rtAll: true, exAll: true })
+    expect(audienceText(v.req)).toBe('retargeting: all retargeting audiences (130); excluding all purchaser audiences (3)')
+  })
+
+  it('hand-picked works with any number; Retargeting needs "all" or at least one', () => {
+    const picked = validateSubmission(
+      state({ ...newBase, audience: { selected_options: [{ value: 'retargeting' }] }, rt_audiences: { selected_options: [{ value: 'W1' }, { value: 'W2' }, { value: 'W3' }] } }),
+      meta({ placement: 'new_adset' }), big
+    )
+    expect(picked.ok && picked.req.retargetIds).toEqual(['W1', 'W2', 'W3'])
+    expect(picked.ok && picked.req.rtAll).toBe(false)
+
+    const neither = validateSubmission(state({ ...newBase, audience: { selected_options: [{ value: 'retargeting' }] }, rt_all: { selected_options: [] }, rt_audiences: { selected_options: [] } }), meta({ placement: 'new_adset' }), big)
+    expect(!neither.ok && neither.errors.rt_audiences).toMatch(/Use all retargeting audiences/)
+
+    const allNoTick = validateSubmission(state({ ...newBase, audience: { selected_options: [{ value: 'cold' }] }, rt_all: { selected_options: [{ value: 'all' }] } }), meta({ placement: 'new_adset' }), big)
+    expect(!allNoTick.ok && allNoTick.errors.rt_all).toMatch(/Tick Retargeting/)
+
+    const lost = validateSubmission(state({ ...newBase, audience: { selected_options: [{ value: 'retargeting' }] }, rt_all: { selected_options: [{ value: 'all' }] } }), meta({ placement: 'new_adset' }), { campaigns: data.campaigns })
+    expect(!lost.ok && lost.errors.rt_all).toMatch(/lost the audience list/)
   })
 })
 
@@ -249,6 +305,8 @@ describe('channel and user gating', () => {
     fake.guest = false
     fake.role = 'viewer'
     expect(await kadoUserFor('U1', CLIENT)).toMatchObject({ ok: false, message: expect.stringMatching(/edit access/) })
+    fake.role = 'account_lead'
+    expect(await kadoUserFor('U1', CLIENT)).toEqual({ ok: true, kadoUserId: KADO_USER })
     fake.role = 'media_buyer'
     fake.userExists = false
     expect(await kadoUserFor('U1', CLIENT)).toMatchObject({ ok: false, message: expect.stringMatching(/No Kado login/) })
@@ -271,7 +329,7 @@ function req(r: Partial<VideoAdRequest> = {}): VideoAdRequest {
   return {
     clientId: CLIENT, channelId: TEAM_CH, video: { kind: 'url', url: 'https://cdn.test/clip.mp4' }, adName: 'VID_OKO_1', primaryText: 'Body', headline: 'Head', description: 'Desc',
     cta: 'SHOP_NOW', landingUrl: 'https://oko.test/p', urlTags: STANDARD_URL_TAGS, placement: 'new_adset', campaignId: 'C1', campaignName: 'Prospecting', adsetId: null,
-    adsetName: 'VID_Adset', adsetPaused: false, cbo: false, dailyBudget: 50, cold: true, retargetIds: ['A1'], excludeIds: ['A2'], audienceNames: { A1: 'Visitors', A2: 'Purchasers' }, status: 'PAUSED', ...r,
+    adsetName: 'VID_Adset', adsetPaused: false, cbo: false, dailyBudget: 50, cold: true, retargetIds: ['A1'], excludeIds: ['A2'], rtAll: false, exAll: false, audienceNames: { A1: 'Visitors', A2: 'Purchasers' }, status: 'PAUSED', ...r,
   }
 }
 const graphCalls = () => calls.filter((c) => c.url.includes('graph')).map((c) => `${c.method} ${new URL(c.url).pathname.replace(/^\/v[\d.]+\//, '')}`)

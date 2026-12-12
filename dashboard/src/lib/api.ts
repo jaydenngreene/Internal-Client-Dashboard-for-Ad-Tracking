@@ -1085,11 +1085,12 @@ export function deleteClient(clientId: string): Promise<void> {
 }
 
 // ---------- Team & roles (2026-12-08) ----------
-export type Role = "admin" | "media_buyer" | "creative_strategist" | "viewer";
+export type Role = "admin" | "account_lead" | "media_buyer" | "creative_strategist" | "viewer";
 export type EffectiveRole = Role | "owner";
 
 export const ROLE_OPTIONS: { value: Role; label: string; description: string }[] = [
   { value: "admin", label: "Admin", description: "Everything, including settings and inviting people." },
+  { value: "account_lead", label: "Account lead", description: "Everything a media buyer can do, plus adding and removing people on the clients they're on." },
   { value: "media_buyer", label: "Media buyer", description: "All data. Can confirm pauses and budget changes, edit targets, goals and costs." },
   { value: "creative_strategist", label: "Creative strategist", description: "All data. Can manage creative tags and fatigue. Can't touch ad accounts or settings." },
   { value: "viewer", label: "Viewer", description: "Sees everything, changes nothing." },
@@ -1098,14 +1099,23 @@ export const ROLE_OPTIONS: { value: Role; label: string; description: string }[]
 export const ROLE_LABEL: Record<EffectiveRole, string> = {
   owner: "Owner",
   admin: "Admin",
+  account_lead: "Account lead",
   media_buyer: "Media buyer",
   creative_strategist: "Creative strategist",
   viewer: "Viewer",
 };
 
-const ROLE_RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, admin: 3, owner: 4 };
+const ROLE_RANK: Record<EffectiveRole, number> = { viewer: 0, creative_strategist: 1, media_buyer: 2, account_lead: 3, admin: 4, owner: 5 };
 export function roleAtLeast(role: EffectiveRole | null | undefined, needed: EffectiveRole): boolean {
   return !!role && ROLE_RANK[role] >= ROLE_RANK[needed];
+}
+
+// Mirrors canManageRole in api/src/lib/access.ts: admins and the owner manage
+// anyone but the owner; account leads (2026-12-11) manage roles up to their own.
+export function canManageRole(actor: EffectiveRole | null | undefined, target: EffectiveRole): boolean {
+  if (!actor || target === "owner") return false;
+  if (roleAtLeast(actor, "admin")) return true;
+  return actor === "account_lead" && ROLE_RANK[target] <= ROLE_RANK.account_lead;
 }
 
 async function sendJson<T>(path: string, method: string, body?: unknown): Promise<T> {
@@ -1161,8 +1171,6 @@ export interface TeamMember {
   all_clients: boolean;
   added_at: string;
   clients: { client_id: string; name: string; role: Role }[];
-  access_email: string | null;
-  meta_business_id: string | null;
 }
 
 export interface TeamInvite {
@@ -1224,7 +1232,7 @@ export const updateTeamMember = (userId: string, body: { role?: Role; all_client
 export const removeTeamMember = (userId: string) => sendJson<void>(`/team/members/${userId}`, "DELETE");
 
 // The email clients invite on their platforms and the Meta Business ID for
-// partner requests. Your own, or anyone's if you're the owner. Blank clears.
+// partner requests. Only the owner has these (clients add only him). Blank clears.
 export const updateAccessIds = (userId: string, body: { access_email?: string | null; meta_business_id?: string | null }) =>
   sendJson<{ access_email: string | null; meta_business_id: string | null }>(`/team/access/${userId}`, "PATCH", body);
 
@@ -2802,6 +2810,8 @@ export interface SetupItem {
   owner?: string;
   canSkip?: boolean;
   health?: boolean;
+  /** Only the account owner (Jayden) can tick it. */
+  ownerOnly?: boolean;
   status: "done" | "todo" | "not_needed" | "not_yet";
   detail: string | null;
   doneBy: string | null;

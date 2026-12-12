@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { ROLE_OPTIONS, type Role } from "@/lib/api";
+import { canManageRole, ROLE_OPTIONS, type EffectiveRole, type Role } from "@/lib/api";
 
 // Plain native select: keyboard- and screen-reader-friendly with no extra state.
 export function RoleSelect({
@@ -10,13 +10,17 @@ export function RoleSelect({
   disabled,
   className,
   id,
+  actorRole,
 }: {
   value: Role;
   onChange: (role: Role) => void;
   disabled?: boolean;
   className?: string;
   id?: string;
+  /** Only offer roles this person may give (account leads: up to account lead). */
+  actorRole?: EffectiveRole | null;
 }) {
+  const options = actorRole === undefined ? ROLE_OPTIONS : ROLE_OPTIONS.filter((o) => canManageRole(actorRole, o.value));
   return (
     <select
       id={id}
@@ -28,7 +32,7 @@ export function RoleSelect({
         className
       )}
     >
-      {ROLE_OPTIONS.map((o) => (
+      {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
         </option>

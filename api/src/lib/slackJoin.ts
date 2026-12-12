@@ -2,13 +2,13 @@ import { db } from '../db'
 import { ensureIcaRun } from './ica/pipeline'
 import { slackCall } from './slackChannels'
 import { testingProfile } from './creativeTesting/businessType'
-import { EffectiveRole, highestRole, isRole, ROLE_LABEL } from './access'
 
 // Client joins their #client- channel (2026-12-11). The account lead invites
 // the client as a guest by hand (Slack has no guest-invite API on Pro). When
 // they land, Kado posts one welcome that tags them: 1. their ICA form, 2. the
 // kickoff booking link, 3. the access checklist for their business type, then
-// who on the team to add on each platform (access email, Meta Business ID).
+// who to add: only the account owner (his access email and GCG's Meta
+// Business ID). He gives the rest of the team access himself.
 // Only in #client- channels Kado made itself (GCG Ops posts its own in the
 // ones it made at "Contract Signed"), only for guests or people from another
 // workspace (never GCG staff), and once per person per channel.
@@ -41,61 +41,41 @@ export function accessChecklist(niche: string | null | undefined): string[] {
   return out
 }
 
-/** One GCG person the client should add on their platforms. */
-export type AccessPerson = { name: string; role: string; email: string | null; metaBusinessId: string | null }
-
 /**
- * GCG's people on this client: the owner, plus everyone with access to it
- * (per-client assignments and agency-wide team members), with their role on
- * it. Viewers are left out (they don't need platform access), and so is anyone
- * who hasn't filled in an access email or Meta Business ID on the Team page.
- * The email shown is their access email, or their login email if that's empty.
+ * Who the client adds (2026-12-11, Jayden): only the account owner. Clients
+ * give GCG access through his access email and GCG's Meta Business ID; he then
+ * gives the team access inside his own Business portfolio and accounts, so the
+ * rest of the team is never listed here.
  */
-export async function clientPeople(clientId: string): Promise<AccessPerson[]> {
-  const { rows } = await db.query<{
-    user_id: string
-    role: string
-    first_name: string | null
-    last_name: string | null
-    email: string
-    access_email: string | null
-    meta_business_id: string | null
-  }>(
-    `SELECT p.user_id, p.role, u.first_name, u.last_name, u.email, u.access_email, u.meta_business_id
-     FROM clients c
-     JOIN LATERAL (
-       SELECT c.owner_user_id AS user_id, 'owner' AS role
-       UNION ALL SELECT cc.user_id, cc.role FROM client_collaborators cc WHERE cc.client_id = c.id
-       UNION ALL SELECT tm.user_id, tm.role FROM team_members tm WHERE tm.owner_user_id = c.owner_user_id AND tm.all_clients
-     ) p ON p.user_id IS NOT NULL
-     JOIN users u ON u.id = p.user_id
+export type OwnerAccess = { email: string | null; metaBusinessId: string | null }
+
+/** The client owner's access email (login email if blank) and Meta Business ID. */
+export async function clientOwnerAccess(clientId: string): Promise<OwnerAccess | null> {
+  const { rows } = await db.query<{ email: string | null; access_email: string | null; meta_business_id: string | null }>(
+    `SELECT u.email, u.access_email, u.meta_business_id
+     FROM clients c JOIN users u ON u.id = c.owner_user_id
      WHERE c.id = $1`,
     [clientId]
   )
-  return peopleToAdd(rows)
+  return ownerAccess(rows[0])
 }
 
-const ORDER: EffectiveRole[] = ['owner', 'admin', 'media_buyer', 'creative_strategist']
+export function ownerAccess(row: { email: string | null; access_email: string | null; meta_business_id: string | null } | undefined): OwnerAccess | null {
+  if (!row) return null
+  const email = row.access_email?.trim() || row.email?.trim() || null
+  const metaBusinessId = row.meta_business_id?.trim() || null
+  return email || metaBusinessId ? { email, metaBusinessId } : null
+}
 
-/** Merges each person's roles (highest wins), drops viewers and empty profiles, owner first. */
-export function peopleToAdd(
-  rows: { user_id: string; role: string; first_name: string | null; last_name: string | null; email: string; access_email: string | null; meta_business_id: string | null }[]
-): AccessPerson[] {
-  const byUser = new Map<string, (typeof rows)[number] & { best: EffectiveRole | null }>()
-  for (const r of rows) {
-    const role = r.role === 'owner' || isRole(r.role) ? (r.role as EffectiveRole) : null
-    const cur = byUser.get(r.user_id)
-    byUser.set(r.user_id, { ...r, best: highestRole(cur?.best, role) })
-  }
-  return [...byUser.values()]
-    .filter((p) => p.best && p.best !== 'viewer' && (p.access_email?.trim() || p.meta_business_id?.trim()))
-    .sort((a, b) => ORDER.indexOf(a.best!) - ORDER.indexOf(b.best!))
-    .map((p) => ({
-      name: [p.first_name, p.last_name].filter((x) => x?.trim()).join(' ').trim() || p.email,
-      role: ROLE_LABEL[p.best!],
-      email: p.access_email?.trim() || p.email || null,
-      metaBusinessId: p.meta_business_id?.trim() || null,
-    }))
+/** The "Who to add" line, e.g. "Add GCG on every platform above: Meta partner access with Business ID 1, and a@b.c for Shopify, ...". */
+export function whoToAddLine(owner: OwnerAccess, niche?: string | null): string {
+  const type = testingProfile(niche).type
+  const platforms = type === 'ecommerce' || type === 'other' ? 'Shopify, Klaviyo, Google and TikTok' : 'your CRM, website and Google'
+  const parts = [
+    owner.metaBusinessId ? `Meta partner access with Business ID ${owner.metaBusinessId}` : null,
+    owner.email ? `${owner.email} for ${platforms}` : null,
+  ].filter(Boolean)
+  return `Add GCG on every platform above: ${parts.join(', and ')}.`
 }
 
 export function joinMessage(
@@ -104,7 +84,7 @@ export function joinMessage(
   brand: string,
   checklist: string[],
   ica: string | null,
-  people: AccessPerson[] = [],
+  owner: OwnerAccess | null = null,
   niche?: string | null
 ): string {
   const steps = [
@@ -119,19 +99,7 @@ export function joinMessage(
   ]
   let n = 0
   const numbered = steps.map((s) => (s.startsWith('   ') ? s : `${++n}. ${s}`))
-  const type = testingProfile(niche).type
-  const platforms = type === 'ecommerce' || type === 'other' ? 'Shopify, Klaviyo, Google and TikTok' : 'your CRM, website, Google and any other tools above'
-  const who = people.length
-    ? [
-        '',
-        ':busts_in_silhouette: *Who to add*',
-        `Add each of these on every platform above: Meta partner access with the Business IDs, and the emails for ${platforms}.`,
-        ...people.map((p) => {
-          const ids = [p.email, p.metaBusinessId ? `Meta Business ID ${p.metaBusinessId}` : null].filter(Boolean).join(', ')
-          return `• *${p.name}* (${p.role}): ${ids}`
-        }),
-      ]
-    : []
+  const who = owner ? ['', ':busts_in_silhouette: *Who to add*', whoToAddLine(owner, niche)] : []
   return [
     `:tada: Hey <@${userId}>, welcome in${firstName ? `, ${firstName}` : ''}! This is ${brand}'s private channel with the GCG team.`,
     '',
@@ -177,10 +145,10 @@ export async function onMemberJoined(event: { user?: string; channel?: string })
   const ica = await ensureIcaRun(c.client_id)
     .then((r) => r.url)
     .catch(() => null)
-  const people = await clientPeople(c.client_id).catch(() => [])
+  const owner = await clientOwnerAccess(c.client_id).catch(() => null)
   await slackCall('chat.postMessage', {
     channel,
-    text: joinMessage(user, first, brand, accessChecklist(c.niche), ica, people, c.niche),
+    text: joinMessage(user, first, brand, accessChecklist(c.niche), ica, owner, c.niche),
     unfurl_links: false,
   })
   return 'posted'

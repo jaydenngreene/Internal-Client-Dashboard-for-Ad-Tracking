@@ -18,6 +18,21 @@ export const SLACK_COLORS = {
 // Client-facing messages are never colored (see slackUpdates.ts).
 
 /**
+ * Where a client's Slack posts go, from its alerts config: the webhook if one
+ * is set, otherwise the channel Kado built (`slack-channel:<id>`, posted by
+ * id with Kado's bot). Every team-side and client-side post resolves this way.
+ */
+export function slackUrls(config: object | null | undefined): { teamUrl: string | null; clientUrl: string | null } {
+  const c = (config ?? {}) as Record<string, unknown>
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  const channel = (id: string | null) => (id ? `slack-channel:${id}` : null)
+  return {
+    teamUrl: str(c.slack_webhook_url) ?? channel(str(c.slack_team_channel_id)),
+    clientUrl: str(c.slack_client_webhook_url) ?? channel(str(c.slack_client_channel_id)),
+  }
+}
+
+/**
  * POST a message to a Slack webhook URL, or (2026-12-11) to a channel by id
  * when the "url" is `slack-channel:<id>` (channels Kado built itself: Slack
  * apps can't create webhooks, so those are posted with Kado's bot).

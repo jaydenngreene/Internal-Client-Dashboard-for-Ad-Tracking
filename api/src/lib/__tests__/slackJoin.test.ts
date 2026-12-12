@@ -7,18 +7,7 @@ vi.mock('../../db', () => ({ db: { query: (...a: unknown[]) => query(...a) } }))
 vi.mock('../slackChannels', () => ({ slackCall: (...a: unknown[]) => slackCall(...a) }))
 vi.mock('../ica/pipeline', () => ({ ensureIcaRun: (...a: unknown[]) => ensureIcaRun(...a) }))
 
-import { accessChecklist, joinMessage, onMemberJoined, peopleToAdd } from '../slackJoin'
-
-const person = (over: Partial<Parameters<typeof peopleToAdd>[0][number]>) => ({
-  user_id: 'u1',
-  role: 'media_buyer',
-  first_name: 'Lee',
-  last_name: 'Ad',
-  email: 'lead@example.com',
-  access_email: null,
-  meta_business_id: null,
-  ...over,
-})
+import { accessChecklist, joinMessage, onMemberJoined, ownerAccess, whoToAddLine } from '../slackJoin'
 
 describe('client join welcome', () => {
   it('asks ecommerce for Shopify, service businesses for their CRM', () => {
@@ -45,26 +34,22 @@ describe('client join welcome', () => {
     expect(noIca).toContain('2. Give us access')
     expect(m).not.toContain('—')
   })
-  it('lists who to add after the checklist, skipping empty profiles', () => {
-    const people = peopleToAdd([
-      person({ user_id: 'o', role: 'owner', first_name: 'Olive', last_name: 'Own', email: 'owner@example.com', meta_business_id: '1234567890' }),
-      person({ user_id: 'b', role: 'media_buyer', access_email: 'buyer.access@example.com' }),
-      person({ user_id: 'b', role: 'admin', access_email: 'buyer.access@example.com' }), // same person twice: highest role wins
-      person({ user_id: 'e', role: 'creative_strategist', email: 'empty@example.com' }), // nothing filled in
-      person({ user_id: 'v', role: 'viewer', access_email: 'viewer@example.com' }), // viewers don't need access
-    ])
-    expect(people).toEqual([
-      { name: 'Olive Own', role: 'Owner', email: 'owner@example.com', metaBusinessId: '1234567890' },
-      { name: 'Lee Ad', role: 'Admin', email: 'buyer.access@example.com', metaBusinessId: null },
-    ])
-    const m = joinMessage('U1', 'Sam', 'OKO', ['*Shopify:* x'], 'https://k/ica/t', people, 'ecommerce')
+  it('lists only the account owner as who to add, after the checklist', () => {
+    const owner = ownerAccess({ email: 'owner@example.com', access_email: 'access@example.com', meta_business_id: '1234567890' })
+    expect(owner).toEqual({ email: 'access@example.com', metaBusinessId: '1234567890' })
+    const m = joinMessage('U1', 'Sam', 'OKO', ['*Shopify:* x'], 'https://k/ica/t', owner, 'ecommerce')
     expect(m.indexOf('Who to add')).toBeGreaterThan(m.indexOf('*Shopify:* x'))
     expect(m).toContain(
-      'Add each of these on every platform above: Meta partner access with the Business IDs, and the emails for Shopify, Klaviyo, Google and TikTok.'
+      'Add GCG on every platform above: Meta partner access with Business ID 1234567890, and access@example.com for Shopify, Klaviyo, Google and TikTok.'
     )
-    expect(m).toContain('• *Olive Own* (Owner): owner@example.com, Meta Business ID 1234567890')
-    expect(m).toContain('• *Lee Ad* (Admin): buyer.access@example.com')
-    expect(joinMessage('U1', 'Sam', 'OKO', ['x'], null, [])).not.toContain('Who to add')
+    expect(m).not.toContain('—')
+    expect(joinMessage('U1', 'Sam', 'OKO', ['x'], null, null)).not.toContain('Who to add')
+  })
+  it('falls back to the login email, and names CRM, website and Google for non-store clients', () => {
+    const owner = ownerAccess({ email: 'owner@example.com', access_email: null, meta_business_id: null })!
+    expect(whoToAddLine(owner, 'lead_gen')).toBe('Add GCG on every platform above: owner@example.com for your CRM, website and Google.')
+    expect(ownerAccess({ email: null, access_email: ' ', meta_business_id: null })).toBeNull()
+    expect(ownerAccess(undefined)).toBeNull()
   })
 })
 
@@ -89,11 +74,11 @@ describe('onMemberJoined', () => {
     expect(ensureIcaRun).not.toHaveBeenCalled()
   })
 
-  it('posts once for a guest, with the ICA first and the team to add', async () => {
+  it('posts once for a guest, with the ICA first and the owner to add', async () => {
     query
       .mockResolvedValueOnce(clientRow)
       .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-      .mockResolvedValueOnce({ rows: [person({ role: 'owner', access_email: 'lead@example.com', meta_business_id: '111222333' })] })
+      .mockResolvedValueOnce({ rows: [{ email: 'owner@example.com', access_email: 'lead@example.com', meta_business_id: '111222333' }] })
     ensureIcaRun.mockResolvedValue({ url: 'https://k/ica/t', created: false })
     slackCall.mockImplementation(async (method: string) =>
       method === 'users.info'
@@ -106,6 +91,7 @@ describe('onMemberJoined', () => {
     const post = slackCall.mock.calls.find((c) => c[0] === 'chat.postMessage')![1] as { text: string }
     expect(post.text).toContain('OKO')
     expect(post.text).toContain('1. <https://k/ica/t|')
-    expect(post.text).toContain('• *Lee Ad* (Owner): lead@example.com, Meta Business ID 111222333')
+    expect(post.text).toContain('Meta partner access with Business ID 111222333, and lead@example.com for Shopify')
+    expect(post.text).not.toContain('(Owner)')
   })
 })

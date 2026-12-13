@@ -6,6 +6,7 @@ import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprove
 import { buildAdset, markManualDone, retryBuild, withoutImages } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { decodeVariation, dismissVariations, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
+import { CMP_PREFIX, decodeCompetitor, requestCompetitorTest, testedMessage } from '../lib/creativeTesting/competitorIdeas'
 import { slackActor } from '../lib/budgetChanges'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
@@ -305,6 +306,29 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
           return
         }
         const update = payload.message ? requestedMessage(payload.message, c.adId, r.summary) : null
+        if (update) await respond(payload.response_url, update)
+      })
+      return reply.send()
+    }
+
+    // "Test this" under a competitor rebuild (lib/creativeTesting/competitorIdeas.ts).
+    if ((payload.actions[0].action_id ?? '').startsWith(`${CMP_PREFIX}:`)) {
+      const c = decodeCompetitor(payload.actions[0].action_id ?? '', payload.actions[0].value)
+      if (!c) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can send a version to testing.' })
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await requestCompetitorTest(c, userId || null).catch((err) => {
+          console.error('[competitor] test request failed', err)
+          return { ok: false as const, message: 'Kado hit an error saving that. Nothing was started. Try again in a minute.' }
+        })
+        if (!r.ok) {
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: r.message })
+          return
+        }
+        const update = payload.message ? testedMessage(payload.message, c.rebuildId, r.summary) : null
         if (update) await respond(payload.response_url, update)
       })
       return reply.send()

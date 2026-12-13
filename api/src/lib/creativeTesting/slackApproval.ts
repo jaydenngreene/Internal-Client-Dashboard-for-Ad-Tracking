@@ -48,7 +48,7 @@ export interface ApprovalAdset {
   /** New versions of a winning ad, asked for in Slack (variations.ts): that ad's name and the request. */
   version_of?: string | null
   variation_request_id?: string | null
-  version_kind?: 'image' | 'catalog' | null
+  version_kind?: 'image' | 'catalog' | 'competitor' | null
   /** Retargeting and catalog versions run to the original ad set's audience: that ad set and the ad. */
   version_adset_id?: string | null
   version_adset_name?: string | null
@@ -148,7 +148,7 @@ export function approvalBlocks(a: ApprovalAdset, gaps: SetupGap[] = []): unknown
       type: 'mrkdwn',
       text:
         `:art: *Creative test for approval: ${esc(a.client_name)}*${redo}\n` +
-        `*${esc(a.name)}*\n${a.version_of ? `*New versions of \`${esc(a.version_of)}\`:* ${a.version_kind === 'catalog' ? 'new text, same product cards' : 'new hooks, same look'}, extra test budget${a.version_adset_name ? ` · same audience as \`${esc(a.version_adset_name)}\`` : ''}` : a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
+        `*${esc(a.name)}*\n${a.version_of ? a.version_kind === 'competitor' ? `*${esc(a.version_of.replace(/^Competitor /, ''))} rebuild:* from the competitor creative post, extra test budget, its own ad set` : `*New versions of \`${esc(a.version_of)}\`:* ${a.version_kind === 'catalog' ? 'new text, same product cards' : 'new hooks, same look'}, extra test budget${a.version_adset_name ? ` · same audience as \`${esc(a.version_adset_name)}\`` : ''}` : a.is_iteration ? '*Iterations:* new hooks on proven ads, same images' : `Angle: *${esc(a.angle ?? 'n/a')}*`} · ${a.audience} · launches ${dayLabel(a.launch_date)} 12AM ET · ${money(budget)}/day · ${a.ads.length} ads`,
     },
   })
   a.ads.forEach((ad, i) => {

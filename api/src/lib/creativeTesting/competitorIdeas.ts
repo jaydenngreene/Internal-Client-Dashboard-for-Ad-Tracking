@@ -1,0 +1,381 @@
+import { db } from '../../db'
+import { slackSend, SLACK_COLORS } from '../slackPost'
+import { getSlackConfig } from '../slackUpdates'
+import { getClientTarget } from '../recommendations/targets'
+import { TEST_DAYS } from './decisions'
+import { startAgent, testCpa, versionsDaily, VariationSource } from './variations'
+
+// Competitor creative (2026-12-13, Jayden). Every Monday the competitor agent
+// searches the Meta Ad Library with each client's keywords and competitor
+// brands, keeps image ads that have run a long time (the proof they win), and
+// rebuilds each one for the client: same angle and layout, the client's own
+// products, imagery and words. Video ads come as links only, for the team to
+// film or generate.
+//
+// Kado posts them to the client's TEAM channel: the competitor's ad (image,
+// Ad Library link, copy, why it wins), then each rebuild with its copy and a
+// "Test this" button. A press becomes a request like new versions of a winner
+// (ad_variation_requests, source.kind = 'competitor'): the creative agent makes
+// the ad on the rebuild's look, it's posted for approval, and it runs in its
+// own ad set in the TEST campaign, on top of the weekly plan, never in a slot.
+
+export const CMP_PREFIX = 'cmp'
+const MAX_IDEAS = 5
+const MAX_REBUILDS = 2
+const MAX_VIDEOS = 5
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const AD_LIBRARY_RE = /^https:\/\/(www\.)?facebook\.com\/ads\/library\/\?id=\d{5,25}$/
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+const plain = (t: string) => ({ type: 'plain_text', text: t })
+const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+
+export interface CompetitorAd {
+  brand: string
+  ad_library_url: string
+  image_url: string
+  days_running: number
+  /** "X ads use this creative" in the Ad Library; 1 when it says nothing. */
+  copies: number
+  primary_text: string
+  headline: string
+  /** One or two sentences: why this ad is a proven winner and what makes it work. */
+  why: string
+}
+export interface Rebuild {
+  image_url: string
+  /** What was kept from the competitor's ad (angle, hook, layout), one sentence. */
+  angle: string
+  primary_text: string
+  ad_headline: string
+  ad_description: string
+  landing_url: string
+}
+export interface CompetitorIdea { competitor: CompetitorAd; rebuilds: Rebuild[] }
+export interface CompetitorVideo {
+  brand: string
+  ad_library_url: string
+  days_running: number
+  copies: number
+  primary_text: string
+  headline: string
+  /** What the video seems to be, if the agent can tell from the copy and thumbnail. Optional. */
+  note?: string
+}
+export interface CompetitorPost { week_of: string; ideas: CompetitorIdea[]; videos: CompetitorVideo[] }
+
+// ---------- checks ----------
+
+/** An image link Kado may download: https, a real host name, never the local network. */
+export function safeImageUrl(u: string): boolean {
+  let url: URL
+  try {
+    url = new URL(u)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+  const h = url.hostname.toLowerCase()
+  if (!h.includes('.') || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return false
+  // Bare IP addresses are refused outright (no private-network lookups).
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.startsWith('[')) return false
+  return true
+}
+
+function checkCompetitor(c: Partial<CompetitorAd> | undefined, at: string, errors: string[], needImage: boolean) {
+  if (!c || typeof c !== 'object') return void errors.push(`${at}: missing.`)
+  if (!str(c.brand)) errors.push(`${at}: brand required.`)
+  if (!AD_LIBRARY_RE.test(str(c.ad_library_url))) errors.push(`${at}: ad_library_url must look like https://www.facebook.com/ads/library/?id=<ad id>.`)
+  if (needImage && !safeImageUrl(str(c.image_url))) errors.push(`${at}: image_url must be an https link to the ad's image.`)
+  if (!Number.isInteger(c.days_running) || (c.days_running as number) < 0 || (c.days_running as number) > 3000) errors.push(`${at}: days_running must be a whole number of days.`)
+  if (!Number.isInteger(c.copies) || (c.copies as number) < 1 || (c.copies as number) > 1000) errors.push(`${at}: copies must be 1 or more.`)
+}
+
+/** Every problem with a post, or none. Nothing is downloaded or posted when there's one. */
+export function checkPost(p: Partial<CompetitorPost> | undefined): string[] {
+  const errors: string[] = []
+  if (!p || typeof p !== 'object') return ['Body required.']
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str(p.week_of))) errors.push('week_of required: the Monday, as YYYY-MM-DD.')
+  const ideas = Array.isArray(p.ideas) ? p.ideas : []
+  const videos = Array.isArray(p.videos) ? p.videos : []
+  if (!ideas.length && !videos.length) errors.push('Nothing to post: send at least one idea or video.')
+  if (ideas.length > MAX_IDEAS) errors.push(`At most ${MAX_IDEAS} image ideas a week.`)
+  if (videos.length > MAX_VIDEOS) errors.push(`At most ${MAX_VIDEOS} video ads a week.`)
+  ideas.forEach((idea, i) => {
+    const at = `Idea ${i + 1}`
+    checkCompetitor(idea?.competitor, `${at} competitor`, errors, true)
+    if (!str(idea?.competitor?.why)) errors.push(`${at} competitor: why required (what proves it wins).`)
+    const rebuilds = Array.isArray(idea?.rebuilds) ? idea.rebuilds : []
+    if (rebuilds.length < 1 || rebuilds.length > MAX_REBUILDS) errors.push(`${at}: 1 to ${MAX_REBUILDS} rebuilds.`)
+    rebuilds.forEach((r, j) => {
+      const rat = `${at} rebuild ${j + 1}`
+      if (!safeImageUrl(str(r?.image_url))) errors.push(`${rat}: image_url must be an https link to the finished image.`)
+      for (const k of ['angle', 'primary_text', 'ad_headline', 'ad_description'] as const) if (!str(r?.[k])) errors.push(`${rat}: ${k} required.`)
+      if (str(r?.ad_headline).length > 60) errors.push(`${rat}: ad_headline is over 60 characters.`)
+      if (str(r?.primary_text).length > 2000) errors.push(`${rat}: primary_text is over 2,000 characters.`)
+      try {
+        if (new URL(str(r?.landing_url)).protocol !== 'https:') throw new Error()
+      } catch {
+        errors.push(`${rat}: landing_url must be the client's https product or collection page.`)
+      }
+    })
+  })
+  videos.forEach((v, i) => checkCompetitor(v, `Video ${i + 1}`, errors, false))
+  return errors
+}
+
+// ---------- saving images ----------
+
+function kadoBase(): string {
+  const base = (process.env.API_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '')
+  if (!base) throw new Error("Kado doesn't know its own web address (API_URL), so it can't keep copies of the images.")
+  return base
+}
+
+/** Copies an image into Kado: Facebook's and the generator's links expire, Slack needs one that lasts. */
+async function keepImage(url: string, base: string): Promise<string> {
+  if (url.startsWith(`${base}/uploads/`)) return url
+  // Follow up to 3 redirects by hand, checking each address like the first.
+  let at = url
+  let res: Response | null = null
+  for (let hop = 0; hop < 4; hop++) {
+    if (!safeImageUrl(at)) throw new Error(`${cut(at, 80)} is not a link Kado may download.`)
+    res = await fetch(at, { redirect: 'manual', signal: AbortSignal.timeout(20_000) })
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+    if (!next) break
+    at = new URL(next, at).toString()
+    res = null
+  }
+  if (!res) throw new Error(`${cut(url, 80)} redirects too many times.`)
+  if (!res.ok) throw new Error(`Couldn't download ${cut(url, 80)} (${res.status}).`)
+  const type = res.headers.get('content-type') ?? ''
+  if (!type.startsWith('image/')) throw new Error(`${cut(url, 80)} is not an image (${type || 'no type'}).`)
+  const data = Buffer.from(await res.arrayBuffer())
+  if (data.length > MAX_IMAGE_BYTES) throw new Error(`${cut(url, 80)} is over 10 MB.`)
+  const { rows } = await db.query<{ id: string }>(`INSERT INTO uploaded_images (content_type, data) VALUES ($1, $2) RETURNING id`, [type, data])
+  return `${base}/uploads/${rows[0].id}`
+}
+
+// ---------- the Slack post ----------
+
+const daysLabel = (d: number) => (d >= 60 ? `${Math.round(d / 30)} months` : `${d} days`)
+const proof = (c: Pick<CompetitorAd, 'days_running' | 'copies'>) =>
+  `running ${daysLabel(c.days_running)}${c.copies > 1 ? ` · ${c.copies} copies` : ''}`
+
+export interface SavedRebuild extends Rebuild { id: string }
+
+/** One message per idea: the competitor's ad, then each rebuild and its button. */
+export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuilds: SavedRebuild[], daily: number | null): unknown[] {
+  const blocks: unknown[] = [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*${n}. ${esc(c.brand)}* · ${proof(c)} · <${c.ad_library_url}|View in Ad Library>\n${esc(cut(c.why, 600))}` },
+    },
+    { type: 'image', image_url: c.image_url, alt_text: cut(`${c.brand} ad`, 200) },
+  ]
+  const copy = [c.headline && `*Headline:* ${esc(cut(c.headline, 150))}`, c.primary_text && `*Primary text:* ${esc(cut(c.primary_text, 500))}`].filter(Boolean)
+  if (copy.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: copy.join('\n') }] })
+  rebuilds.forEach((r, i) => {
+    blocks.push({ type: 'divider' })
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `:art: *Our version${rebuilds.length > 1 ? ` ${i + 1}` : ''}* · ${esc(cut(r.angle, 300))}` } })
+    blocks.push({ type: 'image', image_url: r.image_url, alt_text: cut(`Our version of the ${c.brand} ad`, 200) })
+    blocks.push({
+      type: 'section',
+      block_id: `${CMP_PREFIX}:${r.id}`,
+      text: {
+        type: 'mrkdwn',
+        text: cut(
+          [`*Primary text:* ${esc(r.primary_text)}`, `*Headline:* ${esc(r.ad_headline)}`, `*Description:* ${esc(r.ad_description)}`, `*Link:* ${esc(r.landing_url)}`].join('\n'),
+          2900
+        ),
+      },
+    })
+    if (daily === null) {
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'No test button: this client has no target cost per purchase in Kado yet.' }] })
+      return
+    }
+    blocks.push({
+      type: 'actions',
+      block_id: `cmpact:${r.id}`,
+      elements: [
+        {
+          type: 'button',
+          style: 'primary',
+          action_id: `${CMP_PREFIX}:test:${clientId}:${r.id}`,
+          value: String(daily),
+          text: plain(`Test this ($${daily}/day)`),
+          confirm: {
+            title: plain('Test this version?'),
+            text: {
+              type: 'mrkdwn',
+              text: cut(`Did the client OK *$${daily} more a day* for ${TEST_DAYS} days ($${daily * TEST_DAYS})? It runs in its own ad set, on top of this week's tests. The agent makes the ad and posts it here for approval first.`, 300),
+            },
+            confirm: plain('Yes, test it'),
+            deny: plain('No'),
+          },
+        },
+      ],
+    })
+  })
+  return blocks
+}
+
+export function videoBlocks(videos: CompetitorVideo[]): unknown[] {
+  const blocks: unknown[] = [{ type: 'section', text: { type: 'mrkdwn', text: ':movie_camera: *Video ads to look at* (film it or generate it)' } }]
+  videos.forEach((v, i) => {
+    const lines = [
+      `*${i + 1}. ${esc(v.brand)}* · ${proof(v)} · <${v.ad_library_url}|Watch in Ad Library>`,
+      v.headline && `*Headline:* ${esc(cut(v.headline, 150))}`,
+      v.primary_text && `*Primary text:* ${esc(cut(v.primary_text, 700))}`,
+      v.note && `_${esc(cut(v.note, 300))}_`,
+    ].filter(Boolean)
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: cut(lines.join('\n'), 2900) } })
+  })
+  return blocks
+}
+
+const tag = (text: string) => [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }] }]
+
+export type PostResult = { ok: true; posted: number; rebuildIds: string[] } | { ok: false; status: number; errors: string[] }
+
+/** Checks, keeps copies of the images, saves the rebuilds and posts. dryRun: checks only. */
+export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, dryRun: boolean): Promise<PostResult> {
+  const errors = checkPost(p)
+  if (errors.length) return { ok: false, status: 422, errors }
+  const { rows: client } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])
+  if (!client[0]) return { ok: false, status: 404, errors: ['Client not found'] }
+  const { teamUrl } = await getSlackConfig(clientId)
+  if (!teamUrl) return { ok: false, status: 409, errors: ['No team Slack channel set for this client'] }
+  const cpa = await testCpa(clientId, await getClientTarget(clientId))
+  const daily = cpa ? versionsDaily(1, cpa) : null
+  if (dryRun) return { ok: true, posted: 0, rebuildIds: [] }
+
+  const base = kadoBase()
+  // Download everything first: a dead link stops the post before anything is saved.
+  const kept: { competitor: CompetitorAd; rebuilds: Rebuild[] }[] = []
+  try {
+    for (const idea of p.ideas ?? []) {
+      kept.push({
+        competitor: { ...idea.competitor, image_url: await keepImage(idea.competitor.image_url, base) },
+        rebuilds: await Promise.all(idea.rebuilds.map(async (r) => ({ ...r, image_url: await keepImage(r.image_url, base) }))),
+      })
+    }
+  } catch (err) {
+    return { ok: false, status: 422, errors: [(err as Error).message] }
+  }
+
+  const head = await slackSend(teamUrl, {
+    unfurl_links: false,
+    unfurl_media: false,
+    text: `Competitor creative · ${client[0].name} · week of ${p.week_of}`,
+    blocks: [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text:
+            `:mag: *Competitor creative · week of ${p.week_of}*\n` +
+            `${kept.length} long-running competitor ad${kept.length === 1 ? '' : 's'} rebuilt for ${esc(client[0].name)}` +
+            `${p.videos?.length ? `, plus ${p.videos.length} video ad${p.videos.length === 1 ? '' : 's'} to look at` : ''}. ` +
+            `"Test this" runs a version in its own ad set, on top of the weekly tests.`,
+        },
+      },
+    ],
+    attachments: tag('Competitor creative · Kado'),
+  })
+  if (!head.ok) throw new Error(`Slack post failed (${head.status})`)
+
+  let posted = 1
+  const rebuildIds: string[] = []
+  for (const [i, idea] of kept.entries()) {
+    const saved: SavedRebuild[] = []
+    for (const r of idea.rebuilds) {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO competitor_rebuilds (client_id, competitor, rebuild) VALUES ($1, $2, $3) RETURNING id`,
+        [clientId, JSON.stringify(idea.competitor), JSON.stringify(r)]
+      )
+      saved.push({ ...r, id: rows[0].id })
+      rebuildIds.push(rows[0].id)
+    }
+    const res = await slackSend(teamUrl, {
+      unfurl_links: false,
+      unfurl_media: false,
+      text: `Competitor idea ${i + 1}: ${idea.competitor.brand}`,
+      blocks: ideaBlocks(clientId, i + 1, idea.competitor, saved, daily),
+      attachments: tag('Competitor idea · test it or skip it'),
+    })
+    if (!res.ok) throw new Error(`Slack post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
+    posted++
+  }
+  if (p.videos?.length) {
+    const res = await slackSend(teamUrl, { unfurl_links: false, unfurl_media: false, text: 'Competitor video ads', blocks: videoBlocks(p.videos), attachments: tag('Competitor videos · links only') })
+    if (!res.ok) throw new Error(`Slack post failed (${res.status})`)
+    posted++
+  }
+  return { ok: true, posted, rebuildIds }
+}
+
+// ---------- pressing "Test this" ----------
+
+export interface CompetitorClick { clientId: string; rebuildId: string; daily: number }
+
+export function decodeCompetitor(actionId: string, value: string | undefined): CompetitorClick | null {
+  const [prefix, verb, clientId, rebuildId] = actionId.split(':')
+  const daily = Number(value)
+  if (prefix !== CMP_PREFIX || verb !== 'test' || !UUID_RE.test(clientId ?? '') || !UUID_RE.test(rebuildId ?? '')) return null
+  if (!(daily > 0) || daily > 1000) return null
+  return { clientId, rebuildId, daily }
+}
+
+export type CompetitorResult = { ok: true; summary: string; requestId: string } | { ok: false; message: string }
+
+export async function requestCompetitorTest(c: CompetitorClick, slackUserId: string | null): Promise<CompetitorResult> {
+  const { rows } = await db.query<{ competitor: CompetitorAd; rebuild: Rebuild }>(
+    `SELECT competitor, rebuild FROM competitor_rebuilds WHERE id = $1 AND client_id = $2`,
+    [c.rebuildId, c.clientId]
+  )
+  const row = rows[0]
+  if (!row) return { ok: false, message: "That version isn't in Kado anymore. Nothing was started." }
+  const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
+  if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
+  const adId = `cmp_${c.rebuildId}`
+  const { rows: asked } = await db.query(`SELECT 1 FROM ad_variation_requests WHERE client_id = $1 AND ad_id = $2 AND status IN ('queued', 'made')`, [c.clientId, adId])
+  if (asked.length) return { ok: false, message: 'This version was already sent to testing. Nothing was started twice.' }
+  const source: VariationSource & { competitor: Record<string, unknown> } = {
+    kind: 'competitor',
+    audience: 'COLD',
+    primary_text: row.rebuild.primary_text,
+    ad_headline: row.rebuild.ad_headline,
+    ad_description: row.rebuild.ad_description,
+    landing_url: row.rebuild.landing_url,
+    image_url: row.rebuild.image_url,
+    image_url_916: null,
+    competitor: { brand: row.competitor.brand, ad_library_url: row.competitor.ad_library_url, image_url: row.competitor.image_url, angle: row.rebuild.angle },
+  }
+  const name = `Competitor ${row.competitor.brand}`
+  const { rows: made } = await db.query<{ id: string }>(
+    `INSERT INTO ad_variation_requests (client_id, ad_id, ad_name, ad_count, daily_budget, target_cpa, source, requested_by)
+     VALUES ($1, $2, $3, 1, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING id`,
+    [c.clientId, adId, name, c.daily, cpa, JSON.stringify(source), slackUserId]
+  )
+  if (!made[0]) return { ok: false, message: 'This version was just sent to testing. Nothing was started twice.' }
+  const when = await startAgent()
+  return {
+    ok: true,
+    requestId: made[0].id,
+    summary: `:test_tube: Sent to testing${slackUserId ? ` by <@${slackUserId}>` : ''} · $${c.daily}/day for ${TEST_DAYS} days in its own ad set. The ad is posted here for approval ${when}.`,
+  }
+}
+
+/** After a press: the button becomes what happened; the ad and copy stay. */
+export function testedMessage(
+  message: { text?: string; blocks?: { block_id?: string }[]; attachments?: unknown[] },
+  rebuildId: string,
+  line: string
+): Record<string, unknown> | null {
+  const blocks = message.blocks ?? []
+  if (!blocks.some((b) => b.block_id === `cmpact:${rebuildId}`)) return null
+  const next = blocks.map((b) => (b.block_id === `cmpact:${rebuildId}` ? { type: 'context', block_id: `cmpdone:${rebuildId}`, elements: [{ type: 'mrkdwn', text: line }] } : b))
+  return { replace_original: true, text: message.text ?? '', blocks: next, ...(message.attachments ? { attachments: message.attachments } : {}) }
+}

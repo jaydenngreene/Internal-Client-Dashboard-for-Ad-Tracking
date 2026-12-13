@@ -43,8 +43,12 @@ export const versionsDaily = (n: number, targetCpa: number) => Math.ceil((n * 2 
 // ---------- the ad as it runs now ----------
 
 export interface VariationSource {
-  /** catalog: new text only, Meta fills in the products. Missing on requests from before 2026-12-12: image. */
-  kind?: 'image' | 'catalog'
+  /**
+   * catalog: new text only, Meta fills in the products. competitor: a rebuild of a
+   * competitor's ad the team picked from the Monday post (competitorIdeas.ts); the
+   * versions may keep its copy. Missing on requests from before 2026-12-12: image.
+   */
+  kind?: 'image' | 'catalog' | 'competitor'
   /** Missing: COLD. */
   audience?: Audience
   /** Set when the versions copy the original ad set's audience (retargeting and catalog ads). */
@@ -538,7 +542,8 @@ export async function saveVariations(clientId: string, requestId: string, input:
     if (heads.has(h)) errors.push(`${at}: same ${catalog ? 'opening line' : 'on-image headline'} as another version. Each one needs its own hook.`)
     if (rejected.has(h)) errors.push(`${at}: the team already turned down "${ad.on_image_headline}"${req.reject_note ? ` ("${req.reject_note}")` : ''}. Write a new hook.`)
     heads.add(h)
-    if (norm(ad.primary_text) === norm(req.source.primary_text)) errors.push(`${at}: primary text is the same as ${req.ad_name}'s. Write new primary text for the new hook.`)
+    // A competitor rebuild was written for the client already: its copy may run as is.
+    if (req.source.kind !== 'competitor' && norm(ad.primary_text) === norm(req.source.primary_text)) errors.push(`${at}: primary text is the same as ${req.ad_name}'s. Write new primary text for the new hook.`)
     if (ad.presentation !== ads[0].presentation || norm(ad.scene) !== norm(ads[0].scene)) {
       errors.push(`${at}: all versions keep ${req.ad_name}'s look (same presentation and scene). Only the hook changes.`)
     }

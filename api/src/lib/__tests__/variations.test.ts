@@ -186,6 +186,11 @@ describe('saving the versions', () => {
     expect((await saveVariations(CLIENT, REQ, [ad({ primary_text: 'While he truly shook up the world' }), two()[1]], false)).errors.join()).toContain('primary text is the same')
     expect(state.writes).toEqual([])
   })
+  it("a competitor rebuild may keep its own copy (it was written for the client)", async () => {
+    state.request = { ...state.request, ad_count: 1, source: { kind: 'competitor', primary_text: 'While he truly shook up the world' } }
+    const r = await saveVariations(CLIENT, REQ, [ad({ primary_text: 'While he truly shook up the world' })], true)
+    expect(r.errors.join()).not.toContain('primary text is the same')
+  })
   it('a request another run is working on is left alone', async () => {
     const source = { ...(state.request.source as object), claim: { run: 'night', at: new Date().toISOString() } }
     state.request = { ...state.request, source }

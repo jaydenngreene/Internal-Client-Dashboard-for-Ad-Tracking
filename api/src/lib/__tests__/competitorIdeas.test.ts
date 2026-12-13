@@ -1,0 +1,129 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const CLIENT = '7013f0f9-bb13-4cad-ae34-8ebfa0dce83f'
+const REBUILD = '576afce7-a30a-4685-9339-8150338c4b3b'
+const state = { rebuild: null as Record<string, unknown> | null, open: [] as unknown[], writes: [] as { sql: string; params: unknown[] }[] }
+vi.mock('../../db', () => ({
+  db: {
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      const rows = (r: unknown[]) => ({ rows: r, rowCount: r.length })
+      if (/^\s*(INSERT|UPDATE)/.test(sql)) {
+        state.writes.push({ sql, params })
+        return rows([{ id: 'req-1' }])
+      }
+      if (sql.includes('FROM competitor_rebuilds')) return rows(state.rebuild ? [state.rebuild] : [])
+      if (sql.includes("status IN ('queued', 'made')")) return rows(state.open)
+      return rows([])
+    }),
+  },
+}))
+vi.mock('../recommendations/targets', () => ({ getClientTarget: async () => ({ targetCpa: 30, targetRoas: 3 }) }))
+vi.mock('../creativeTesting/variations', async (orig) => ({
+  ...(await orig<typeof import('../creativeTesting/variations')>()),
+  testCpa: async () => 30,
+  startAgent: async () => 'tonight after 10 PM ET',
+}))
+
+import { checkPost, decodeCompetitor, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
+
+const competitor = (o: Record<string, unknown> = {}) => ({
+  brand: 'Legendary Rootz', ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', image_url: 'https://scontent.xx.fbcdn.net/v/t39/a.jpg',
+  days_running: 120, copies: 3, primary_text: 'Wear the story.', headline: 'Heritage tees', why: 'Running 4 months with 3 copies.', ...o,
+})
+const rebuild = (o: Record<string, unknown> = {}) => ({
+  image_url: 'https://cdn.higgsfield.ai/out/b.png', angle: 'Same legend-first layout', primary_text: 'He shook up the world.', ad_headline: 'The Ali Tee',
+  ad_description: 'Black-owned', landing_url: 'https://dwappeal.com/products/ali', ...o,
+})
+const post = (o: Record<string, unknown> = {}) => ({ week_of: '2026-12-14', ideas: [{ competitor: competitor(), rebuilds: [rebuild()] }], videos: [], ...o }) as any
+
+beforeEach(() => {
+  state.rebuild = { competitor: competitor(), rebuild: rebuild() }
+  state.open = []
+  state.writes = []
+})
+
+describe('safeImageUrl', () => {
+  it('takes https image links on real hosts', () => {
+    expect(safeImageUrl('https://scontent.xx.fbcdn.net/v/a.jpg?x=1')).toBe(true)
+  })
+  it('refuses http, bare IPs, localhost, ports and logins', () => {
+    for (const u of ['http://a.com/x.png', 'https://10.0.0.1/x.png', 'https://localhost/x.png', 'https://a.com:8443/x.png', 'https://u:p@a.com/x.png', 'https://[::1]/x.png', 'https://kado.internal/x', 'not a url'])
+      expect(safeImageUrl(u), u).toBe(false)
+  })
+})
+
+describe('checkPost', () => {
+  it('passes a good post', () => {
+    expect(checkPost(post())).toEqual([])
+  })
+  it('needs something to post and a Monday date', () => {
+    expect(checkPost(post({ week_of: 'monday', ideas: [] }))).toEqual(['week_of required: the Monday, as YYYY-MM-DD.', 'Nothing to post: send at least one idea or video.'])
+  })
+  it('caps ideas, rebuilds and videos', () => {
+    const many = Array.from({ length: 6 }, () => ({ competitor: competitor(), rebuilds: [rebuild()] }))
+    expect(checkPost(post({ ideas: many }))).toContain('At most 5 image ideas a week.')
+    expect(checkPost(post({ ideas: [{ competitor: competitor(), rebuilds: [rebuild(), rebuild(), rebuild()] }] }))).toContain('Idea 1: 1 to 2 rebuilds.')
+  })
+  it('needs a real Ad Library link, proof and copy', () => {
+    const e = checkPost(post({ ideas: [{ competitor: competitor({ ad_library_url: 'https://facebook.com/somepage', why: '', copies: 0 }), rebuilds: [rebuild({ ad_headline: '', landing_url: 'http://x.com' })] }] }))
+    expect(e).toContain('Idea 1 competitor: ad_library_url must look like https://www.facebook.com/ads/library/?id=<ad id>.')
+    expect(e).toContain('Idea 1 competitor: why required (what proves it wins).')
+    expect(e).toContain('Idea 1 competitor: copies must be 1 or more.')
+    expect(e).toContain('Idea 1 rebuild 1: ad_headline required.')
+    expect(e).toContain("Idea 1 rebuild 1: landing_url must be the client's https product or collection page.")
+  })
+  it('takes videos without images', () => {
+    const v = { brand: 'HGC Apparel', ad_library_url: 'https://www.facebook.com/ads/library/?id=2092097355002507', days_running: 72, copies: 1, primary_text: 'New drop', headline: '' }
+    expect(checkPost(post({ ideas: [], videos: [v] }))).toEqual([])
+  })
+})
+
+describe('the post', () => {
+  it('shows the competitor ad, our version and a Test this button with the cost', () => {
+    const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], 18) as any[]
+    expect(blocks[0].text.text).toContain('*1. Legendary Rootz* · running 4 months · 3 copies')
+    expect(blocks.filter((b) => b.type === 'image')).toHaveLength(2)
+    const button = blocks.find((b) => b.type === 'actions').elements[0]
+    expect(button.action_id).toBe(`cmp:test:${CLIENT}:${REBUILD}`)
+    expect(button.text.text).toBe('Test this ($18/day)')
+    expect(button.confirm.text.text).toContain('on top of this week')
+  })
+  it('has no button without a target cost per purchase', () => {
+    const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], null) as any[]
+    expect(blocks.some((b) => b.type === 'actions')).toBe(false)
+  })
+  it('lists videos as links', () => {
+    const blocks = videoBlocks([{ brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=1', days_running: 40, copies: 1, primary_text: 'x', headline: '' }]) as any[]
+    expect(blocks[1].text.text).toContain('<https://www.facebook.com/ads/library/?id=1|Watch in Ad Library>')
+  })
+})
+
+describe('pressing Test this', () => {
+  it('decodes only its own buttons', () => {
+    expect(decodeCompetitor(`cmp:test:${CLIENT}:${REBUILD}`, '18')).toEqual({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 })
+    expect(decodeCompetitor(`cmp:test:${CLIENT}:nope`, '18')).toBeNull()
+    expect(decodeCompetitor(`var:make:${CLIENT}:${REBUILD}`, '18')).toBeNull()
+    expect(decodeCompetitor(`cmp:test:${CLIENT}:${REBUILD}`, '5000')).toBeNull()
+  })
+  it('saves a competitor request for 1 ad on a cold audience', async () => {
+    const r = await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1')
+    expect(r.ok).toBe(true)
+    const insert = state.writes.find((w) => w.sql.includes('INSERT INTO ad_variation_requests'))!
+    expect(insert.params[1]).toBe(`cmp_${REBUILD}`)
+    expect(insert.params[2]).toBe('Competitor Legendary Rootz')
+    const source = JSON.parse(insert.params[5] as string)
+    expect(source).toMatchObject({ kind: 'competitor', audience: 'COLD', primary_text: 'He shook up the world.', image_url: 'https://cdn.higgsfield.ai/out/b.png' })
+    expect(source.competitor.ad_library_url).toContain('ads/library')
+  })
+  it('never starts the same version twice', async () => {
+    state.open = [{ '?column?': 1 }]
+    const r = await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1')
+    expect(r).toEqual({ ok: false, message: 'This version was already sent to testing. Nothing was started twice.' })
+  })
+  it('turns the button into what happened', () => {
+    const msg = { text: 't', blocks: [{ block_id: `cmp:${REBUILD}` }, { block_id: `cmpact:${REBUILD}` }] }
+    const out = testedMessage(msg, REBUILD, 'Sent') as any
+    expect(out.blocks[1]).toEqual({ type: 'context', block_id: `cmpdone:${REBUILD}`, elements: [{ type: 'mrkdwn', text: 'Sent' }] })
+    expect(testedMessage(msg, 'other', 'x')).toBeNull()
+  })
+})

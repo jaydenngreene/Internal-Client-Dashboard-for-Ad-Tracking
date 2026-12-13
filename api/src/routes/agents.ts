@@ -235,6 +235,7 @@ export async function agentRoutes(app: FastifyInstance) {
               COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel
        FROM clients c
        LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+       WHERE NOT c.is_demo
        ORDER BY c.name`
     )
     return reply.send(rows)
@@ -393,6 +394,7 @@ export async function agentRoutes(app: FastifyInstance) {
                 COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel
          FROM clients c
          LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+         WHERE NOT c.is_demo
          ORDER BY c.name`
       ),
     ])

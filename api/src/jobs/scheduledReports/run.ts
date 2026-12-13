@@ -42,7 +42,7 @@ async function getScheduledClients(frequency: 'weekly' | 'monthly'): Promise<Sch
   const { rows } = await db.query<ScheduledClient>(
     `SELECT clients.id, clients.name, clients.currency, clients.timezone, users.email
      FROM clients JOIN users ON users.id = clients.owner_user_id
-     WHERE clients.report_schedule_frequency = $1`,
+     WHERE clients.report_schedule_frequency = $1 AND NOT clients.is_demo`,
     [frequency]
   )
   return rows

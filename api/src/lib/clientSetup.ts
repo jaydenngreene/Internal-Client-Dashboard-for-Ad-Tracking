@@ -201,7 +201,7 @@ export function healthMessage(clientName: string, broke: string[], fixed: string
 
 /** Daily: every client's checks; post breaks and fixes to that client's team channel. */
 export async function runHealthChecks(): Promise<{ clients: number; alerts: number }> {
-  const { rows: clients } = await db.query<{ id: string; name: string }>(`SELECT id, name FROM clients ORDER BY name`)
+  const { rows: clients } = await db.query<{ id: string; name: string }>(`SELECT id, name FROM clients WHERE NOT is_demo ORDER BY name`)
   let alerts = 0
   for (const cl of clients) {
     try {

@@ -34,7 +34,8 @@ async function getDayMetrics(fromDate: string, toDate: string): Promise<Map<stri
        SELECT client_id, SUM(revenue) AS total FROM purchases
        WHERE purchased_at::date BETWEEN $1 AND $2 AND NOT COALESCE(refunded, false)
        GROUP BY client_id
-     ) rev ON rev.client_id = c.id`,
+     ) rev ON rev.client_id = c.id
+     WHERE NOT c.is_demo`,
     [fromDate, toDate]
   )
   const map = new Map<string, ClientDayMetrics>()

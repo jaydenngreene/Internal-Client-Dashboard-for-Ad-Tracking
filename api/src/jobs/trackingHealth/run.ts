@@ -27,7 +27,7 @@ async function getActiveClients(): Promise<ActiveClient[]> {
   // "Active" here means old enough to judge — a client created yesterday with zero
   // sessions isn't broken, it just hasn't been live long enough to have any yet.
   const { rows } = await db.query<ActiveClient>(
-    `SELECT id, name FROM clients WHERE created_at < NOW() - INTERVAL '${SILENT_DAYS} days'`
+    `SELECT id, name FROM clients WHERE NOT is_demo AND created_at < NOW() - INTERVAL '${SILENT_DAYS} days'`
   )
   return rows
 }

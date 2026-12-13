@@ -137,7 +137,7 @@ export function welcomeText(sopsChannelId: string, dashboardUrl: string | null):
     '• *Creative strategist*: all data. Manages creative tags and fatigue. No ad account or settings changes.',
     "• *Account lead*: everything a media buyer can do, plus adding and removing people on the clients they're on.",
     '• *Admin*: everything, including settings and inviting people.',
-    'Wrong role or missing a client? Ask Jayden in this channel.',
+    'Wrong role or missing a client? DM Jayden or an admin.',
     '',
     '*3. Your Slack channels*',
     "You get added to the private #gcg-<brand> channel for each client you work on: team only, and where Kado's briefs, checklists and alerts land. #client-<brand> channels include the client, so keep internal talk in #gcg-.",

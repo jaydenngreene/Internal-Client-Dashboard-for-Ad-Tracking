@@ -267,6 +267,7 @@ const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["def
   target_roas: s.target_roas?.toString() ?? "",
   pixel_id: s.pixel_id ?? "",
   page_id: s.page_id ?? "",
+  instagram_actor_id: s.instagram_actor_id ?? "",
   // Shown filled in with Kado's standard tags, so you can see what goes on every ad.
   url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
@@ -625,6 +626,16 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
             hint={draft.page_id ? "The page the ads run from." : "Empty: Kado finds it when the ad account can use one page, and saves it here after the first build."}
           >
             <Input inputMode="numeric" value={draft.page_id as string} onChange={set("page_id")} placeholder="Found automatically" />
+          </Field>
+          <Field
+            label="Instagram account"
+            hint={
+              draft.instagram_actor_id
+                ? "The Instagram account the ads run from."
+                : "Empty: Kado uses the one the client's ads already run from. To set it, enter the account's ID from Meta Business settings > Instagram accounts."
+            }
+          >
+            <Input inputMode="numeric" value={draft.instagram_actor_id as string} onChange={set("instagram_actor_id")} placeholder="Found automatically" />
           </Field>
           <Field
             label="Brand code"

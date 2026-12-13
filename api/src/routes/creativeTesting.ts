@@ -132,7 +132,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       if (v === 'bad') errors.push(`${k}: a number from ${min} to ${max}, or empty for Kado's default`)
       else sets[k] = v
     }
-    for (const k of ['pixel_id', 'page_id'] as const) {
+    for (const k of ['pixel_id', 'page_id', 'instagram_actor_id'] as const) {
       if (!(k in b)) continue
       const v = String(b[k] ?? '').trim()
       if (v && !/^\d{5,25}$/.test(v)) errors.push(`${k}: Meta ids are digits only`)

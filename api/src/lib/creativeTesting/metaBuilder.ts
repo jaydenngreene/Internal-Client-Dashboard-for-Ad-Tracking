@@ -3,12 +3,14 @@ import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
 import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from './businessType'
-import { addTodo, openTodoBlock } from '../briefTodos'
+import { addTodo, openTodoBlock, setTodoStatus, StoredTodo } from '../briefTodos'
+import { todayIn } from '../recommendations/performance'
+import { checkBuildSetup, gapLines } from './setupCheck'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { testCampaignName } from './naming'
 import { buildFailureFix, claimAlert, failureKey, releaseAlert } from './alertLog'
-import { dayLabel, loadApprovalAdset, ApprovalAdset } from './slackApproval'
+import { ACTION_PREFIX, dayLabel, loadApprovalAdset, ApprovalAdset } from './slackApproval'
 
 // Kado builds approved creative tests in Meta (2026-12-11). For each approved
 // ad set: the TEST_COLD_<brand> campaign (made once, ABO, Sales), the ad set
@@ -20,8 +22,10 @@ import { dayLabel, loadApprovalAdset, ApprovalAdset } from './slackApproval'
 //
 // After each ad is made Kado reads it back from Meta and checks the link tags
 // and landing page are exactly right. Anything that fails is posted RED in the
-// client's team channel with everything needed to upload it by hand, plus a
-// to-do checkbox; ticking it marks the ad set manual_done.
+// client's team channel with the fix, a Try again button (retryBuild) and, as
+// the backup, everything needed to upload it by hand plus a to-do checkbox;
+// ticking it marks the ad set manual_done. Missing setup is caught earlier:
+// setupCheck.ts runs before anyone can approve.
 
 const GRAPH_VERSION = process.env.FB_GRAPH_API_VERSION ?? 'v21.0'
 
@@ -326,11 +330,14 @@ async function uploadImage(ctx: BuildContext, url: string): Promise<string> {
 
 /** Read the ad back from Meta: link tags and landing page must be exactly what Kado sent. */
 export async function verifyAd(ctx: BuildContext, adId: string, link: string | null): Promise<string[]> {
-  const ad = await graph('GET', adId, ctx.token, { fields: 'creative{url_tags,asset_feed_spec{link_urls}}' })
+  const ad = await graph('GET', adId, ctx.token, { fields: 'creative{url_tags,asset_feed_spec{link_urls},object_story_spec{link_data{link}}}' })
   const problems: string[] = []
   if ((ad.creative?.url_tags ?? '') !== ctx.urlTags) problems.push(`link tags came back as "${ad.creative?.url_tags ?? ''}"`)
   if (link === null) return problems // catalog ad: the link is the original's, each card opens its product
   const links = (ad.creative?.asset_feed_spec?.link_urls ?? []).map((l: { website_url?: string }) => l.website_url)
+  // An ad uploaded by hand can have one link instead of an asset feed.
+  const single = ad.creative?.object_story_spec?.link_data?.link
+  if (!links.length && single) links.push(single)
   if (!links.includes(link)) problems.push(`landing page came back as ${links.join(', ') || 'missing'}`)
   return problems
 }
@@ -344,13 +351,23 @@ export interface BuildResult {
   failed: { conceptId: string | null; error: string }[]
 }
 
-/** Build one approved ad set. Picks up where a failed run stopped (existing ad set and ads are reused). */
-export async function buildAdset(adsetId: string): Promise<BuildResult> {
+/** A build cut off partway (a deploy) is picked up again after this long. */
+const STUCK_MINUTES = 15
+
+/**
+ * Build one approved ad set. Picks up where a failed run stopped (existing ad
+ * set and ads are reused). `again` = Try again on a failed build, or a build
+ * that was cut off: it first looks in Meta for anything already made, by Kado
+ * or by hand, so nothing is ever made twice.
+ */
+export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'building'; announce: boolean }): Promise<BuildResult> {
+  const { rows: before } = again ? await db.query<{ error: string | null }>(`SELECT error FROM creative_adsets WHERE id = $1`, [adsetId]) : { rows: [] }
   // Claim it, so two runs never build the same ad set.
   const claim = await db.query(
-    `UPDATE creative_adsets SET status = 'building', error = NULL WHERE id = $1 AND status = 'approved'
+    `UPDATE creative_adsets SET status = 'building', error = NULL, building_at = NOW() WHERE id = $1 AND status = $2::text
+       AND ($2::text <> 'building' OR building_at < NOW() - make_interval(mins => ${STUCK_MINUTES}))
        AND EXISTS (SELECT 1 FROM creative_settings cs WHERE cs.client_id = creative_adsets.client_id AND cs.enabled) RETURNING client_id`,
-    [adsetId]
+    [adsetId, again?.from ?? 'approved']
   )
   if (!claim.rowCount) return { adsetId, status: 'skipped', built: [], failed: [] }
   const clientId: string = claim.rows[0].client_id
@@ -362,11 +379,24 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
   let metaAdsetId: string | null = null
   try {
     ctx = await buildContext(clientId)
+    if (a.version_kind !== 'catalog' && !ctx.instagramId) throw new MetaError('No Instagram account: set it in Creative testing settings.', null, false)
     const { rows } = await db.query<{ meta_adset_id: string | null; meta_campaign_id: string | null }>(
       `SELECT meta_adset_id, meta_campaign_id FROM creative_adsets WHERE id = $1`,
       [adsetId]
     )
     metaAdsetId = rows[0].meta_adset_id
+    if (!metaAdsetId && again) {
+      const c = ctx
+      const found = await withRetry(() =>
+        graph('GET', `${c.account}/adsets`, c.token, { fields: 'id,name,effective_status,campaign_id', filtering: [{ field: 'name', operator: 'EQUAL', value: a.name }] })
+      )
+      const match = (found.data ?? []).filter(inUse).find((x: MetaItem) => x.name === a.name)
+      if (match) {
+        metaAdsetId = String(match.id)
+        await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, meta_campaign_id = $3 WHERE id = $1`, [adsetId, metaAdsetId, match.campaign_id])
+      }
+    }
+    if (again) await moveLateLaunch(a, !!metaAdsetId)
     if (!metaAdsetId) {
       const campaignId = await ensureTestCampaign(clientId, ctx, a.audience === 'COLD' ? 'COLD' : 'RT')
       if (a.daily_budget === null) throw new MetaError('The ad set has no daily budget.', null, false)
@@ -389,9 +419,34 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
       [adsetId]
     )
     const already = new Map(done.map((d) => [d.concept_id, d.meta_ad_id]))
-    for (const ad of a.ads) {
-      if (already.get(ad.concept_id)) { built.push(ad.concept_id); continue }
+    let inMeta: MetaItem[] = []
+    let todo = a.ads
+    if (again) {
+      const c = ctx
+      const set = metaAdsetId
       try {
+        inMeta = ((await withRetry(() => graph('GET', `${set}/ads`, c.token, { fields: 'id,name,effective_status', limit: 100 }))).data ?? []).filter(inUse)
+      } catch (e) {
+        // Can't see what's there, so make nothing: a duplicate is worse than one more press.
+        for (const ad of a.ads) failed.push({ conceptId: ad.concept_id, error: `Couldn't check which ads are already in Meta: ${(e as Error).message}` })
+        todo = []
+      }
+    }
+    for (const ad of todo) {
+      const saved = already.get(ad.concept_id)
+      if (saved && !again) { built.push(ad.concept_id); continue }
+      const existing = inMeta.find((x) => x.id === saved) ?? inMeta.find((x) => x.name === ad.concept_id)
+      try {
+        if (existing) {
+          const link = a.version_kind === 'catalog' ? null : cleanLandingUrl(ad.landing_url)
+          await db.query(`UPDATE creative_concepts SET meta_ad_id = $2, landing_url = COALESCE($3, landing_url) WHERE adset_id = $1 AND concept_id = $4`, [adsetId, existing.id, link, ad.concept_id])
+          const problems = await verifyAd(ctx, existing.id, link)
+          if (problems.length) throw new MetaError(`Already in Meta, but its tracking is wrong: ${problems.join('; ')}.`, null, false)
+          // Kado paused this one itself over its tracking; that's right now.
+          if (pausedForTracking(before[0]?.error, ad.concept_id)) await graph('POST', existing.id, ctx.token, { status: 'ACTIVE' })
+          built.push(ad.concept_id)
+          continue
+        }
         const catalog = a.version_kind === 'catalog'
         if (!catalog && (!ad.image_url || !ad.image_url_916)) throw new MetaError('Missing the 4:5 or 9:16 image.', null, false)
         const c = ctx
@@ -429,11 +484,73 @@ export async function buildAdset(adsetId: string): Promise<BuildResult> {
     [adsetId, status, failed.length ? failed.map((f) => `${f.conceptId ?? 'ad set'}: ${f.error}`).join('\n').slice(0, 4000) : null]
   )
   const result: BuildResult = { adsetId, status, built, failed }
+  if (status === 'live') await closeManualTodo(adsetId).catch((err) => console.error('[creative] closing the upload to-do failed', err))
+  if (again && !again.announce) return result
   await postBuildResult(clientId, a, result, ctx?.urlTags ?? STANDARD_URL_TAGS).catch((err) => console.error('[creative] build post failed', err))
   return result
 }
 
-/** Every approved ad set, oldest launch first (scheduler + right after an Approve). */
+interface MetaItem {
+  id: string
+  name: string
+  effective_status: string
+  campaign_id?: string
+}
+const inUse = (x: MetaItem) => !['DELETED', 'ARCHIVED'].includes(x.effective_status)
+
+/** Did the last try end with this ad's tracking wrong? Kado pauses those itself. */
+export function pausedForTracking(lastError: string | null | undefined, conceptId: string): boolean {
+  return (lastError ?? '').split('\n').some((l) => l.startsWith(`${conceptId}: `) && /tracking is wrong/i.test(l))
+}
+
+/** A retry after launch day: test days count from when the ads can really run. */
+async function moveLateLaunch(a: ApprovalAdset, adsetInMeta: boolean): Promise<void> {
+  const today = todayIn('America/New_York')
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10)
+  const launch = adsetInMeta ? today : tomorrow
+  if (a.launch_date >= launch) return
+  await db.query(`UPDATE creative_concepts SET launch_date = $2::date WHERE adset_id = $1 AND meta_ad_id IS NULL`, [a.id, launch])
+  // Ads already running keep the ad set's day.
+  const moved = await db.query(
+    `UPDATE creative_adsets SET launch_date = $2::date WHERE id = $1
+       AND NOT EXISTS (SELECT 1 FROM creative_concepts c WHERE c.adset_id = $1 AND c.meta_ad_id IS NOT NULL)`,
+    [a.id, launch]
+  )
+  if (moved.rowCount) a.launch_date = launch
+}
+
+/** The ads are in Meta, so nobody should upload them by hand any more. */
+async function closeManualTodo(adsetId: string): Promise<void> {
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT t.id FROM creative_adsets s JOIN brief_todos t ON t.id = s.manual_todo_id WHERE s.id = $1 AND t.status = 'open'`,
+    [adsetId]
+  )
+  if (rows[0]) await setTodoStatus(rows[0].id, 'done', null)
+}
+
+/**
+ * Try again on the red post: check the setup, build, and hand back the message
+ * that replaces the post (built, or what's still wrong).
+ */
+export async function retryBuild(adsetId: string): Promise<{ ok: false; message: string } | { ok: true; body: Record<string, unknown> }> {
+  const a = await loadApprovalAdset(adsetId)
+  if (!a) return { ok: false, message: 'That ad set no longer exists.' }
+  if (a.status === 'live') return { ok: false, message: 'These ads are already in Meta. Nothing left to do.' }
+  if (a.status === 'manual_done') return { ok: false, message: 'Someone marked these ads as uploaded by hand, so Kado left them alone.' }
+  if (a.status === 'building' || a.status === 'approved') return { ok: false, message: 'Kado is already building this one.' }
+  if (a.status !== 'failed') return { ok: false, message: `This ad set can't be retried (${a.status.replace('_', ' ')}).` }
+  if (!a.testing_on) return { ok: false, message: 'Creative testing is off for this client. Turn it on in Kado, then press Try again.' }
+  const gaps = await checkBuildSetup(a)
+  if (gaps.length) return { ok: false, message: `*Not yet. Fix this first, then press Try again:*\n${gapLines(gaps)}` }
+  const r = await buildAdset(adsetId, { from: 'failed', announce: false })
+  if (r.status === 'skipped') return { ok: false, message: 'Kado is already building this one.' }
+  const now = (await loadApprovalAdset(adsetId)) ?? a
+  if (r.status === 'live') return { ok: true, body: builtMessage(now, r) }
+  const { rows } = await db.query<{ url_tags: string | null }>(`SELECT url_tags FROM creative_settings WHERE client_id = $1`, [a.client_id])
+  return { ok: true, body: await failureMessage(a.client_id, now, r, rows[0]?.url_tags || STANDARD_URL_TAGS) }
+}
+
+/** Every approved ad set, oldest launch first (scheduler + right after an Approve), then any build that was cut off. */
 export async function buildApproved(): Promise<BuildResult[]> {
   // Only clients with creative testing on: an approved ad set waits while it's off.
   const { rows } = await db.query<{ id: string }>(
@@ -442,6 +559,10 @@ export async function buildApproved(): Promise<BuildResult[]> {
   )
   const out: BuildResult[] = []
   for (const r of rows) out.push(await buildAdset(r.id))
+  const { rows: stuck } = await db.query<{ id: string }>(
+    `SELECT id FROM creative_adsets WHERE status = 'building' AND kind = 'test' AND building_at < NOW() - make_interval(mins => ${STUCK_MINUTES}) LIMIT 20`
+  )
+  for (const r of stuck) out.push(await buildAdset(r.id, { from: 'building', announce: true }))
   return out
 }
 
@@ -462,6 +583,11 @@ export function manualAdText(ad: ApprovalAdset['ads'][number], urlTags: string):
   )
 }
 
+function builtMessage(a: ApprovalAdset, r: BuildResult): Record<string, unknown> {
+  const text = `:rocket: *Built in Meta: ${esc(a.name)}* (${esc(a.client_name)})\n${r.built.length} ads · $${(a.daily_budget ?? 0).toFixed(2)}/day · starts ${dayLabel(a.launch_date)} 12AM ET · tracking checked on every ad`
+  return { text: `Built in Meta: ${a.name}`, attachments: [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }] }] }
+}
+
 async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string): Promise<void> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) return
@@ -469,8 +595,7 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
     slackSend(cfg.teamUrl!, body)
 
   if (r.status === 'live') {
-    const text = `:rocket: *Built in Meta: ${esc(a.name)}* (${a.client_name})\n${r.built.length} ads · $${(a.daily_budget ?? 0).toFixed(2)}/day · starts ${dayLabel(a.launch_date)} 12AM ET · tracking checked on every ad`
-    await send({ text: `Built in Meta: ${a.name}`, attachments: [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }] }] })
+    await send(builtMessage(a, r))
     return
   }
 
@@ -486,55 +611,79 @@ async function postBuildResult(clientId: string, a: ApprovalAdset, r: BuildResul
   }
 }
 
-async function postBuildFailure(
-  clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string, send: (body: Record<string, unknown>) => Promise<Response>
-): Promise<void> {
+/** The same error on every ad reads once; otherwise each error names its ads. */
+export function failureLines(r: BuildResult): string {
+  const by = new Map<string, (string | null)[]>()
+  for (const f of r.failed) by.set(f.error, [...(by.get(f.error) ?? []), f.conceptId])
+  return [...by.entries()]
+    .map(([error, ids]) => (ids.includes(null) || (by.size === 1 && !r.built.length) ? esc(error) : `${ids.map((x) => `\`${esc(x!)}\``).join(', ')}: ${esc(error)}`))
+    .join('\n')
+}
+
+/** The red post: what went wrong, the fix, Try again, then the hand-upload backup. */
+export function failureBlocks(a: ApprovalAdset, r: BuildResult, urlTags: string, campaign: string, todoBlock: unknown): unknown[] {
   const whole = r.failed.some((f) => f.conceptId === null)
   const failedAds = whole ? a.ads : a.ads.filter((ad) => r.failed.some((f) => f.conceptId === ad.concept_id))
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
-  const todo = await addTodo(clientId, today, {
-    who: 'Media buyer',
-    text: whole
-      ? `Upload ${a.name} by hand in Meta (${failedAds.length} ads): Kado couldn't post it. Details in the red creative post.`
-      : `Upload ${failedAds.length} ad(s) by hand into ${a.name} in Meta: Kado couldn't post them. Details in the red creative post.`,
-    priority: 'high',
-  })
-  await db.query(`UPDATE creative_adsets SET manual_todo_id = $2 WHERE id = $1`, [a.id, todo.id])
-
-  const { rows: br } = await db.query<{ brand_code: string | null }>(`SELECT brand_code FROM creative_settings WHERE client_id = $1`, [clientId])
-  const campaign = testCampaignName(a.audience === 'COLD' ? 'COLD' : 'RT', br[0]?.brand_code || a.client_name)
+  const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text: cut(text, 2900) } })
   const blocks: unknown[] = [
+    section(`:rotating_light: *Didn't post to Meta: ${esc(a.name)}* (${esc(a.client_name)})\n*What went wrong:* ${cut(failureLines(r), 2000)}`),
+    section(`*Fix:* ${esc(buildFailureFix(r.failed.map((f) => f.error)))}`),
     {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text:
-          `:rotating_light: *Didn't post to Meta: ${esc(a.name)}* (${a.client_name})\n` +
-          (whole
-            ? `Kado couldn't make the ad set. Make it by hand: name \`${esc(a.name)}\`, in campaign \`${campaign}\` (ABO, Sales), $${(a.daily_budget ?? 0).toFixed(2)}/day, ${a.version_adset_name ? `same audience and settings as ad set \`${esc(a.version_adset_name)}\` (duplicate it)` : 'Purchase on the client pixel, Advantage+ audience US 18+, Advantage+ placements, 7-day click 1-day view'}, starts ${dayLabel(a.launch_date)} 12AM ET, no end date.`
-            : `The ad set is live in Meta${r.built.length ? ` with ${r.built.length} ad(s)` : ''}. Add the ad(s) below to it by hand.`) +
-          `\nAdvantage+ creative enhancements OFF. Use the exact ad names and URL parameters so Kado can track them.`,
-      },
+      type: 'actions',
+      block_id: `${ACTION_PREFIX}_retry:${a.id}`,
+      elements: [{ type: 'button', style: 'primary', action_id: `${ACTION_PREFIX}:retry:${a.id}`, value: a.id, text: { type: 'plain_text', text: 'Try again' } }],
     },
-    { type: 'context', elements: [{ type: 'mrkdwn', text: cut(`Meta said: ${r.failed.map((f) => `${f.conceptId ?? 'ad set'}: ${esc(f.error)}`).join(' | ')}`, 2900) }] },
-    { type: 'section', text: { type: 'mrkdwn', text: cut(`*Fix:* ${esc(buildFailureFix(r.failed.map((f) => f.error)))}`, 2900) } },
+    { type: 'divider' },
+    section(
+      `*Only if Try again keeps failing, upload by hand:*\n` +
+        (whole
+          ? `Make the ad set: name \`${esc(a.name)}\`, in campaign \`${campaign}\` (ABO, Sales), $${(a.daily_budget ?? 0).toFixed(2)}/day, ${a.version_adset_name ? `same audience and settings as ad set \`${esc(a.version_adset_name)}\` (duplicate it)` : 'Purchase on the client pixel, Advantage+ audience US 18+, Advantage+ placements, 7-day click 1-day view'}, starts ${dayLabel(a.launch_date)} 12AM ET, no end date.`
+          : `The ad set is in Meta${r.built.length ? ` with ${r.built.length} ad(s)` : ''}. Add the ad(s) below to it.`) +
+        `\nAdvantage+ creative enhancements OFF. Use the exact ad names and URL parameters so Kado can track them.`
+    ),
   ]
   for (const ad of failedAds) {
     blocks.push({ type: 'divider' })
-    if (a.version_kind === 'catalog') blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `Duplicate \`${esc(a.version_of ?? '')}\` and change only the name and text:` } })
-    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: manualAdText(ad, urlTags) } })
+    if (a.version_kind === 'catalog') blocks.push(section(`Duplicate \`${esc(a.version_of ?? '')}\` and change only the name and text:`))
+    blocks.push(section(manualAdText(ad, urlTags)))
     if (ad.image_url && /^https:\/\//.test(ad.image_url)) blocks.push({ type: 'image', image_url: ad.image_url, alt_text: ad.concept_id })
   }
-  blocks.push({ type: 'divider' })
-  blocks.push(openTodoBlock(todo, today))
+  blocks.push({ type: 'divider' }, todoBlock)
+  return blocks
+}
+
+async function failureMessage(clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string): Promise<Record<string, unknown>> {
+  const today = todayIn('America/New_York')
+  const n = r.failed.some((f) => f.conceptId === null) ? a.ads.length : r.failed.length
+  const text = `Get ${a.name} into Meta (${n} ad${n === 1 ? '' : 's'}): do the fix in the red creative post and press Try again, or upload by hand and tick Done.`
+  // One to-do per ad set, however many tries it takes.
+  const { rows: open } = await db.query<StoredTodo>(
+    `UPDATE brief_todos t SET text = $2 FROM creative_adsets s WHERE s.id = $1 AND t.id = s.manual_todo_id AND t.status = 'open'
+     RETURNING t.id, t.who, t.text, to_char(t.first_brief_date, 'YYYY-MM-DD') AS first_brief_date, t.priority`,
+    [a.id, text]
+  )
+  const todo = open[0] ?? (await addTodo(clientId, today, { who: 'Media buyer', text, priority: 'high' }))
+  await db.query(`UPDATE creative_adsets SET manual_todo_id = $2 WHERE id = $1`, [a.id, todo.id])
+  const { rows: br } = await db.query<{ brand_code: string | null }>(`SELECT brand_code FROM creative_settings WHERE client_id = $1`, [clientId])
+  const campaign = testCampaignName(a.audience === 'COLD' ? 'COLD' : 'RT', br[0]?.brand_code || a.client_name)
   const fallback = `Didn't post to Meta: ${a.name}`
-  const res = await send({ text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks }] })
-  if (!res.ok) {
-    // Never lose a failure: resend without images.
-    const noImages = blocks.filter((b) => (b as { type: string }).type !== 'image')
-    const again = await send({ text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks: noImages }] })
-    if (!again.ok) throw new Error(`Slack post failed (${again.status})`)
-  }
+  return { text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks: failureBlocks(a, r, urlTags, campaign, openTodoBlock(todo, today)) }] }
+}
+
+/** The same message without its images: Slack refuses a whole post over one it can't load. */
+export function withoutImages(body: Record<string, unknown>): Record<string, unknown> {
+  const atts = (body.attachments ?? []) as { blocks?: { type: string }[] }[]
+  return { ...body, attachments: atts.map((x) => ({ ...x, blocks: (x.blocks ?? []).filter((b) => b.type !== 'image') })) }
+}
+
+async function postBuildFailure(
+  clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string, send: (body: Record<string, unknown>) => Promise<Response>
+): Promise<void> {
+  const body = await failureMessage(clientId, a, r, urlTags)
+  const res = await send(body)
+  if (res.ok) return
+  const again = await send(withoutImages(body))
+  if (!again.ok) throw new Error(`Slack post failed (${again.status})`)
 }
 
 /** The media buyer ticked Done on a manual-upload to-do. */

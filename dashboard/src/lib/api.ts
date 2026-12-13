@@ -2706,6 +2706,7 @@ export interface CreativeTestingSettings {
   target_roas: number | null;
   pixel_id: string | null;
   page_id: string | null;
+  instagram_actor_id?: string | null;
   url_tags: string | null;
   scale_daily_budget: number | null;
   auto_pause_kills: boolean;

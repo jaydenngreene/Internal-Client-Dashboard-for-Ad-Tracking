@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
-import { buildAdset, markManualDone } from '../lib/creativeTesting/metaBuilder'
+import { buildAdset, markManualDone, retryBuild, withoutImages } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { decodeVariation, dismissVariations, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
 import { slackActor } from '../lib/budgetChanges'
@@ -55,13 +55,14 @@ interface InteractionPayload {
   state?: { values?: Record<string, Record<string, { selected_option?: { value?: string } | null; value?: string | null }>> }
 }
 
-async function respond(responseUrl: string | undefined, body: Record<string, unknown>): Promise<void> {
-  if (!responseUrl || !/^https:\/\/hooks\.slack\.com\//.test(responseUrl)) return
+async function respond(responseUrl: string | undefined, body: Record<string, unknown>): Promise<boolean> {
+  if (!responseUrl || !/^https:\/\/hooks\.slack\.com\//.test(responseUrl)) return false
   const res = await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch((err) => {
     console.error('[slack] response_url post failed', err)
     return null
   })
   if (res && !res.ok) console.error(`[slack] response_url post failed (${res.status})`)
+  return !!res?.ok
 }
 
 /** What a click means: which to-do, and the status it should get. */
@@ -208,6 +209,27 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       return reply.send()
     }
 
+    // Try again on a failed build's red post (lib/creativeTesting/metaBuilder.ts).
+    const retry = new RegExp(`^${ACTION_PREFIX}:retry:([0-9a-f-]{36})$`, 'i').exec(payload.actions[0].action_id ?? '')
+    if (retry) {
+      const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
+      if (!(await isApprover(userId))) {
+        await say('Only admins and media buyers can retry a build.')
+        return reply.send()
+      }
+      // The check and build take up to a minute; Slack wants an answer within 3 seconds.
+      setImmediate(async () => {
+        await say('Trying again. This post updates when Kado is done, usually within a minute.')
+        const r = await retryBuild(retry[1]).catch((err) => {
+          console.error('[creative] retry failed', err)
+          return { ok: false as const, message: 'Kado hit an error trying again. Press it once more, or tell #dev-internal.' }
+        })
+        if (!r.ok) await say(r.message)
+        else if (!(await respond(payload.response_url, { replace_original: true, ...r.body }))) await respond(payload.response_url, { replace_original: true, ...withoutImages(r.body) })
+      })
+      return reply.send()
+    }
+
     // Creative test approvals (lib/creativeTesting/slackApproval.ts). Dropdown
     // changes also arrive here; only Approve / Reject do anything.
     if ((payload.actions[0].action_id ?? '').startsWith(`${ACTION_PREFIX}:`)) {
@@ -217,16 +239,17 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can approve or reject creative tests.' })
         return reply.send()
       }
-      const result = await applyDecision(d, userId).catch((err) => {
-        console.error('[slack] creative decision failed', err)
-        return { ok: false as const, message: 'Kado hit an error saving that. Try again, or tell #dev-internal.' }
+      // The setup check asks Meta, which can take longer than the 3 seconds Slack allows.
+      setImmediate(async () => {
+        const result = await applyDecision(d, userId).catch((err) => {
+          console.error('[slack] creative decision failed', err)
+          return { ok: false as const, message: 'Kado hit an error saving that. Try again, or tell #dev-internal.' }
+        })
+        if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
+        else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
+        // Build it in Meta now (the scheduler sweeps anything this misses).
+        if (result.ok && d.kind === 'approve') await buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err))
       })
-      if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
-      else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
-      // Build it in Meta now (the scheduler sweeps anything this misses).
-      if (result.ok && d.kind === 'approve') {
-        setImmediate(() => buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err)))
-      }
       return reply.send()
     }
 

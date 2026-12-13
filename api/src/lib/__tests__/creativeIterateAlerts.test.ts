@@ -312,7 +312,7 @@ describe('batch failure alerts', () => {
   it('build failures name the fix', () => {
     expect(buildFailureFix(['No Meta pixel: add it in Integrations'])).toMatch(/^Add the Meta pixel/)
     expect(buildFailureFix(['Built, but paused because tracking is wrong: x'])).toMatch(/URL parameters/)
-    expect(buildFailureFix(['Something odd'])).toMatch(/Upload the ads by hand/)
+    expect(buildFailureFix(['Something odd'])).toMatch(/Then press Try again/)
     for (const e of ['No Meta ad account connected', 'Set the Facebook page in Creative settings', 'Error validating access token']) {
       expect(buildFailureFix([e])).not.toMatch(/—/)
     }

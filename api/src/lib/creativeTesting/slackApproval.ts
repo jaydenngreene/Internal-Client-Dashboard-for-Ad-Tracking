@@ -5,6 +5,7 @@ import { getSlackConfig } from '../slackUpdates'
 import { weekCode } from './naming'
 import { rejectAdset } from './store'
 import { todayIn } from '../recommendations/performance'
+import { checkBuildSetup, gapLines, SetupGap } from './setupCheck'
 
 // Creative testing approvals in Slack (2026-12-11). One post per ad set in the
 // client's TEAM channel (never a client channel), with every ad's image and
@@ -137,7 +138,7 @@ export function homeUrl(landing: string): string | null {
 const opt = (text: string, value: string) => ({ text: { type: 'plain_text', text: cut(text, 75) }, value })
 
 /** The approval post: header, every ad, the three dropdowns, a reason box and the buttons. */
-export function approvalBlocks(a: ApprovalAdset): unknown[] {
+export function approvalBlocks(a: ApprovalAdset, gaps: SetupGap[] = []): unknown[] {
   const blocks: unknown[] = []
   const budget = a.daily_budget ?? 0
   const redo = a.redo_round > 0 ? ` · *Redo ${a.redo_round}*` : ''
@@ -188,6 +189,13 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
   })
 
   blocks.push({ type: 'divider' })
+  if (gaps.length) {
+    blocks.push({
+      type: 'section',
+      block_id: `${ACTION_PREFIX}_setup:${a.id}`,
+      text: { type: 'mrkdwn', text: cut(`:warning: *Fix before approving*\n${gapLines(gaps)}\n_Kado checks again when you press Approve._`, 2900) },
+    })
+  }
   const budgetOpts = BUDGET_STEPS.map((m) =>
     opt(m === 1 ? `${money(budget)}/day (as planned)` : `${money(Math.round(budget * m * 100) / 100)}/day (${m > 1 ? '+' : ''}${Math.round((m - 1) * 100)}%)`, `b:${m}`)
   )
@@ -356,11 +364,15 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
   for (const id of adsetIds) {
     const a = await loadApprovalAdset(id)
     if (!a || a.client_id !== clientId || a.status !== 'pending_approval') continue
+    const gaps = await checkBuildSetup(a).catch((err) => {
+      console.error('[creative] setup check failed', err)
+      return []
+    })
     const res = await slackSend(cfg.teamUrl, {
         unfurl_links: false,
         unfurl_media: false,
         text: `Creative test for approval: ${a.name}`,
-        blocks: approvalBlocks(a),
+        blocks: approvalBlocks(a, gaps),
         attachments: [{ color: SLACK_COLORS.creative, fallback: 'Creative test approval', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Creative test · approve or reject' }] }] }],
       })
     if (!res.ok) throw new Error(`Slack approval post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
@@ -408,6 +420,9 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
       message: `Not approved yet. With Approve, the box only takes a start day, from ${dayLabel(days[0])} to ${dayLabel(days[days.length - 1])} (for example "${dayLabel(days[days.length - 1])}"). Fix or clear it and press Approve again. To change the ads, press Reject.`,
     }
   }
+  // Anything Meta needs that's missing stops it here, before it's half built.
+  const gaps = await checkBuildSetup(a)
+  if (gaps.length) return { ok: false, message: `*Not approved yet. Fix this first, then press Approve again:*\n${gapLines(gaps)}` }
   const picked = typed ?? (d.launchDate && days.includes(d.launchDate) ? d.launchDate : a.launch_date)
   const launch = a.variation_request_id && picked < tomorrow ? tomorrow : picked
   const budget = a.daily_budget === null ? null : Math.round(a.daily_budget * d.budgetMultiplier * 100) / 100

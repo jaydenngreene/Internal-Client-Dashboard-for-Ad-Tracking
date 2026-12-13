@@ -15,13 +15,19 @@ export function instagramFromAds(ads: { creative?: Record<string, any> }[], page
   return ids.size === 1 ? [...ids][0] : null
 }
 
+// "Meta is having a moment" must not read as "there is no Instagram account".
+const emptyUnlessHiccup = (e: unknown): Record<string, any> => {
+  if ((e as { transient?: boolean })?.transient) throw e
+  return { data: [] }
+}
+
 export async function findInstagramId(graph: Graph, account: string, token: string, pageId: string): Promise<string | null> {
-  const ig = await graph('GET', `${account}/instagram_accounts`, token, { fields: 'id,username', limit: 5 }).catch(() => ({ data: [] }))
+  const ig = await graph('GET', `${account}/instagram_accounts`, token, { fields: 'id,username', limit: 5 }).catch(emptyUnlessHiccup)
   if ((ig.data ?? []).length === 1) return String(ig.data[0].id)
   const fields = 'creative{instagram_user_id,object_story_spec{page_id,instagram_user_id}}'
   // Live ads first; every other ad only when nothing is live.
   for (const status of ['["ACTIVE"]', '["PAUSED","ADSET_PAUSED","CAMPAIGN_PAUSED"]']) {
-    const ads = await graph('GET', `${account}/ads`, token, { fields, effective_status: status, limit: 50 }).catch(() => ({ data: [] }))
+    const ads = await graph('GET', `${account}/ads`, token, { fields, effective_status: status, limit: 50 }).catch(emptyUnlessHiccup)
     if ((ads.data ?? []).some((a: { creative?: Record<string, any> }) => a.creative?.instagram_user_id)) return instagramFromAds(ads.data, pageId)
   }
   return null

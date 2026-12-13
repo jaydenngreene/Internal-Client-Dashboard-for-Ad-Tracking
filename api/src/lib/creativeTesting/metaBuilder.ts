@@ -1,6 +1,7 @@
 import { slackSend } from '../slackPost'
 import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
+import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from './businessType'
 import { addTodo, openTodoBlock } from '../briefTodos'
 import { SLACK_COLORS } from '../slackPost'
@@ -282,10 +283,7 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
     if ((pages.data ?? []).length !== 1) throw new MetaError(`Set the Facebook page in Creative settings (the ad account can use ${(pages.data ?? []).length} pages).`, null, false)
     pageId = String(pages.data[0].id)
   }
-  if (!instagramId) {
-    const ig = await graph('GET', `${account}/instagram_accounts`, cfg.access_token, { fields: 'id,username', limit: 5 }).catch(() => ({ data: [] }))
-    if ((ig.data ?? []).length === 1) instagramId = String(ig.data[0].id)
-  }
+  if (!instagramId) instagramId = await findInstagramId(graph, account, cfg.access_token, pageId)
   await db.query(`UPDATE creative_settings SET page_id = $2, instagram_actor_id = $3 WHERE client_id = $1`, [clientId, pageId, instagramId])
 
   const urlTags = s.url_tags || STANDARD_URL_TAGS

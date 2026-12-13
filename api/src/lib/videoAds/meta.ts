@@ -1,5 +1,6 @@
 import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
+import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from '../creativeTesting/businessType'
 import { MetaError, metaGraph } from '../creativeTesting/metaBuilder'
 
@@ -49,10 +50,7 @@ export async function videoContext(clientId: string): Promise<VideoContext> {
     if ((pages.data ?? []).length !== 1) throw new MetaError(`Set the Facebook page in Kado's Creative settings (the ad account can use ${(pages.data ?? []).length} pages).`, null, false)
     pageId = String(pages.data[0].id)
   }
-  if (!instagramId) {
-    const ig = await metaGraph('GET', `${account}/instagram_accounts`, token, { fields: 'id,username', limit: 5 }).catch(() => ({ data: [] }))
-    if ((ig.data ?? []).length === 1) instagramId = String(ig.data[0].id)
-  }
+  if (!instagramId) instagramId = await findInstagramId(metaGraph, account, token, pageId)
   const { rows: nrows } = await db.query<{ niche: string | null; name: string }>(`SELECT niche, name FROM clients WHERE id = $1`, [clientId])
   const profile = testingProfile(nrows[0]?.niche, s.conversion_event ?? null)
   return {

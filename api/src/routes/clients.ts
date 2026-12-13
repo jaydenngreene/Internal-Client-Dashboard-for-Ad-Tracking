@@ -503,6 +503,7 @@ export async function clientRoutes(app: FastifyInstance) {
     Body: {
       access_token: string
       ad_account_id: string
+      pixel_id?: string
       currency?: string
     }
   }>('/clients/:id/integrations/facebook-ads', async (req, reply) => {
@@ -516,6 +517,19 @@ export async function clientRoutes(app: FastifyInstance) {
 
     if (!fields.access_token || !fields.ad_account_id) {
       return reply.code(400).send({ error: 'access_token and ad_account_id required' })
+    }
+
+    // Optional pixel id for the ad sets Kado builds (metaPixel.ts). It never turns
+    // on event sending: that needs the separate Conversions API integration. A
+    // save that doesn't mention it keeps the stored one; blank clears it.
+    if (req.body.pixel_id === undefined) {
+      const { rows } = await db.query<{ pixel_id: string | null }>(
+        `SELECT config->>'pixel_id' AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`, [id])
+      if (rows[0]?.pixel_id) fields.pixel_id = rows[0].pixel_id
+    } else {
+      const pixel = String(req.body.pixel_id).trim()
+      if (pixel && !/^\d{5,25}$/.test(pixel)) return reply.code(400).send({ error: 'Pixel ID: digits only (Meta Events Manager shows it under the pixel name)' })
+      if (pixel) fields.pixel_id = pixel
     }
 
     const saved = await upsertIntegration(id, 'facebook_ads', fields)

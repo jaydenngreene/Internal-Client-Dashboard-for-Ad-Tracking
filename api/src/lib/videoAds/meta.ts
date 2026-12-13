@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { savedPixelId } from '../metaPixel'
 import { META_EVENT, testingProfile } from '../creativeTesting/businessType'
 import { MetaError, metaGraph } from '../creativeTesting/metaBuilder'
 
@@ -39,14 +40,7 @@ export async function videoContext(clientId: string): Promise<VideoContext> {
   const { rows: srows } = await db.query<Record<string, any>>(`SELECT * FROM creative_settings WHERE client_id = $1`, [clientId])
   const s = srows[0] ?? {}
 
-  let pixelId: string | null = s.pixel_id ?? null
-  if (!pixelId) {
-    const { rows: capi } = await db.query<{ pixel_id: string | null }>(
-      `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_capi' LIMIT 1`,
-      [clientId]
-    )
-    pixelId = capi[0]?.pixel_id ?? null
-  }
+  const pixelId: string | null = s.pixel_id || ((await savedPixelId(clientId))?.pixelId ?? null)
 
   let pageId: string | null = s.page_id ?? null
   let instagramId: string | null = s.instagram_actor_id ?? null
@@ -219,7 +213,7 @@ export interface AdsetChoice {
  * just those audiences.
  */
 export function videoAdsetParams(ctx: VideoContext, a: AdsetChoice): Record<string, unknown> {
-  if (!ctx.pixelId) throw new MetaError('No Meta pixel: add it in Kado (Integrations > Facebook Conversions API) to make a new ad set.', null, false)
+  if (!ctx.pixelId) throw new MetaError('No Meta pixel: add it in Kado (Integrations > Facebook Ads) to make a new ad set.', null, false)
   const targeting: Record<string, unknown> = {
     geo_locations: { countries: ctx.countries },
     age_min: ctx.minAge,
@@ -259,7 +253,7 @@ export function fixHint(e: unknown): string {
   if ([10, 200, 294].includes(code) || /permission/i.test(msg)) return "Kado's Meta connection needs ads_management on this ad account and page. Check the partner access in Business Manager."
   if (/process the video|video/i.test(msg) && /process|format|codec|upload/i.test(msg)) return 'Re-export the video as an H.264 MP4 (or MOV) and try again.'
   if (/budget/i.test(msg)) return 'Change the daily budget and try again.'
-  if (/pixel/i.test(msg)) return 'Add the Meta pixel in Kado (Integrations > Facebook Conversions API).'
+  if (/pixel/i.test(msg)) return 'Add the Meta pixel in Kado (Integrations > Facebook Ads).'
   if (/page/i.test(msg)) return "Set the Facebook page in Kado's Creative settings."
   if (/download|slack/i.test(msg)) return 'Upload the video again, or paste a link to it instead.'
   if (e instanceof MetaError && e.transient) return 'Meta is having a moment. Wait a few minutes and run /kado-ad again.'

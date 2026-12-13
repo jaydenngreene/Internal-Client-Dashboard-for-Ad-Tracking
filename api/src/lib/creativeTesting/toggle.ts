@@ -1,5 +1,8 @@
 import { db } from '../../db'
 import { buildContext, metaGraph } from './metaBuilder'
+import { nextLaunchDate } from './alerts'
+import { claimAlert } from './alertLog'
+import { todayIn } from '../recommendations/performance'
 
 // The creative testing switch (2026-12-11, Jayden). Off: no new batches, no
 // builds, no judging, and the TEST campaigns are paused in Meta. SCALE
@@ -13,18 +16,38 @@ export interface ToggleResult {
   shiftedDays: number
 }
 
+/**
+ * The launch this client can't make when testing is turned on today: its batch
+ * night (the Thursday before launch) has already passed. Null = it still can.
+ */
+export function missedLaunch(today: string, launchWeekday: number): string | null {
+  const launch = nextLaunchDate(today, launchWeekday)
+  const thursday = new Date(`${launch}T12:00:00Z`)
+  do thursday.setUTCDate(thursday.getUTCDate() - 1)
+  while (thursday.getUTCDay() !== 4)
+  return today > thursday.toISOString().slice(0, 10) ? launch : null
+}
+
+/** So a client turned on mid-week never gets a "batch never arrived" alert for a batch nobody asked for. */
+async function skipMissedLaunch(clientId: string, launchWeekday: number): Promise<void> {
+  const launch = missedLaunch(todayIn('America/New_York'), launchWeekday)
+  if (launch) await claimAlert(clientId, `batch_missing:${launch}`)
+}
+
 export async function setTestingEnabled(clientId: string, on: boolean): Promise<ToggleResult> {
-  const { rows } = await db.query<{ enabled: boolean | null; paused_at: Date | null; test_cold_campaign_id: string | null; test_rt_campaign_id: string | null }>(
-    `SELECT enabled, paused_at, test_cold_campaign_id, test_rt_campaign_id FROM creative_settings WHERE client_id = $1`,
+  const { rows } = await db.query<{ enabled: boolean | null; paused_at: Date | null; test_cold_campaign_id: string | null; test_rt_campaign_id: string | null; launch_weekday: number }>(
+    `SELECT enabled, paused_at, launch_weekday, test_cold_campaign_id, test_rt_campaign_id FROM creative_settings WHERE client_id = $1`,
     [clientId]
   )
   const s = rows[0]
   const out: ToggleResult = { enabled: on, campaigns: [], shiftedDays: 0 }
   if (!s) {
     await db.query(`INSERT INTO creative_settings (client_id, enabled) VALUES ($1, $2) ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled`, [clientId, on])
+    if (on) await skipMissedLaunch(clientId, 1)
     return out
   }
   if (Boolean(s.enabled) === on) return out
+  if (on) await skipMissedLaunch(clientId, Number(s.launch_weekday ?? 1))
 
   if (on && s.paused_at) {
     const days = Math.floor((Date.now() - new Date(s.paused_at).getTime()) / 86400000)

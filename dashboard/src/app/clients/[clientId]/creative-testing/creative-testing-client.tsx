@@ -614,8 +614,8 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
               draft.pixel_id
                 ? "Using this pixel for test ad sets."
                 : integrationPixel
-                  ? `Using ${integrationPixel} from Integrations > Facebook Conversions API. Nothing to enter.`
-                  : "Add it once in Integrations > Facebook Conversions API (or here)."
+                  ? `Using ${integrationPixel} from Integrations > ${data.defaults?.pixel_from ?? "Facebook Ads"}. Nothing to enter.`
+                  : "Add it once in Integrations > Facebook Ads (or here)."
             }
           >
             <Input inputMode="numeric" value={draft.pixel_id as string} onChange={set("pixel_id")} placeholder={integrationPixel ?? "Pixel ID"} />

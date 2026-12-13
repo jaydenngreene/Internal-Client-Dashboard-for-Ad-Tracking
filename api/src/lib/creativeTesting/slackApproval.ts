@@ -85,6 +85,47 @@ export function launchChoices(planned: string): string[] {
   return out
 }
 
+/**
+ * Launch days for one ad set. New versions are asked for any day and their
+ * names carry the version number, so they can start any of the next 7 days;
+ * the week's batches stay in their planned week.
+ */
+export function launchDays(a: Pick<ApprovalAdset, 'launch_date' | 'variation_request_id'>, tomorrow = addDays(todayIn('America/New_York'), 1)): string[] {
+  if (!a.variation_request_id) return launchChoices(a.launch_date)
+  const first = a.launch_date < tomorrow ? tomorrow : a.launch_date
+  return Array.from({ length: 7 }, (_, i) => addDays(first, i))
+}
+
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+const START_FILLER = /^(please|pls|start|starts|starting|launch|launches|run|begin|go|live|make|it|this|these|the|them|ads?|i|want|to|on|for|at|approved?|next|12|12am|am|midnight|et|st|nd|rd|th|202\d)$/
+
+/**
+ * A start day typed in the box with Approve ("Tuesday", "start Dec 15",
+ * "12/15"). Only a note that is nothing but a day counts, and only a day this
+ * ad set can launch on. Null = not understood, so nothing is approved.
+ */
+export function typedLaunchDay(note: string, days: string[], tomorrow: string): string | null {
+  let t = ` ${note.toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g, '$1')} `
+  const found = new Set<string>()
+  const take = (re: RegExp, match: (m: string[]) => string | undefined) => {
+    t = t.replace(re, (...m) => {
+      found.add(match(m.map(String)) ?? 'none')
+      return ' '
+    })
+  }
+  take(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (m) => days.find((d) => d === m[0]))
+  take(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g, (m) => days.find((d) => Number(d.slice(5, 7)) === Number(m[1]) && Number(d.slice(8)) === Number(m[2])))
+  take(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/g, (m) =>
+    days.find((d) => Number(d.slice(5, 7)) === MONTH_NAMES.indexOf(m[1].slice(0, 3)) + 1 && Number(d.slice(8)) === Number(m[2])))
+  take(/\b(sun|mon|tue|wed|thu|fri|sat)(?:s|nes|rs|ur|r)?(?:day)?\b/g, (m) =>
+    days.find((d) => DAY_NAMES[new Date(`${d}T12:00:00Z`).getUTCDay()].startsWith(m[1])))
+  take(/\btomorrow\b/g, () => days.find((d) => d === tomorrow))
+  const rest = t.split(/[^a-z0-9$]+/).filter((w) => w && !START_FILLER.test(w))
+  const [day] = [...found]
+  return found.size === 1 && day !== 'none' && !rest.length ? day : null
+}
+
 export function homeUrl(landing: string): string | null {
   try {
     return `${new URL(landing).origin}/`
@@ -150,7 +191,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
   const budgetOpts = BUDGET_STEPS.map((m) =>
     opt(m === 1 ? `${money(budget)}/day (as planned)` : `${money(Math.round(budget * m * 100) / 100)}/day (${m > 1 ? '+' : ''}${Math.round((m - 1) * 100)}%)`, `b:${m}`)
   )
-  const dayOpts = launchChoices(a.launch_date).map((d, i) => opt(`${dayLabel(d)}${i === 0 ? ' (as planned)' : ''}`, `d:${d}`))
+  const dayOpts = launchDays(a).map((d, i) => opt(`${dayLabel(d)}${i === 0 ? ' (as planned)' : ''}`, `d:${d}`))
   const home = homeUrl(a.ads[0]?.landing_url ?? '')
   const landOpts = [opt("Each ad's product page (as written)", 'l:product'), ...(home ? [opt(`Home page (${home})`, 'l:home')] : [])]
   blocks.push({
@@ -166,7 +207,7 @@ export function approvalBlocks(a: ApprovalAdset): unknown[] {
     type: 'input',
     block_id: `${ACTION_PREFIX}_note:${a.id}`,
     optional: true,
-    label: { type: 'plain_text', text: 'Reason, if rejecting (the agent redoes the ads from this)' },
+    label: { type: 'plain_text', text: 'Rejecting: type the reason. Approving: leave empty, or type a start day (like Tuesday)' },
     element: { type: 'plain_text_input', action_id: `${ACTION_PREFIX}:note:${a.id}`, multiline: true },
   })
   blocks.push({
@@ -355,10 +396,19 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
     return { ok: true, summary: `:x: *Rejected* by <@${slackUserId}>: ${esc(d.note)}\nThe agent will redo this slot with ${a.ads.length} new ads.` }
   }
 
-  const picked = d.launchDate && launchChoices(a.launch_date).includes(d.launchDate) ? d.launchDate : a.launch_date
   // New versions are asked for any day, so a late approval starts tomorrow: the
   // test days count from when the ads really run.
   const tomorrow = addDays(todayIn('America/New_York'), 1)
+  const days = launchDays(a, tomorrow)
+  const typed = d.note ? typedLaunchDay(d.note, days, tomorrow) : null
+  // Never approve past a note Kado can't follow.
+  if (d.note && !typed) {
+    return {
+      ok: false,
+      message: `Not approved yet. With Approve, the box only takes a start day, from ${dayLabel(days[0])} to ${dayLabel(days[days.length - 1])} (for example "${dayLabel(days[days.length - 1])}"). Fix or clear it and press Approve again. To change the ads, press Reject.`,
+    }
+  }
+  const picked = typed ?? (d.launchDate && days.includes(d.launchDate) ? d.launchDate : a.launch_date)
   const launch = a.variation_request_id && picked < tomorrow ? tomorrow : picked
   const budget = a.daily_budget === null ? null : Math.round(a.daily_budget * d.budgetMultiplier * 100) / 100
   const res = await db.query(

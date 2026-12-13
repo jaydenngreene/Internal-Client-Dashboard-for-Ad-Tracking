@@ -30,7 +30,7 @@ export function buildFailureFix(errors: string[]): string {
   const all = errors.join(' ')
   const byHand = 'Upload the ads by hand with the details below and tick the to-do.'
   if (/No Meta ad account/i.test(all)) return `Connect the client's Meta ad account in Kado (Integrations). ${byHand}`
-  if (/No Meta pixel/i.test(all)) return `Add the Meta pixel in Integrations > Facebook Conversions API (or Creative testing settings). ${byHand}`
+  if (/No Meta pixel/i.test(all)) return `Add the Meta pixel in Integrations > Facebook Ads (or Creative testing settings). ${byHand}`
   if (/Set the Facebook page/i.test(all)) return `Set the Facebook page id in Creative testing settings. ${byHand}`
   if (/Link tags in Creative settings/i.test(all)) return `Fix the link tags in Creative testing settings (or clear them to use Kado's standard set). ${byHand}`
   if (/not set up for this client/i.test(all)) return `Save the Creative testing settings for this client. ${byHand}`

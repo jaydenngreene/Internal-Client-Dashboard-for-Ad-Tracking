@@ -4,6 +4,7 @@ import { todayIn } from '../lib/recommendations/performance'
 import { getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed } from '../lib/creativeTesting/store'
 import { elementStats } from '../lib/creativeTesting/elements'
 import { checkUrlTags, STANDARD_URL_TAGS } from '../lib/creativeTesting/metaBuilder'
+import { savedPixelId } from '../lib/metaPixel'
 import { setTestingEnabled } from '../lib/creativeTesting/toggle'
 import { testingProfile } from '../lib/creativeTesting/businessType'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
@@ -31,15 +32,13 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       [id]
     )
     // What Kado uses when a field is left empty, so the page can show it.
-    const { rows: capi } = await db.query<{ pixel_id: string | null }>(
-      `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform IN ('facebook_capi', 'facebook-capi') LIMIT 1`,
-      [id]
-    )
+    const pixel = await savedPixelId(id)
     const tc = await testingContext(id)
     const { rows: nr } = await db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [id])
     const base = testingProfile(nr[0]?.niche)
     const defaults = {
-      pixel_id: capi[0]?.pixel_id ?? null,
+      pixel_id: pixel?.pixelId ?? null,
+      pixel_from: pixel ? (pixel.from === 'facebook_ads' ? 'Facebook Ads' : 'Facebook Conversions API') : null,
       url_tags: STANDARD_URL_TAGS,
       // The client's business type and what it means for testing.
       business: {

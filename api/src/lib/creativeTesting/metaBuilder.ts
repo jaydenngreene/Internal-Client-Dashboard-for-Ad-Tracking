@@ -1,5 +1,6 @@
 import { slackSend } from '../slackPost'
 import { db } from '../../db'
+import { savedPixelId } from '../metaPixel'
 import { META_EVENT, testingProfile } from './businessType'
 import { addTodo, openTodoBlock } from '../briefTodos'
 import { SLACK_COLORS } from '../slackPost'
@@ -270,16 +271,9 @@ export async function buildContext(clientId: string): Promise<BuildContext> {
   const { rows: srows } = await db.query<Record<string, any>>(`SELECT * FROM creative_settings WHERE client_id = $1`, [clientId])
   const s = srows[0]
   if (!s) throw new MetaError('Creative testing is not set up for this client.', null, false)
-  // The pixel from Integrations > Facebook Conversions API unless one is set here.
-  let pixelId: string | null = s.pixel_id
-  if (!pixelId) {
-    const { rows: capi } = await db.query<{ pixel_id: string | null }>(
-      `SELECT NULLIF(TRIM(config->>'pixel_id'), '') AS pixel_id FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_capi' LIMIT 1`,
-      [clientId]
-    )
-    pixelId = capi[0]?.pixel_id ?? null
-  }
-  if (!pixelId) throw new MetaError('No Meta pixel: add it in Integrations > Facebook Conversions API (or Creative settings), then retry.', null, false)
+  // The pixel from Integrations > Facebook Ads unless one is set here.
+  const pixelId: string | null = s.pixel_id || ((await savedPixelId(clientId))?.pixelId ?? null)
+  if (!pixelId) throw new MetaError('No Meta pixel: add it in Integrations > Facebook Ads (or Creative settings), then retry.', null, false)
 
   let pageId: string | null = s.page_id
   let instagramId: string | null = s.instagram_actor_id

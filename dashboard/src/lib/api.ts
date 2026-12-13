@@ -2723,6 +2723,7 @@ export interface CreativeTestingData {
   /** What Kado uses when a field is empty. */
   defaults?: {
     pixel_id: string | null;
+    pixel_from?: string | null;
     url_tags: string;
     business?: {
       type: string;

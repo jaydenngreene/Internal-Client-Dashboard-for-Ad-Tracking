@@ -994,10 +994,11 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [
       { key: "access_token", label: "Access token", type: "password" },
       { key: "ad_account_id", label: "Ad account ID" },
+      { key: "pixel_id", label: "Pixel ID (for ads Kado builds)", optional: true },
       { key: "currency", label: "Ad account currency (e.g. USD, if different from reporting currency)", optional: true },
     ],
     helpText:
-      "Pulls spend, impressions, clicks, and creative data from Meta. Needs a token with permission on this ad account (ads_read at minimum, ads_management if Budget Reallocation should push budget changes, not just recommend them). Meta Business Settings → System Users → your system user → Add Assets → assign this ad account → Generate New Token.",
+      "Pulls spend, impressions, clicks, and creative data from Meta. The Pixel ID only tells the ads Kado builds which pixel to optimize for; it never sends conversions to Meta. Needs a token with permission on this ad account (ads_read at minimum, ads_management if Budget Reallocation should push budget changes, not just recommend them). Meta Business Settings → System Users → your system user → Add Assets → assign this ad account → Generate New Token.",
   },
   {
     platform: "facebook-capi",
@@ -1008,7 +1009,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: "access_token", label: "Access token", type: "password" },
     ],
     helpText:
-      "Sends Lead/Purchase events to Meta server-side for better ad optimization. Needs a token with permission on this pixel. Meta Events Manager → Data Sources → your pixel → Settings gives you the Pixel ID; on that same screen, under Conversions API, click \"Generate access token\" for the token.",
+      "Sends Lead/Purchase events to Meta server-side for better ad optimization. Don't connect this if Shopify's Facebook & Instagram app already sends them, or purchases count twice. Needs a token with permission on this pixel. Meta Events Manager → Data Sources → your pixel → Settings gives you the Pixel ID; on that same screen, under Conversions API, click \"Generate access token\" for the token.",
   },
   {
     platform: "google-ads",

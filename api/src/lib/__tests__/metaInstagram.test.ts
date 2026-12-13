@@ -9,9 +9,10 @@ describe('Instagram account for new ads', () => {
     expect(instagramFromAds([ad('P', '1'), ad('P', '2')], 'P')).toBeNull()
     expect(instagramFromAds([ad('OTHER', '2')], 'P')).toBeNull()
   })
-  it('uses the ad account list first, then live ads', async () => {
+  it('uses live ads, never the ad account list (it can hold an agency account)', async () => {
     const graph = (list: unknown[], ads: unknown[]) => async (_m: string, path: string) => ({ data: path.endsWith('/ads') ? ads : list })
-    expect(await findInstagramId(graph([{ id: '9' }], [ad('P', '1')]), 'act_1', 't', 'P')).toBe('9')
+    expect(await findInstagramId(graph([{ id: '9' }], [ad('P', '1')]), 'act_1', 't', 'P')).toBe('1')
+    expect(await findInstagramId(graph([{ id: '9' }], []), 'act_1', 't', 'P')).toBeNull()
     expect(await findInstagramId(graph([], [ad('P', '1')]), 'act_1', 't', 'P')).toBe('1')
     expect(await findInstagramId(graph([], []), 'act_1', 't', 'P')).toBeNull()
   })

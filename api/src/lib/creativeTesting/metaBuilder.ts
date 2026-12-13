@@ -79,7 +79,10 @@ export class MetaError extends Error {
 type Params = Record<string, unknown>
 
 /** Meta's "wait and try again" codes; 80000 to 80014 are the per ad account call limits. */
-export const isRateLimitOrHiccup = (code: number) => [1, 2, 4, 17, 32, 613].includes(code) || (code >= 80000 && code <= 80014)
+export const isRateLimit = (code: number) => [4, 17, 32, 613].includes(code) || (code >= 80000 && code <= 80014)
+export const isRateLimitOrHiccup = (code: number) => [1, 2].includes(code) || isRateLimit(code)
+/** Meta's call limits clear in about 5 minutes, so a build waits that out instead of failing. */
+export const rateLimitWait = { ms: 5 * 60 * 1000, tries: 3 }
 
 async function graph(method: 'GET' | 'POST', path: string, token: string, params: Params = {}): Promise<Record<string, any>> {
   const body = new URLSearchParams()
@@ -91,8 +94,8 @@ async function graph(method: 'GET' | 'POST', path: string, token: string, params
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${path}`
   const res =
     method === 'GET'
-      ? await fetch(`${url}?${body.toString()}`)
-      : await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body })
+      ? await fetch(`${url}?${body.toString()}`, { signal: AbortSignal.timeout(180_000) })
+      : await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(180_000) })
   const json = (await res.json().catch(() => ({}))) as Record<string, any>
   if (!res.ok || json.error) {
     const e = json.error ?? {}
@@ -105,14 +108,15 @@ async function graph(method: 'GET' | 'POST', path: string, token: string, params
 }
 
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn()
-  } catch (e) {
-    if (e instanceof MetaError && e.transient) {
-      await new Promise((r) => setTimeout(r, 5000))
-      return fn()
+  for (let waits = 0, hiccups = 0; ; ) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (!(e instanceof MetaError) || !e.transient) throw e
+      const limited = isRateLimit(Number(e.code))
+      if (limited ? waits++ >= rateLimitWait.tries : hiccups++ >= 1) throw e
+      await new Promise((r) => setTimeout(r, limited ? rateLimitWait.ms : 5000))
     }
-    throw e
   }
 }
 
@@ -313,7 +317,12 @@ async function ensureTestCampaign(clientId: string, ctx: BuildContext, group: 'C
   )
   const r = rows[0]
   if (r.campaign_id) {
-    const c = await graph('GET', r.campaign_id, ctx.token, { fields: 'id,effective_status' }).catch(() => null)
+    const id = r.campaign_id
+    // "Meta is busy" is not "the campaign is gone": that would make a second one.
+    const c = await withRetry(() => graph('GET', id, ctx.token, { fields: 'id,effective_status' })).catch((e) => {
+      if (!(e instanceof MetaError) || e.transient) throw e
+      return null
+    })
     if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.campaign_id
   }
   const created = await withRetry(() => graph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(testCampaignName(group, r.brand_code || r.name), ctx.metaEvent)))
@@ -333,7 +342,7 @@ async function uploadImage(ctx: BuildContext, url: string): Promise<string> {
 
 /** Read the ad back from Meta: link tags and landing page must be exactly what Kado sent. */
 export async function verifyAd(ctx: BuildContext, adId: string, link: string | null): Promise<string[]> {
-  const ad = await graph('GET', adId, ctx.token, { fields: 'creative{url_tags,asset_feed_spec{link_urls},object_story_spec{link_data{link}}}' })
+  const ad = await withRetry(() => graph('GET', adId, ctx.token, { fields: 'creative{url_tags,asset_feed_spec{link_urls},object_story_spec{link_data{link}}}' }))
   const problems: string[] = []
   if ((ad.creative?.url_tags ?? '') !== ctx.urlTags) problems.push(`link tags came back as "${ad.creative?.url_tags ?? ''}"`)
   if (link === null) return problems // catalog ad: the link is the original's, each card opens its product
@@ -357,13 +366,33 @@ export interface BuildResult {
 /** A build cut off partway (a deploy) is picked up again after this long. */
 const STUCK_MINUTES = 15
 
+/** The last build in line for each client. */
+const lines = new Map<string, Promise<unknown>>()
+
+/**
+ * One ad set at a time per client: Meta limits calls per ad account, so two
+ * approvals pressed together build one after the other. Waiting ones keep their
+ * status, so a deploy in between loses nothing.
+ */
+export async function buildAdset(adsetId: string, again?: BuildAgain): Promise<BuildResult> {
+  const { rows } = await db.query<{ client_id: string }>(`SELECT client_id FROM creative_adsets WHERE id = $1 /* build line */`, [adsetId])
+  const key = rows[0]?.client_id ?? adsetId
+  const run = (lines.get(key) ?? Promise.resolve()).then(() => buildNow(adsetId, again))
+  const settled = run.catch(() => undefined)
+  lines.set(key, settled)
+  void settled.then(() => { if (lines.get(key) === settled) lines.delete(key) })
+  return run
+}
+
+type BuildAgain = { from: 'failed' | 'building'; announce: boolean }
+
 /**
  * Build one approved ad set. Picks up where a failed run stopped (existing ad
  * set and ads are reused). `again` = Try again on a failed build, or a build
  * that was cut off: it first looks in Meta for anything already made, by Kado
  * or by hand, so nothing is ever made twice.
  */
-export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'building'; announce: boolean }): Promise<BuildResult> {
+async function buildNow(adsetId: string, again?: BuildAgain): Promise<BuildResult> {
   const { rows: before } = again ? await db.query<{ error: string | null }>(`SELECT error FROM creative_adsets WHERE id = $1`, [adsetId]) : { rows: [] }
   // Claim it, so two runs never build the same ad set.
   const claim = await db.query(
@@ -381,7 +410,7 @@ export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'bu
   let ctx: BuildContext | null = null
   let metaAdsetId: string | null = null
   try {
-    ctx = await buildContext(clientId)
+    ctx = await withRetry(() => buildContext(clientId))
     if (a.version_kind !== 'catalog' && !ctx.instagramId) throw new MetaError('No Instagram account: set it in Creative testing settings.', null, false)
     const { rows } = await db.query<{ meta_adset_id: string | null; meta_campaign_id: string | null }>(
       `SELECT meta_adset_id, meta_campaign_id FROM creative_adsets WHERE id = $1`,
@@ -435,6 +464,7 @@ export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'bu
         todo = []
       }
     }
+    const { token } = ctx
     for (const ad of todo) {
       const saved = already.get(ad.concept_id)
       if (saved && !again) { built.push(ad.concept_id); continue }
@@ -446,7 +476,7 @@ export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'bu
           const problems = await verifyAd(ctx, existing.id, link)
           if (problems.length) throw new MetaError(`Already in Meta, but its tracking is wrong: ${problems.join('; ')}.`, null, false)
           // Kado paused this one itself over its tracking; that's right now.
-          if (pausedForTracking(before[0]?.error, ad.concept_id)) await graph('POST', existing.id, ctx.token, { status: 'ACTIVE' })
+          if (pausedForTracking(before[0]?.error, ad.concept_id)) await withRetry(() => graph('POST', existing.id, token, { status: 'ACTIVE' }))
           built.push(ad.concept_id)
           continue
         }
@@ -471,7 +501,7 @@ export async function buildAdset(adsetId: string, again?: { from: 'failed' | 'bu
         const problems = await verifyAd(c, String(made.id), catalog ? null : link)
         if (problems.length) {
           // A wrong tag means purchases would go uncredited: pause it and hand it to the media buyer.
-          await graph('POST', String(made.id), c.token, { status: 'PAUSED' }).catch(() => null)
+          await withRetry(() => graph('POST', String(made.id), c.token, { status: 'PAUSED' })).catch(() => null)
           throw new MetaError(`Built, but paused because tracking is wrong: ${problems.join('; ')}.`, null, false)
         }
         built.push(ad.concept_id)

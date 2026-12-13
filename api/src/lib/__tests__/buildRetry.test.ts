@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const q = vi.hoisted(() => vi.fn())
 vi.mock('../../db', () => ({ db: { query: q } }))
 
-import { failureBlocks, failureLines, pausedForTracking, retryBuild, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
+import { buildAdset, failureBlocks, failureLines, pausedForTracking, rateLimitWait, retryBuild, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 import { checkBuildSetup } from '../creativeTesting/setupCheck'
 import { approvalBlocks, ApprovalAdset, decidedMessage } from '../creativeTesting/slackApproval'
 
@@ -86,6 +86,47 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 const adPosts = () => posts.filter((p) => p.path === 'act_1/ads').map((p) => p.body.get('name'))
+
+describe('Meta call limits', () => {
+  const limited = { status: 400, error: { code: 17, message: 'Too many calls from this ad-account' } }
+  const was = { ...rateLimitWait }
+  beforeEach(() => { rateLimitWait.ms = 1 })
+  afterEach(() => { Object.assign(rateLimitWait, was) })
+
+  it('waits the limit out and finishes, with nothing made twice', async () => {
+    let n = 0
+    fail = (path) => (path !== 'act_1/promote_pages' && ++n % 3 === 0 ? limited : null)
+    const r = await buildAdset(ID, { from: 'failed', announce: false })
+    expect(r).toMatchObject({ status: 'live', failed: [] })
+    expect(adPosts()).toEqual(['T_AD_1', 'T_AD_2'])
+    expect(posts.filter((p) => p.path === 'act_1/campaigns')).toHaveLength(1)
+    expect(posts.filter((p) => p.path === 'act_1/adsets')).toHaveLength(1)
+  })
+  it('gives up after a few waits and says why', async () => {
+    fail = (path) => (path === 'act_1/adsets' ? limited : null)
+    const r = await buildAdset(ID, { from: 'failed', announce: false })
+    expect(r.status).toBe('failed')
+    expect(r.failed[0].error).toContain('Too many calls')
+    expect(posts).toEqual([])
+  })
+  it('two builds for one client run one after the other', async () => {
+    const claims: string[] = []
+    const real = q.getMockImplementation()!
+    let running = 0
+    q.mockImplementation(async (sql: string, p: unknown[] = []) => {
+      if (sql.includes('build line')) return { rows: [{ client_id: 'c' }] }
+      if (sql.includes("SET status = 'building'")) {
+        claims.push(`start ${++running}`)
+        adset.status = 'building'
+        return { rows: [{ client_id: 'c' }], rowCount: 1 }
+      }
+      if (/UPDATE creative_adsets SET status = \$2/.test(sql)) running--
+      return real(sql, p)
+    })
+    await Promise.all([buildAdset(ID, { from: 'failed', announce: false }), buildAdset(ID, { from: 'failed', announce: false })])
+    expect(claims).toEqual(['start 1', 'start 1'])
+  })
+})
 
 describe('setup check', () => {
   it('nothing missing', async () => {

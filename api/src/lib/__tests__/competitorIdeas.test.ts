@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const CLIENT = '7013f0f9-bb13-4cad-ae34-8ebfa0dce83f'
 const REBUILD = '576afce7-a30a-4685-9339-8150338c4b3b'
-const state = { rebuild: null as Record<string, unknown> | null, open: [] as unknown[], writes: [] as { sql: string; params: unknown[] }[], posted: [] as { ad_id: string; posted_at: string }[] }
+const state = { rebuild: null as Record<string, unknown> | null, open: [] as unknown[], writes: [] as { sql: string; params: unknown[] }[], posted: [] as { ad_id: string; posted_at: string; status?: string }[] }
 vi.mock('../../db', () => ({
   db: {
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -27,7 +27,7 @@ vi.mock('../creativeTesting/variations', async (orig) => ({
   startAgent: async () => 'tonight after 10 PM ET',
 }))
 
-import { adIdOf, checkPost, decodeCompetitor, postCompetitorIdeas, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
+import { adIdOf, checkPost, recordDropped, decodeCompetitor, postCompetitorIdeas, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
 
 const competitor = (o: Record<string, unknown> = {}) => ({
   brand: 'Legendary Rootz', ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', image_url: 'https://scontent.xx.fbcdn.net/v/t39/a.jpg',
@@ -154,5 +154,25 @@ describe('no repeats', () => {
   it('refuses the same ad twice in one post', async () => {
     const r = (await postCompetitorIdeas(CLIENT, post({ ideas: [{ competitor: competitor(), rebuilds: [rebuild()] }, { competitor: competitor(), rebuilds: [rebuild()] }] }), true)) as any
     expect(r.errors[0]).toContain('Idea 2: ad 1439427834370552 is in this post twice')
+  })
+})
+
+describe('ads made but not posted', () => {
+  it('refuses an ad that was made and dropped before', async () => {
+    state.posted = [{ ad_id: '1439427834370552', posted_at: '2026-12-14T11:00:00Z', status: 'dropped' }]
+    const r = (await postCompetitorIdeas(CLIENT, post(), true)) as any
+    expect(r.errors[0]).toContain('already made for this client and dropped (2026-12-14)')
+  })
+  it('records dropped ads with a reason', async () => {
+    const r = await recordDropped(CLIENT, [{ ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', kind: 'image', brand: 'HGC', reason: 'head agent: marketplace seller' }])
+    expect(r).toEqual({ ok: true, recorded: 1 })
+    const w = state.writes.find((x) => x.sql.includes("'dropped'"))!
+    expect(w.params).toEqual([CLIENT, '1439427834370552', 'image', 'HGC', 'head agent: marketplace seller'])
+  })
+  it('lists every problem with a bad drop', async () => {
+    const r = (await recordDropped(CLIENT, [{ ad_library_url: 'https://example.com', kind: 'gif' as any, brand: '', reason: '' }])) as any
+    expect(r.ok).toBe(false)
+    expect(r.errors).toHaveLength(4)
+    expect(state.writes).toHaveLength(0)
   })
 })

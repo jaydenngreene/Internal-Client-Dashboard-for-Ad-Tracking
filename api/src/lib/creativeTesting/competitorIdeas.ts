@@ -130,10 +130,12 @@ export function checkPost(p: Partial<CompetitorPost> | undefined): string[] {
 /** The Ad Library id in an ad_library_url (already checked by checkPost). */
 export const adIdOf = (url: string) => /[?&]id=(\d+)/.exec(url)?.[1] ?? ''
 
-/** Every competitor ad id already posted for this client, newest first. */
-export async function postedAds(clientId: string): Promise<{ ad_id: string; kind: string; brand: string; posted_at: string }[]> {
-  const { rows } = await db.query<{ ad_id: string; kind: string; brand: string; posted_at: string }>(
-    `SELECT ad_id, kind, brand, posted_at FROM competitor_posted WHERE client_id = $1 ORDER BY posted_at DESC`,
+type UsedAd = { ad_id: string; kind: string; brand: string; status: string; reason: string | null; posted_at: string }
+
+/** Every competitor ad already used for this client (posted, or made and dropped), newest first. */
+export async function postedAds(clientId: string): Promise<UsedAd[]> {
+  const { rows } = await db.query<UsedAd>(
+    `SELECT ad_id, kind, brand, status, reason, posted_at FROM competitor_posted WHERE client_id = $1 ORDER BY posted_at DESC`,
     [clientId]
   )
   return rows
@@ -151,16 +153,49 @@ async function repeatErrors(clientId: string, p: CompetitorPost): Promise<string
     if (seen.has(it.id)) errors.push(`${it.at}: ad ${it.id} is in this post twice.`)
     seen.add(it.id)
   }
-  const { rows } = await db.query<{ ad_id: string; posted_at: string }>(
-    `SELECT ad_id, posted_at FROM competitor_posted WHERE client_id = $1 AND ad_id = ANY($2)`,
+  const { rows } = await db.query<{ ad_id: string; status?: string; posted_at: string }>(
+    `SELECT ad_id, status, posted_at FROM competitor_posted WHERE client_id = $1 AND ad_id = ANY($2)`,
     [clientId, [...seen]]
   )
-  const before = new Map(rows.map((r) => [r.ad_id, r.posted_at]))
+  const before = new Map(rows.map((r) => [r.ad_id, r]))
   for (const it of items) {
-    const when = before.get(it.id)
-    if (when) errors.push(`${it.at}: ad ${it.id} was already posted for this client (${new Date(when).toISOString().slice(0, 10)}). Pick another.`)
+    const was = before.get(it.id)
+    if (!was) continue
+    const when = new Date(was.posted_at).toISOString().slice(0, 10)
+    errors.push(
+      was.status === 'dropped'
+        ? `${it.at}: ad ${it.id} was already made for this client and dropped (${when}). Pick another.`
+        : `${it.at}: ad ${it.id} was already posted for this client (${when}). Pick another.`
+    )
   }
   return errors
+}
+
+export interface DroppedAd { ad_library_url: string; kind: 'image' | 'video'; brand: string; reason: string }
+
+/** Records competitor ads the agent made (rebuilt or picked) but didn't post, so no run makes them again. */
+export async function recordDropped(clientId: string, ads: Partial<DroppedAd>[] | undefined): Promise<{ ok: true; recorded: number } | { ok: false; errors: string[] }> {
+  const list = Array.isArray(ads) ? ads : []
+  const errors: string[] = []
+  if (!list.length) errors.push('ads required: at least one.')
+  if (list.length > 50) errors.push('At most 50 ads at a time.')
+  list.forEach((a, i) => {
+    if (!AD_LIBRARY_RE.test(str(a?.ad_library_url))) errors.push(`Ad ${i + 1}: ad_library_url must look like https://www.facebook.com/ads/library/?id=<ad id>.`)
+    if (a?.kind !== 'image' && a?.kind !== 'video') errors.push(`Ad ${i + 1}: kind must be image or video.`)
+    if (!str(a?.brand)) errors.push(`Ad ${i + 1}: brand required.`)
+    if (!str(a?.reason)) errors.push(`Ad ${i + 1}: reason required (why it wasn't posted).`)
+  })
+  if (errors.length) return { ok: false, errors }
+  let recorded = 0
+  for (const a of list as DroppedAd[]) {
+    const res = await db.query(
+      `INSERT INTO competitor_posted (client_id, ad_id, kind, brand, status, reason) VALUES ($1, $2, $3, $4, 'dropped', $5)
+       ON CONFLICT (client_id, ad_id) DO NOTHING`,
+      [clientId, adIdOf(a.ad_library_url), a.kind, cut(str(a.brand), 200), cut(str(a.reason), 500)]
+    )
+    recorded += res.rowCount ?? 0
+  }
+  return { ok: true, recorded }
 }
 
 // ---------- saving images ----------

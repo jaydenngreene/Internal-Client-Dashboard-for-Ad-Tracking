@@ -9,7 +9,7 @@ import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { claimVariationRequest, failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
-import { CompetitorPost, postCompetitorIdeas, postedAds } from '../lib/creativeTesting/competitorIdeas'
+import { CompetitorPost, postCompetitorIdeas, postedAds, recordDropped, DroppedAd } from '../lib/creativeTesting/competitorIdeas'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
@@ -158,6 +158,12 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/clients/:id/competitor-ideas/posted', async (req, reply) =>
     reply.send({ posted: await postedAds(req.params.id) })
   )
+  // Competitor ads the agent made but didn't post (dropped, failed, NEEDS_HUMAN):
+  // they count as used, so no later run makes them again.
+  app.post<{ Params: { id: string }; Body: { ads?: Partial<DroppedAd>[] } }>('/clients/:id/competitor-ideas/dropped', async (req, reply) => {
+    const r = await recordDropped(req.params.id, req.body?.ads)
+    return r.ok ? reply.send({ recorded: r.recorded }) : reply.code(422).send({ errors: r.errors })
+  })
 
   // One run per request: a second run (the nightly one, or an old one waking
   // up) is turned away while the first is working.

@@ -107,6 +107,8 @@ describe('setup check', () => {
   it('a dead token is a gap; Meta being down is not', async () => {
     fail = () => ({ status: 400, error: { code: 190, message: 'Session has expired' } })
     expect((await checkBuildSetup(adset))[0].fix).toContain('access token')
+    fail = () => ({ status: 400, error: { code: 80004, message: 'Too many calls from this ad-account' } })
+    expect(await checkBuildSetup(adset)).toEqual([])
     fail = () => ({ status: 503, error: { code: 2, message: 'Service unavailable' } })
     expect(await checkBuildSetup(adset)).toEqual([])
   })

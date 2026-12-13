@@ -78,6 +78,9 @@ export class MetaError extends Error {
 
 type Params = Record<string, unknown>
 
+/** Meta's "wait and try again" codes; 80000 to 80014 are the per ad account call limits. */
+export const isRateLimitOrHiccup = (code: number) => [1, 2, 4, 17, 32, 613].includes(code) || (code >= 80000 && code <= 80014)
+
 async function graph(method: 'GET' | 'POST', path: string, token: string, params: Params = {}): Promise<Record<string, any>> {
   const body = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -95,7 +98,7 @@ async function graph(method: 'GET' | 'POST', path: string, token: string, params
     const e = json.error ?? {}
     const msg = [e.error_user_title, e.error_user_msg || e.message].filter(Boolean).join(': ') || `HTTP ${res.status}`
     // Rate limits and Meta's own hiccups are worth one more try; the rest aren't.
-    const transient = res.status >= 500 || [1, 2, 4, 17, 32, 613].includes(Number(e.code)) || e.is_transient === true
+    const transient = res.status >= 500 || isRateLimitOrHiccup(Number(e.code)) || e.is_transient === true
     throw new MetaError(msg, e.code ?? null, transient)
   }
   return json

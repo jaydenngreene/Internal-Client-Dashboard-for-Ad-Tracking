@@ -2,6 +2,7 @@ import { db } from '../db'
 import { getDailyBudgetBase } from './adBudget'
 import { recordBudgetChange } from './budgetChanges'
 import { LiveMeta } from './liveAds'
+import type { OffTarget } from './todoOff'
 
 // Anything a person already dealt with stays gone (2026-12-12, Jayden): a
 // recommendation that was dismissed or applied, or a budget that was changed,
@@ -15,7 +16,9 @@ export async function handledAdIds(clientId: string): Promise<Set<string>> {
     `SELECT ad_id FROM pause_candidates
       WHERE client_id = $1 AND status IN ('confirmed', 'dismissed') AND resolved_at > NOW() - make_interval(days => $2)
      UNION SELECT ad_id FROM creative_fatigue_signals
-      WHERE client_id = $1 AND status = 'dismissed' AND resolved_at > NOW() - make_interval(days => $2)`,
+      WHERE client_id = $1 AND status = 'dismissed' AND resolved_at > NOW() - make_interval(days => $2)
+     UNION SELECT x->>'id' FROM brief_todos, jsonb_array_elements(off_targets) x
+      WHERE client_id = $1 AND status IN ('done', 'dismissed') AND x->>'level' = 'ad' AND resolved_at > NOW() - make_interval(days => $2)`,
     [clientId, HANDLED_DAYS]
   )
   return new Set(rows.map((r) => r.ad_id))
@@ -89,17 +92,20 @@ export async function closeChangedBudgets(clientId: string): Promise<number> {
  * The one ad a to-do is about: it opens with that ad's name ("VSU_UGC is at
  * ..."). Null when it opens with a list of ads or something else.
  */
-export function todoSubjectAd(text: string, names: string[]): string | null {
+export function todoSubjectAd(full: string, names: string[]): string | null {
+  // "Turn off VSU_UGC: $214 spent" is about VSU_UGC too.
+  const text = full.replace(/^turn off /i, '')
   const hit = names.filter((n) => n && text.startsWith(n)).sort((a, b) => b.length - a.length)[0]
   if (!hit) return null
-  return /^\s+(?!and\b)[a-z]/i.test(text.slice(hit.length)) ? hit : null
+  const after = text.slice(hit.length)
+  return /^\s+(?!and\b)[a-z]/i.test(after) || (text !== full && /^[:.]/.test(after)) ? hit : null
 }
 
 /** Media buyer to-dos about one ad that's now off in Meta are done: nothing left to turn off or watch. */
 export async function closeOffTodos(clientId: string, live: LiveMeta | null): Promise<number> {
   if (!live) return 0
-  const { rows: todos } = await db.query<{ id: string; text: string }>(
-    `SELECT id, text FROM brief_todos WHERE client_id = $1 AND status = 'open' AND who ILIKE 'media buyer'`,
+  const { rows: todos } = await db.query<{ id: string; text: string; off_targets?: OffTarget[] | null }>(
+    `SELECT id, text, off_targets FROM brief_todos WHERE client_id = $1 AND status = 'open' AND who ILIKE 'media buyer'`,
     [clientId]
   )
   if (!todos.length) return 0
@@ -110,7 +116,13 @@ export async function closeOffTodos(clientId: string, live: LiveMeta | null): Pr
   // The same name can run in several ad sets: off only when every copy is off.
   const on = new Set(ads.filter((a) => a.platform !== 'facebook_ads' || live.ads.has(a.ad_id)).map((a) => a.ad_name))
   const names = [...new Set(ads.map((a) => a.ad_name))]
-  const ids = todos.filter((t) => { const ad = todoSubjectAd(t.text, names); return ad !== null && !on.has(ad) }).map((t) => t.id)
+  const isOn = (x: OffTarget) => (x.level === 'ad' ? live.ads : live.adsets).has(x.id)
+  const ids = todos.filter((t) => {
+    // With exact ids there's nothing to guess: done once every one is off.
+    if (t.off_targets?.length) return !t.off_targets.some(isOn)
+    const ad = todoSubjectAd(t.text, names); 
+    return ad !== null && !on.has(ad)
+  }).map((t) => t.id)
   if (!ids.length) return 0
   const { rowCount } = await db.query(
     `UPDATE brief_todos SET status = 'done', resolved_by = 'kado', resolved_at = NOW() WHERE id = ANY($1::uuid[]) AND status = 'open'`,

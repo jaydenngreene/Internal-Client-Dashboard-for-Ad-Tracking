@@ -8,7 +8,7 @@ import { RULES } from '../lib/recommendations/rules'
 import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudgets, CampaignBudget, FacebookAdset } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
-import { BriefInput, buildDailyBrief, validateBriefInput } from '../lib/dailyBrief'
+import { BriefInput, buildDailyBrief, checkTurnOffs, validateBriefInput } from '../lib/dailyBrief'
 import { recentlyHandled } from '../lib/handled'
 import { closeResolved, getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
 import { listOpenTodos } from '../lib/briefTodos'
@@ -416,13 +416,13 @@ export async function agentRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: BriefInput }>(
     '/clients/:id/brief',
     async (req, reply) => {
-      const err = validateBriefInput(req.body)
+      const err = validateBriefInput(req.body) ?? (await checkTurnOffs(req.params.id, req.body))
       if (err) return reply.code(400).send({ error: err })
       const dryRun = req.query.dryRun === '1' || req.query.dryRun === 'true'
       if (dryRun) {
         const preview = await buildDailyBrief(req.params.id, req.body, { persist: false })
         if (!preview) return reply.code(404).send({ error: 'Client not found' })
-        return reply.send({ posted: false, title: preview.title, text: preview.body, charts: preview.images.length, leftOut: preview.leftOut })
+        return reply.send({ posted: false, title: preview.title, text: preview.body, charts: preview.images.length, leftOut: preview.leftOut, noButton: preview.noButton })
       }
       // Check the channel before saving any to-dos, so a 409 leaves nothing behind.
       const { teamUrl } = await getSlackConfig(req.params.id)

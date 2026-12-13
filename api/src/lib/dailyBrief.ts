@@ -7,7 +7,8 @@ import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { cardWhy, listRecItems, recBlocks, RecItem, RecKind } from './recActions'
 import { listWinningAds, offerBlocks, WinningAd } from './creativeTesting/variations'
 import { claimedThisWeek, DiagIssue, evaluateDiagnostics, loadDiagnosticData, mondayOf } from './diagnosticAlerts'
-import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlock, PRIORITIES, previewTodoBlock, TodoPriority } from './briefTodos'
+import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlocks, PRIORITIES, previewTodoBlock, StoredTodo, TodoPriority } from './briefTodos'
+import { asksTurnOff, MAX_OFF_TARGETS, OffTarget, resolveOffTargets } from './todoOff'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
@@ -30,6 +31,8 @@ export interface BriefTodo {
   text: string
   /** Defaults to medium. Within a priority, the list order is the agent's. */
   priority?: TodoPriority
+  /** Ad or ad set ids this to-do says to turn off: it gets a Turn off button. */
+  turnOff?: string[]
 }
 export interface BriefAd {
   name: string
@@ -50,6 +53,8 @@ export interface BuiltBrief {
   images: SlackImage[]
   /** To-dos left out because Decide already has a button for them. */
   leftOut: string[]
+  /** Turn-off to-dos sent without turnOff ids, so they have no button. */
+  noButton: string[]
 }
 
 const LIMITS = { todo: 20, ads: 5, who: 40, text: 240, name: 120, note: 200, headline: 200 }
@@ -70,6 +75,9 @@ export function validateBriefInput(b: BriefInput | undefined): string | null {
     if (!t || typeof t.who !== 'string' || typeof t.text !== 'string' || !t.who.trim() || !t.text.trim()) return 'each todo needs who and text'
     if (t.who.length > LIMITS.who || t.text.length > LIMITS.text) return `todo who up to ${LIMITS.who}, text up to ${LIMITS.text} chars`
     if (t.priority !== undefined && !PRIORITIES.includes(t.priority)) return `todo priority must be one of ${PRIORITIES.join(', ')}`
+    if (t.turnOff !== undefined && (!Array.isArray(t.turnOff) || !t.turnOff.length || t.turnOff.length > MAX_OFF_TARGETS || t.turnOff.some((x) => typeof x !== 'string' || !/^\d{5,25}$/.test(x)))) {
+      return `todo turnOff must be 1 to ${MAX_OFF_TARGETS} Meta ad or ad set ids`
+    }
   }
   const ads = b.ads ?? []
   if (!Array.isArray(ads) || ads.length > LIMITS.ads) return `ads must be a list of up to ${LIMITS.ads}`
@@ -131,6 +139,16 @@ const ACTION = /turn (it|them|this|off)|\bpause|\braise|\bcut\b|\bscale|budget|v
 export function coveredByDecide(text: string, decideNames: Set<string>): boolean {
   const first = (text.match(/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+/) ?? [])[0]?.toLowerCase()
   return !!first && decideNames.has(first) && ACTION.test(text)
+}
+
+/** Checks every to-do's turnOff ids against the client's own ads. Returns an error message, or null when fine. */
+export async function checkTurnOffs(clientId: string, input: BriefInput): Promise<string | null> {
+  for (const t of input.todo ?? []) {
+    if (!t.turnOff) continue
+    const r = await resolveOffTargets(clientId, t.turnOff, t.text)
+    if ('error' in r) return r.error
+  }
+  return null
 }
 
 // ---------- build ----------
@@ -264,31 +282,53 @@ export async function buildDailyBrief(
   const rankOf = (p: TodoPriority) => PRIORITIES.indexOf(p)
   const asked = (input.todo ?? []).map((t, i) => ({ who: t.who.trim(), text: t.text.trim(), priority: t.priority ?? ('medium' as TodoPriority), i }))
   const leftOut = asked.filter((t) => coveredByDecide(t.text, decideNames)).map((t) => t.text)
+  const noButton: string[] = []
+  const targetsOf = new Map<string, OffTarget[]>()
+  for (const t of input.todo ?? []) {
+    const text = t.text.trim()
+    if (leftOut.includes(text)) continue
+    const r = t.turnOff ? await resolveOffTargets(clientId, t.turnOff, text) : null
+    if (r && 'targets' in r) targetsOf.set(text, r.targets)
+    else if (asksTurnOff(text)) noButton.push(text)
+  }
   const newTodos = asked
     .filter((t) => !leftOut.includes(t.text))
     .sort((a, b) => rankOf(a.priority) - rankOf(b.priority) || a.i - b.i)
-    .map(({ who, text, priority }) => ({ who, text, priority }))
+    .map(({ who, text, priority }) => ({ who, text, priority, offTargets: targetsOf.get(text) ?? null }))
   if (opts.persist) await addTodos(clientId, day, newTodos)
-  const open = await listOpenTodos(clientId, SHOW_TODOS, day)
-  const totalOpen = await countOpenTodos(clientId)
+  const listed = await listOpenTodos(clientId, SHOW_TODOS, day)
+  // Decide already has the button for this ad: show it there, not twice.
+  const open = listed.filter((t) => !t.off_targets?.length || !t.off_targets.every((x) => decideNames.has(x.name.trim().toLowerCase())))
+  const totalOpen = (await countOpenTodos(clientId)) - (listed.length - open.length)
   const openKeys = new Set(open.map((t) => t.text.trim().toLowerCase()))
   const previews = opts.persist ? [] : newTodos.filter((t) => !openKeys.has(t.text.toLowerCase()))
   const total = totalOpen + previews.length
   const carried = open.filter((t) => isCarried(t, day))
   const fresh = open.filter((t) => !isCarried(t, day))
+  const shown: StoredTodo[] = []
+  let used = 0
   if (total) {
     blocks.push(divider, section(`*:white_check_mark: To do* (${total})`))
-    for (const t of [...carried, ...fresh]) blocks.push(openTodoBlock(t, day))
+    // Room for the rest of the brief: watch, charts and the footer.
+    const room = 49 - blocks.length - 10
+    for (const t of [...carried, ...fresh]) {
+      const b = openTodoBlocks(t, day)
+      if (shown.length >= 3 && used + b.length > room) break
+      blocks.push(...b)
+      used += b.length
+      shown.push(t)
+    }
     for (const t of previews) blocks.push(previewTodoBlock(t))
-    if (totalOpen > open.length) blocks.push(context(`+${totalOpen - open.length} more open. They show up as these get done.`))
+    if (totalOpen > shown.length) blocks.push(context(`+${totalOpen - shown.length} more open. They show up as these get done.`))
   }
+  const button = (x?: OffTarget[] | null) => (x?.length ? ` [Turn off button: ${x.map((o) => o.name).join(', ')}]` : '')
   const tag = (p: TodoPriority) => (p === 'high' ? '[HIGH] ' : '')
   if (total) {
     text.push(
       `To do (${total})`,
-      ...carried.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (since ${shortDate(t.first_brief_date)})`),
-      ...fresh.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}`),
-      ...previews.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text} (new)`),
+      ...carried.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}${button(t.off_targets)} (since ${shortDate(t.first_brief_date)})`),
+      ...fresh.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}${button(t.off_targets)}`),
+      ...previews.map((t) => `- [ ] ${tag(t.priority)}${t.who}: ${t.text}${button(t.offTargets)} (new)`),
       ''
     )
   }
@@ -370,7 +410,7 @@ export async function buildDailyBrief(
   let fits = blocks
   if (tooBig(fits)) fits = fits.filter((b) => (b as { type?: string }).type !== 'image')
   if (tooBig(fits)) fits = fits.filter((b) => !/^var(act)?:/.test((b as { block_id?: string }).block_id ?? ''))
-  return { title, body: text.join('\n').trim(), blocks: fits, images, leftOut }
+  return { title, body: text.join('\n').trim(), blocks: fits, images, leftOut, noButton }
 }
 
 /** This week's ad account checks nobody has seen yet. A real post marks them as shown. Never throws. */

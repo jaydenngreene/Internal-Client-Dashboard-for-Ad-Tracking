@@ -1,3 +1,4 @@
+import type { OffTarget } from './todoOff'
 import { db } from '../db'
 
 // To-dos in the morning brief (2026-12-09). Each one shows as a line with two
@@ -19,18 +20,21 @@ export interface StoredTodo {
   text: string
   first_brief_date: string // YYYY-MM-DD
   priority: TodoPriority
+  off_targets?: OffTarget[] | null
 }
 
 export interface NewTodo {
   who: string
   text: string
   priority?: TodoPriority
+  /** What its Turn off button pauses (todoOff.ts). */
+  offTargets?: OffTarget[] | null
 }
 
 // Slack allows 50 blocks per message; the rest of the brief uses under 20.
 export const MAX_SHOWN = 25
 
-const COLS = `id, who, text, to_char(first_brief_date, 'YYYY-MM-DD') AS first_brief_date, priority`
+const COLS = `id, who, text, to_char(first_brief_date, 'YYYY-MM-DD') AS first_brief_date, priority, off_targets`
 const ORDER = `CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, first_brief_date, rank, created_at`
 
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -40,13 +44,16 @@ export async function addTodos(clientId: string, day: string, todos: NewTodo[]):
   if (!todos.length) return
   const open = await listOpenTodos(clientId, 100)
   const seen = new Set(open.map((t) => norm(t.text)))
+  const offOpen = new Set(open.flatMap((t) => (t.off_targets ?? []).map((x) => x.id)))
   for (const [rank, t] of todos.entries()) {
     const key = norm(t.text)
     if (seen.has(key)) continue
+    // An open to-do already has the button for all of these.
+    if (t.offTargets?.length && t.offTargets.every((x) => offOpen.has(x.id))) continue
     seen.add(key)
     await db.query(
-      `INSERT INTO brief_todos (client_id, who, text, first_brief_date, priority, rank) VALUES ($1, $2, $3, $4, $5, $6)`,
-      [clientId, t.who.trim(), t.text.trim(), day, t.priority ?? 'medium', rank]
+      `INSERT INTO brief_todos (client_id, who, text, first_brief_date, priority, rank, off_targets) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [clientId, t.who.trim(), t.text.trim(), day, t.priority ?? 'medium', rank, t.offTargets?.length ? JSON.stringify(t.offTargets) : null]
     )
   }
 }
@@ -94,7 +101,7 @@ export async function setTodoStatus(
            resolved_by = CASE WHEN $2 = 'open' THEN NULL ELSE $3 END,
            resolved_at = CASE WHEN $2 = 'open' THEN NULL ELSE NOW() END
      WHERE id = $1
-     RETURNING t.id, t.who, t.text, to_char(t.first_brief_date, 'YYYY-MM-DD') AS first_brief_date, t.priority,
+     RETURNING t.id, t.who, t.text, to_char(t.first_brief_date, 'YYYY-MM-DD') AS first_brief_date, t.priority, t.off_targets,
        (SELECT to_char((NOW() AT TIME ZONE COALESCE(c.timezone, 'America/New_York'))::date - 1, 'YYYY-MM-DD')
           FROM clients c WHERE c.id = t.client_id) AS latest_brief_date`,
     [id, status, slackUserId]
@@ -141,6 +148,51 @@ export function openTodoBlock(t: StoredTodo, day: string): unknown {
         { text: { type: 'mrkdwn', text: 'Dismiss' }, value: `dismiss:${t.id}` },
       ],
     },
+  }
+}
+
+/** A to-do that says to turn something off: Turn off ("Are you sure?" first) and Dismiss, like the cards under Decide. */
+function offTodoBlocks(t: StoredTodo, targets: OffTarget[], day: string): unknown[] {
+  const names = targets.map((x) => `*${esc(x.name)}*`).join(' and ')
+  const set = targets.some((x) => x.level === 'adset')
+  const ask = `Are you sure you want to turn ${names} off? Kado pauses ${targets.length > 1 ? 'them' : set ? 'the whole ad set' : 'it'} in Meta right away.`
+  return [
+    { type: 'section', block_id: `todo:${t.id}`, text: { type: 'mrkdwn', text: line(t, day) } },
+    {
+      type: 'actions',
+      block_id: `todoact:${t.id}`,
+      elements: [
+        {
+          type: 'button',
+          style: 'danger',
+          action_id: `todooff:${t.id}`,
+          value: t.id,
+          text: { type: 'plain_text', text: targets.length > 1 ? `Turn off all ${targets.length}` : set ? 'Turn off ad set' : 'Turn off' },
+          confirm: {
+            title: { type: 'plain_text', text: targets.length > 1 ? 'Turn these off?' : set ? 'Turn this ad set off?' : 'Turn this ad off?' },
+            text: { type: 'mrkdwn', text: ask.length > 300 ? `Are you sure you want to turn off the ${targets.length} named in this to-do? Kado pauses them in Meta right away.` : ask },
+            confirm: { type: 'plain_text', text: 'Yes, turn off' },
+            deny: { type: 'plain_text', text: 'No' },
+          },
+        },
+        { type: 'button', action_id: `tododis:${t.id}`, value: t.id, text: { type: 'plain_text', text: 'Dismiss' } },
+      ],
+    },
+  ]
+}
+
+/** An open to-do as it goes in a message: buttons when Kado can do it, checkboxes otherwise. */
+export function openTodoBlocks(t: StoredTodo, day: string): unknown[] {
+  return t.off_targets?.length ? offTodoBlocks(t, t.off_targets, day) : [openTodoBlock(t, day)]
+}
+
+/** Turned off from its button. No Undo: reopening the to-do wouldn't turn the ad back on. */
+export function turnedOffTodoBlock(t: StoredTodo, slackUserId: string): unknown {
+  const names = (t.off_targets ?? []).map((x) => `\`${esc(x.name)}\``).join(', ')
+  return {
+    type: 'section',
+    block_id: `todo:${t.id}`,
+    text: { type: 'mrkdwn', text: `~*${esc(t.who)}* · ${esc(t.text)}~\n:no_entry: ${names} *turned off* by <@${slackUserId}> (paused in Meta).` },
   }
 }
 

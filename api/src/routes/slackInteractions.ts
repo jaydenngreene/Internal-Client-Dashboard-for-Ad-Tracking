@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
-import { isTodoId, openTodoBlock, resolvedTodoBlock, setTodoStatus, StoredTodo } from '../lib/briefTodos'
+import { isTodoId, openTodoBlocks, resolvedTodoBlock, setTodoStatus, StoredTodo, turnedOffTodoBlock } from '../lib/briefTodos'
+import { turnOffTodo } from '../lib/todoOff'
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { buildAdset, markManualDone, retryBuild, withoutImages } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
@@ -70,6 +71,7 @@ export function decodeAction(a: SlackAction): { id: string; status: 'open' | 'do
   const [kind, id] = (a.action_id ?? '').split(':')
   if (!id || !isTodoId(id)) return null
   if (kind === 'undo') return { id, status: 'open' }
+  if (kind === 'tododis') return { id, status: 'dismissed' }
   if (kind !== 'todo') return null
   const picked = (a.selected_options ?? []).map((o) => o.value.split(':')[0])
   if (picked.includes('done')) return { id, status: 'done' }
@@ -78,14 +80,14 @@ export function decodeAction(a: SlackAction): { id: string; status: 'open' | 'do
 }
 
 /** The message with one to-do's block swapped out (inside the colored bar or top level). */
-export function replaceTodoBlock(message: NonNullable<InteractionPayload['message']>, todoId: string, block: unknown): Record<string, unknown> | null {
+export function replaceTodoBlock(message: NonNullable<InteractionPayload['message']>, todoId: string, block: unknown | unknown[]): Record<string, unknown> | null {
   const swap = (blocks: { block_id?: string }[] | undefined) => {
     if (!blocks) return null
     const i = blocks.findIndex((b) => b.block_id === `todo:${todoId}`)
     if (i < 0) return null
-    const next = [...blocks]
-    next[i] = block as { block_id?: string }
-    return next
+    const fresh = (Array.isArray(block) ? block : [block]) as { block_id?: string }[]
+    // A turn-off to-do also has a row of buttons under it.
+    return [...blocks.slice(0, i), ...fresh, ...blocks.slice(i + 1).filter((b) => b.block_id !== `todoact:${todoId}`)]
   }
   const attachments = message.attachments ?? []
   for (let n = 0; n < attachments.length; n++) {
@@ -328,6 +330,30 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       return reply.send()
     }
 
+    // Turn off on a to-do (lib/todoOff.ts): really pauses the ads it names in Meta.
+    const offId = /^todooff:(.+)$/.exec(payload.actions[0].action_id ?? '')?.[1]
+    if (offId) {
+      if (!isTodoId(offId)) return reply.send()
+      const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
+      if (!(await isApprover(userId))) {
+        await say('Only admins and media buyers can turn ads off.')
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await turnOffTodo(offId, userId).catch((err) => {
+          console.error('[slack] to-do turn off failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Try again, or turn it off in Meta.' }
+        })
+        if (!r.ok) {
+          await say(r.message)
+          return
+        }
+        const update = payload.message ? replaceTodoBlock(payload.message, offId, turnedOffTodoBlock(r.todo, userId)) : null
+        if (update) await respond(payload.response_url, update)
+      })
+      return reply.send()
+    }
+
     const change = decodeAction(payload.actions[0])
     if (!change) return reply.send()
 
@@ -338,7 +364,7 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     // Update the message for everyone. Slack wants a fast 200, and
     // response_url accepts the update for 30 minutes, so this is fine inline.
     if (payload.response_url && payload.message) {
-      const block = change.status === 'open' ? openTodoBlock(todo, todo.latest_brief_date ?? todo.first_brief_date) : resolvedTodoBlock(todo, change.status, userId)
+      const block = change.status === 'open' ? openTodoBlocks(todo, todo.latest_brief_date ?? todo.first_brief_date) : resolvedTodoBlock(todo, change.status, userId)
       const update = replaceTodoBlock(payload.message, todo.id, block)
       if (update && /^https:\/\/hooks\.slack\.com\//.test(payload.response_url)) {
         const res = await fetch(payload.response_url, {

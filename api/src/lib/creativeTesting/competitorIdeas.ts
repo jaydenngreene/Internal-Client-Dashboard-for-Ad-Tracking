@@ -125,6 +125,44 @@ export function checkPost(p: Partial<CompetitorPost> | undefined): string[] {
   return errors
 }
 
+// ---------- no repeats ----------
+
+/** The Ad Library id in an ad_library_url (already checked by checkPost). */
+export const adIdOf = (url: string) => /[?&]id=(\d+)/.exec(url)?.[1] ?? ''
+
+/** Every competitor ad id already posted for this client, newest first. */
+export async function postedAds(clientId: string): Promise<{ ad_id: string; kind: string; brand: string; posted_at: string }[]> {
+  const { rows } = await db.query<{ ad_id: string; kind: string; brand: string; posted_at: string }>(
+    `SELECT ad_id, kind, brand, posted_at FROM competitor_posted WHERE client_id = $1 ORDER BY posted_at DESC`,
+    [clientId]
+  )
+  return rows
+}
+
+/** Repeats inside the post, and ads already posted for this client. */
+async function repeatErrors(clientId: string, p: CompetitorPost): Promise<string[]> {
+  const items = [
+    ...(p.ideas ?? []).map((x, i) => ({ at: `Idea ${i + 1}`, id: adIdOf(x.competitor.ad_library_url) })),
+    ...(p.videos ?? []).map((v, i) => ({ at: `Video ${i + 1}`, id: adIdOf(v.ad_library_url) })),
+  ]
+  const errors: string[] = []
+  const seen = new Set<string>()
+  for (const it of items) {
+    if (seen.has(it.id)) errors.push(`${it.at}: ad ${it.id} is in this post twice.`)
+    seen.add(it.id)
+  }
+  const { rows } = await db.query<{ ad_id: string; posted_at: string }>(
+    `SELECT ad_id, posted_at FROM competitor_posted WHERE client_id = $1 AND ad_id = ANY($2)`,
+    [clientId, [...seen]]
+  )
+  const before = new Map(rows.map((r) => [r.ad_id, r.posted_at]))
+  for (const it of items) {
+    const when = before.get(it.id)
+    if (when) errors.push(`${it.at}: ad ${it.id} was already posted for this client (${new Date(when).toISOString().slice(0, 10)}). Pick another.`)
+  }
+  return errors
+}
+
 // ---------- saving images ----------
 
 function kadoBase(): string {
@@ -245,6 +283,8 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
   if (errors.length) return { ok: false, status: 422, errors }
   const { rows: client } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])
   if (!client[0]) return { ok: false, status: 404, errors: ['Client not found'] }
+  const repeats = await repeatErrors(clientId, p)
+  if (repeats.length) return { ok: false, status: 422, errors: repeats }
   const { teamUrl } = await getSlackConfig(clientId)
   if (!teamUrl) return { ok: false, status: 409, errors: ['No team Slack channel set for this client'] }
   const cpa = await testCpa(clientId, await getClientTarget(clientId))
@@ -312,6 +352,16 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
     const res = await slackSend(teamUrl, { unfurl_links: false, unfurl_media: false, text: 'Competitor video ads', blocks: videoBlocks(p.videos), attachments: tag('Competitor videos · links only') })
     if (!res.ok) throw new Error(`Slack post failed (${res.status})`)
     posted++
+  }
+  const record = [
+    ...kept.map((x) => [adIdOf(x.competitor.ad_library_url), 'image', x.competitor.brand]),
+    ...(p.videos ?? []).map((v) => [adIdOf(v.ad_library_url), 'video', v.brand]),
+  ]
+  for (const [adId, kind, brand] of record) {
+    await db.query(
+      `INSERT INTO competitor_posted (client_id, ad_id, kind, brand) VALUES ($1, $2, $3, $4) ON CONFLICT (client_id, ad_id) DO NOTHING`,
+      [clientId, adId, kind, brand]
+    )
   }
   return { ok: true, posted, rebuildIds }
 }

@@ -9,7 +9,7 @@ import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { claimVariationRequest, failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
-import { CompetitorPost, postCompetitorIdeas } from '../lib/creativeTesting/competitorIdeas'
+import { CompetitorPost, postCompetitorIdeas, postedAds } from '../lib/creativeTesting/competitorIdeas'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
@@ -151,6 +151,12 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       const r = await postCompetitorIdeas(req.params.id, req.body, req.query.dryRun === '1')
       return r.ok ? reply.send({ posted: r.posted, rebuildIds: r.rebuildIds, dryRun: req.query.dryRun === '1' }) : reply.code(r.status).send({ errors: r.errors })
     }
+  )
+
+  // Every competitor ad already posted for the client: the agent skips these
+  // (Kado refuses a repeat anyway).
+  app.get<{ Params: { id: string } }>('/clients/:id/competitor-ideas/posted', async (req, reply) =>
+    reply.send({ posted: await postedAds(req.params.id) })
   )
 
   // One run per request: a second run (the nightly one, or an old one waking

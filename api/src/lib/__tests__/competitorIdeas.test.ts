@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const CLIENT = '7013f0f9-bb13-4cad-ae34-8ebfa0dce83f'
 const REBUILD = '576afce7-a30a-4685-9339-8150338c4b3b'
-const state = { rebuild: null as Record<string, unknown> | null, open: [] as unknown[], writes: [] as { sql: string; params: unknown[] }[] }
+const state = { rebuild: null as Record<string, unknown> | null, open: [] as unknown[], writes: [] as { sql: string; params: unknown[] }[], posted: [] as { ad_id: string; posted_at: string }[] }
 vi.mock('../../db', () => ({
   db: {
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -11,12 +11,15 @@ vi.mock('../../db', () => ({
         state.writes.push({ sql, params })
         return rows([{ id: 'req-1' }])
       }
+      if (sql.includes('FROM competitor_posted')) return rows(state.posted.filter((p) => !params[1] || (params[1] as string[]).includes(p.ad_id)))
+      if (sql.includes('FROM clients')) return rows([{ name: 'DW Appeal' }])
       if (sql.includes('FROM competitor_rebuilds')) return rows(state.rebuild ? [state.rebuild] : [])
       if (sql.includes("status IN ('queued', 'made')")) return rows(state.open)
       return rows([])
     }),
   },
 }))
+vi.mock('../slackUpdates', () => ({ getSlackConfig: async () => ({ teamUrl: 'https://hooks.slack.com/x' }) }))
 vi.mock('../recommendations/targets', () => ({ getClientTarget: async () => ({ targetCpa: 30, targetRoas: 3 }) }))
 vi.mock('../creativeTesting/variations', async (orig) => ({
   ...(await orig<typeof import('../creativeTesting/variations')>()),
@@ -24,7 +27,7 @@ vi.mock('../creativeTesting/variations', async (orig) => ({
   startAgent: async () => 'tonight after 10 PM ET',
 }))
 
-import { checkPost, decodeCompetitor, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
+import { adIdOf, checkPost, decodeCompetitor, postCompetitorIdeas, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
 
 const competitor = (o: Record<string, unknown> = {}) => ({
   brand: 'Legendary Rootz', ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', image_url: 'https://scontent.xx.fbcdn.net/v/t39/a.jpg',
@@ -40,6 +43,7 @@ beforeEach(() => {
   state.rebuild = { competitor: competitor(), rebuild: rebuild() }
   state.open = []
   state.writes = []
+  state.posted = []
 })
 
 describe('safeImageUrl', () => {
@@ -125,5 +129,30 @@ describe('pressing Test this', () => {
     const out = testedMessage(msg, REBUILD, 'Sent') as any
     expect(out.blocks[1]).toEqual({ type: 'context', block_id: `cmpdone:${REBUILD}`, elements: [{ type: 'mrkdwn', text: 'Sent' }] })
     expect(testedMessage(msg, 'other', 'x')).toBeNull()
+  })
+})
+
+describe('no repeats', () => {
+  it('reads the ad id from the Ad Library link', () => {
+    expect(adIdOf('https://www.facebook.com/ads/library/?id=1439427834370552')).toBe('1439427834370552')
+  })
+  it('passes a dry run when the ad is new', async () => {
+    expect(await postCompetitorIdeas(CLIENT, post(), true)).toEqual({ ok: true, posted: 0, rebuildIds: [] })
+  })
+  it('refuses an ad already posted for the client, even on a dry run', async () => {
+    state.posted = [{ ad_id: '1439427834370552', posted_at: '2026-12-14T11:00:00Z' }]
+    const r = (await postCompetitorIdeas(CLIENT, post(), true)) as any
+    expect(r.ok).toBe(false)
+    expect(r.errors[0]).toContain('already posted for this client (2026-12-14)')
+  })
+  it('refuses a video that was posted before too', async () => {
+    state.posted = [{ ad_id: '555556666', posted_at: '2026-12-14T11:00:00Z' }]
+    const video = { brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=555556666', days_running: 40, copies: 1, primary_text: 'x', headline: '' }
+    const r = (await postCompetitorIdeas(CLIENT, post({ videos: [video] }), true)) as any
+    expect(r.errors).toEqual([expect.stringContaining('Video 1: ad 555556666 was already posted')])
+  })
+  it('refuses the same ad twice in one post', async () => {
+    const r = (await postCompetitorIdeas(CLIENT, post({ ideas: [{ competitor: competitor(), rebuilds: [rebuild()] }, { competitor: competitor(), rebuilds: [rebuild()] }] }), true)) as any
+    expect(r.errors[0]).toContain('Idea 2: ad 1439427834370552 is in this post twice')
   })
 })

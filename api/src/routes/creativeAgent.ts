@@ -1,3 +1,4 @@
+import { listScanRuns, runScans, saveScan, ScanInput, SCAN_BODY_LIMIT } from '../lib/creativeTesting/competitorScans'
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
@@ -142,15 +143,29 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     })
   )
 
-  // Monday competitor creative (lib/creativeTesting/competitorIdeas.ts): the
-  // competitor agent's picks, posted to the team channel with a "Test this"
+  // Monthly competitor creative (first Monday; lib/creativeTesting/competitorIdeas.ts):
+  // the competitor agent's picks, posted to the team channel with a "Test this"
   // button under each rebuild. ?dryRun=1 checks everything and posts nothing.
+  // `checked` echoes the days running Kado counted from each start_date.
   app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: CompetitorPost }>(
     '/clients/:id/competitor-ideas',
     async (req, reply) => {
       const r = await postCompetitorIdeas(req.params.id, req.body, req.query.dryRun === '1')
-      return r.ok ? reply.send({ posted: r.posted, rebuildIds: r.rebuildIds, dryRun: req.query.dryRun === '1' }) : reply.code(r.status).send({ errors: r.errors })
+      return r.ok
+        ? reply.send({ posted: r.posted, rebuildIds: r.rebuildIds, checked: r.checked, dryRun: req.query.dryRun === '1' })
+        : reply.code(r.status).send({ errors: r.errors })
     }
+  )
+
+  // Raw Apify Ad Library pulls, saved right after each pull so picks can be
+  // re-checked later (lib/creativeTesting/competitorScans.ts). Up to 20 MB.
+  app.post<{ Params: { id: string }; Body: ScanInput }>('/clients/:id/competitor-scans', { bodyLimit: SCAN_BODY_LIMIT }, async (req, reply) => {
+    const r = await saveScan(req.params.id, req.body)
+    return r.ok ? reply.send({ id: r.id, items: r.items }) : reply.code(r.status).send({ errors: r.errors })
+  })
+  app.get<{ Params: { id: string } }>('/clients/:id/competitor-scans', async (req, reply) => reply.send({ runs: await listScanRuns(req.params.id) }))
+  app.get<{ Params: { id: string; runId: string } }>('/clients/:id/competitor-scans/:runId', async (req, reply) =>
+    reply.send({ scans: await runScans(req.params.id, req.params.runId) })
   )
 
   // Every competitor ad already posted for the client: the agent skips these

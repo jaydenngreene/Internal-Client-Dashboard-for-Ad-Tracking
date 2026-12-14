@@ -1,42 +1,75 @@
 import { db } from './index'
 import * as fs from 'fs'
 import * as path from 'path'
+import type { PoolClient } from 'pg'
 
-async function migrate() {
-  const migrationsDir = path.join(__dirname, '../../migrations')
-  const files = fs.readdirSync(migrationsDir).sort()
+// Runs every migration file not yet in _migrations, in name order.
+// 2026-12-14: runs on every deploy (railway.json preDeployCommand, before the
+// new version takes traffic). Before that it only ran by hand, and production
+// sat at 098 while code needing 099 to 102 was live.
+//
+// - An advisory lock: two deploys at once can't run the same file twice.
+// - Each file and its _migrations row in one transaction: a failing file
+//   leaves nothing half done, and the deploy stops (old version keeps running).
 
-  await db.query(`
+/** Any fixed number; only migrations use it. */
+export const MIGRATION_LOCK_ID = 727_001
+
+export const MIGRATIONS_DIR = path.join(__dirname, '../../migrations')
+
+export function pendingFiles(all: string[], done: Set<string>): string[] {
+  return all.filter((f) => f.endsWith('.sql') && !done.has(f)).sort()
+}
+
+export async function runMigrations(conn: PoolClient, dir = MIGRATIONS_DIR, log: (m: string) => void = console.log): Promise<string[]> {
+  await conn.query(`
     CREATE TABLE IF NOT EXISTS _migrations (
       id SERIAL PRIMARY KEY,
       filename TEXT UNIQUE NOT NULL,
       run_at TIMESTAMPTZ DEFAULT NOW()
     )
   `)
-
-  for (const file of files) {
-    if (!file.endsWith('.sql')) continue
-
-    const { rows } = await db.query(
-      'SELECT id FROM _migrations WHERE filename = $1',
-      [file]
-    )
-    if (rows.length > 0) {
-      console.log(`Skipping ${file} (already run)`)
-      continue
+  await conn.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_ID])
+  const ran: string[] = []
+  try {
+    // Read what's done only once the lock is held: another deploy may have just run some.
+    const { rows } = await conn.query<{ filename: string }>('SELECT filename FROM _migrations')
+    const todo = pendingFiles(fs.readdirSync(dir), new Set(rows.map((r) => r.filename)))
+    if (!todo.length) log('Migrations: nothing to run')
+    for (const file of todo) {
+      const sql = fs.readFileSync(path.join(dir, file), 'utf8')
+      await conn.query('BEGIN')
+      try {
+        await conn.query(sql)
+        await conn.query('INSERT INTO _migrations (filename) VALUES ($1)', [file])
+        await conn.query('COMMIT')
+      } catch (err) {
+        await conn.query('ROLLBACK').catch(() => undefined)
+        throw new Error(`Migration ${file} failed: ${(err as Error).message}`)
+      }
+      ran.push(file)
+      log(`Ran migration: ${file}`)
     }
-
-    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8')
-    await db.query(sql)
-    await db.query('INSERT INTO _migrations (filename) VALUES ($1)', [file])
-    console.log(`Ran migration: ${file}`)
+  } finally {
+    await conn.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_ID]).catch(() => undefined)
   }
+  return ran
+}
 
-  await db.end()
+async function main() {
+  const conn = await db.connect()
+  try {
+    await runMigrations(conn)
+  } finally {
+    conn.release()
+    await db.end()
+  }
   console.log('Migrations complete')
 }
 
-migrate().catch((err) => {
-  console.error('Migration failed', err)
-  process.exit(1)
-})
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('Migration failed', err)
+    process.exit(1)
+  })
+}

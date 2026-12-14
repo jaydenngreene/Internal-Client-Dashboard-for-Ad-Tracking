@@ -4,8 +4,10 @@ import { getSlackConfig } from '../slackUpdates'
 import { getClientTarget } from '../recommendations/targets'
 import { TEST_DAYS } from './decisions'
 import { startAgent, testCpa, versionsDaily, VariationSource } from './variations'
+import { todayIn } from '../recommendations/performance'
 
-// Competitor creative (2026-12-13, Jayden). Every Monday the competitor agent
+// Competitor creative (2026-12-13, Jayden). On the first Monday of each month
+// (monthly since 2026-12-13) the competitor agent
 // searches the Meta Ad Library with each client's keywords and competitor
 // brands, keeps image ads that have run a long time (the proof they win), and
 // rebuilds each one for the client: same angle and layout, the client's own
@@ -18,12 +20,19 @@ import { startAgent, testCpa, versionsDaily, VariationSource } from './variation
 // (ad_variation_requests, source.kind = 'competitor'): the creative agent makes
 // the ad on the rebuild's look, it's posted for approval, and it runs in its
 // own ad set in the TEST campaign, on top of the weekly plan, never in a slot.
+//
+// Days running (2026-12-14): the agent sends each ad's start_date (Apify's
+// startDateFormatted) and Kado counts the days itself, ET today minus that
+// date, so the agent and the reviewer can't disagree on the number. Only ads
+// running 30+ days count as proven.
 
 export const CMP_PREFIX = 'cmp'
 const MAX_IDEAS = 5
 const MAX_REBUILDS = 2
 const MAX_VIDEOS = 5
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+export const MIN_DAYS_RUNNING = 30
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const AD_LIBRARY_RE = /^https:\/\/(www\.)?facebook\.com\/ads\/library\/\?id=\d{5,25}$/
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -35,6 +44,9 @@ export interface CompetitorAd {
   brand: string
   ad_library_url: string
   image_url: string
+  /** Apify startDateFormatted, date part (YYYY-MM-DD). Kado counts days_running from it. */
+  start_date?: string
+  /** Filled in by Kado from start_date (ET). Only read from the agent when start_date is missing (older runs). */
   days_running: number
   /** "X ads use this creative" in the Ad Library; 1 when it says nothing. */
   copies: number
@@ -56,6 +68,7 @@ export interface CompetitorIdea { competitor: CompetitorAd; rebuilds: Rebuild[] 
 export interface CompetitorVideo {
   brand: string
   ad_library_url: string
+  start_date?: string
   days_running: number
   copies: number
   primary_text: string
@@ -83,28 +96,55 @@ export function safeImageUrl(u: string): boolean {
   return true
 }
 
-function checkCompetitor(c: Partial<CompetitorAd> | undefined, at: string, errors: string[], needImage: boolean) {
+/** Whole days from `from` to `to` (both YYYY-MM-DD). */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+}
+
+/**
+ * Sets days_running from start_date (today in ET minus the start date). Without
+ * a start_date the agent's own days_running is checked as before.
+ */
+function settleDays(c: Partial<CompetitorAd>, at: string, today: string, errors: string[]) {
+  const start = str(c.start_date)
+  if (start) {
+    if (!ISO_DATE_RE.test(start) || Number.isNaN(Date.parse(`${start}T00:00:00Z`))) return void errors.push(`${at}: start_date must be Apify's startDateFormatted date, as YYYY-MM-DD.`)
+    const days = daysBetween(start, today)
+    if (days < 0) return void errors.push(`${at}: start_date ${start} is after today (${today} ET).`)
+    c.start_date = start
+    c.days_running = days
+  } else if (!Number.isInteger(c.days_running) || (c.days_running as number) < 0 || (c.days_running as number) > 3000) {
+    return void errors.push(`${at}: start_date required (Apify's startDateFormatted, YYYY-MM-DD).`)
+  }
+  if ((c.days_running as number) < MIN_DAYS_RUNNING)
+    errors.push(`${at}: has run ${c.days_running} days. Only ads running ${MIN_DAYS_RUNNING}+ days count as proven.`)
+}
+
+function checkCompetitor(c: Partial<CompetitorAd> | undefined, at: string, errors: string[], needImage: boolean, today: string) {
   if (!c || typeof c !== 'object') return void errors.push(`${at}: missing.`)
   if (!str(c.brand)) errors.push(`${at}: brand required.`)
   if (!AD_LIBRARY_RE.test(str(c.ad_library_url))) errors.push(`${at}: ad_library_url must look like https://www.facebook.com/ads/library/?id=<ad id>.`)
   if (needImage && !safeImageUrl(str(c.image_url))) errors.push(`${at}: image_url must be an https link to the ad's image.`)
-  if (!Number.isInteger(c.days_running) || (c.days_running as number) < 0 || (c.days_running as number) > 3000) errors.push(`${at}: days_running must be a whole number of days.`)
+  settleDays(c, at, today, errors)
   if (!Number.isInteger(c.copies) || (c.copies as number) < 1 || (c.copies as number) > 1000) errors.push(`${at}: copies must be 1 or more.`)
 }
 
-/** Every problem with a post, or none. Nothing is downloaded or posted when there's one. */
-export function checkPost(p: Partial<CompetitorPost> | undefined): string[] {
+/**
+ * Every problem with a post, or none. Nothing is downloaded or posted when
+ * there's one. Fills in each ad's days_running from its start_date.
+ */
+export function checkPost(p: Partial<CompetitorPost> | undefined, today: string = todayIn('America/New_York')): string[] {
   const errors: string[] = []
   if (!p || typeof p !== 'object') return ['Body required.']
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(str(p.week_of))) errors.push('week_of required: the Monday, as YYYY-MM-DD.')
+  if (!ISO_DATE_RE.test(str(p.week_of))) errors.push("week_of required: the run's date in ET, as YYYY-MM-DD.")
   const ideas = Array.isArray(p.ideas) ? p.ideas : []
   const videos = Array.isArray(p.videos) ? p.videos : []
   if (!ideas.length && !videos.length) errors.push('Nothing to post: send at least one idea or video.')
-  if (ideas.length > MAX_IDEAS) errors.push(`At most ${MAX_IDEAS} image ideas a week.`)
-  if (videos.length > MAX_VIDEOS) errors.push(`At most ${MAX_VIDEOS} video ads a week.`)
+  if (ideas.length > MAX_IDEAS) errors.push(`At most ${MAX_IDEAS} image ideas a post.`)
+  if (videos.length > MAX_VIDEOS) errors.push(`At most ${MAX_VIDEOS} video ads a post.`)
   ideas.forEach((idea, i) => {
     const at = `Idea ${i + 1}`
-    checkCompetitor(idea?.competitor, `${at} competitor`, errors, true)
+    checkCompetitor(idea?.competitor, `${at} competitor`, errors, true, today)
     if (!str(idea?.competitor?.why)) errors.push(`${at} competitor: why required (what proves it wins).`)
     const rebuilds = Array.isArray(idea?.rebuilds) ? idea.rebuilds : []
     if (rebuilds.length < 1 || rebuilds.length > MAX_REBUILDS) errors.push(`${at}: 1 to ${MAX_REBUILDS} rebuilds.`)
@@ -121,7 +161,7 @@ export function checkPost(p: Partial<CompetitorPost> | undefined): string[] {
       }
     })
   })
-  videos.forEach((v, i) => checkCompetitor(v, `Video ${i + 1}`, errors, false))
+  videos.forEach((v, i) => checkCompetitor(v, `Video ${i + 1}`, errors, false, today))
   return errors
 }
 
@@ -282,7 +322,7 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
             title: plain('Test this version?'),
             text: {
               type: 'mrkdwn',
-              text: cut(`Did the client OK *$${daily} more a day* for ${TEST_DAYS} days ($${daily * TEST_DAYS})? It runs in its own ad set, on top of this week's tests. The agent makes the ad and posts it here for approval first.`, 300),
+              text: cut(`Did the client OK *$${daily} more a day* for ${TEST_DAYS} days ($${daily * TEST_DAYS})? It runs in its own ad set, on top of the planned weekly tests. The agent makes the ad and posts it here for approval first.`, 300),
             },
             confirm: plain('Yes, test it'),
             deny: plain('No'),
@@ -310,7 +350,22 @@ export function videoBlocks(videos: CompetitorVideo[]): unknown[] {
 
 const tag = (text: string) => [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }] }]
 
-export type PostResult = { ok: true; posted: number; rebuildIds: string[] } | { ok: false; status: number; errors: string[] }
+/** What Kado counted for each ad, echoed so the reviewer reads the same days as the post. */
+export interface CheckedAd { at: string; ad_id: string; brand: string; start_date: string | null; days_running: number; copies: number }
+
+export function checkedAds(p: CompetitorPost): CheckedAd[] {
+  const row = (at: string, c: Pick<CompetitorAd, 'ad_library_url' | 'brand' | 'start_date' | 'days_running' | 'copies'>) => ({
+    at,
+    ad_id: adIdOf(c.ad_library_url),
+    brand: c.brand,
+    start_date: c.start_date ?? null,
+    days_running: c.days_running,
+    copies: c.copies,
+  })
+  return [...(p.ideas ?? []).map((x, i) => row(`Idea ${i + 1}`, x.competitor)), ...(p.videos ?? []).map((v, i) => row(`Video ${i + 1}`, v))]
+}
+
+export type PostResult = { ok: true; posted: number; rebuildIds: string[]; checked: CheckedAd[] } | { ok: false; status: number; errors: string[] }
 
 /** Checks, keeps copies of the images, saves the rebuilds and posts. dryRun: checks only. */
 export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, dryRun: boolean): Promise<PostResult> {
@@ -324,7 +379,7 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
   if (!teamUrl) return { ok: false, status: 409, errors: ['No team Slack channel set for this client'] }
   const cpa = await testCpa(clientId, await getClientTarget(clientId))
   const daily = cpa ? versionsDaily(1, cpa) : null
-  if (dryRun) return { ok: true, posted: 0, rebuildIds: [] }
+  if (dryRun) return { ok: true, posted: 0, rebuildIds: [], checked: checkedAds(p) }
 
   const base = kadoBase()
   // Download everything first: a dead link stops the post before anything is saved.
@@ -343,17 +398,17 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
   const head = await slackSend(teamUrl, {
     unfurl_links: false,
     unfurl_media: false,
-    text: `Competitor creative · ${client[0].name} · week of ${p.week_of}`,
+    text: `Competitor creative · ${client[0].name} · ${p.week_of}`,
     blocks: [
       {
         type: 'section',
         text: {
           type: 'mrkdwn',
           text:
-            `:mag: *Competitor creative · week of ${p.week_of}*\n` +
+            `:mag: *Competitor creative · monthly · ${p.week_of}*\n` +
             `${kept.length} long-running competitor ad${kept.length === 1 ? '' : 's'} rebuilt for ${esc(client[0].name)}` +
             `${p.videos?.length ? `, plus ${p.videos.length} video ad${p.videos.length === 1 ? '' : 's'} to look at` : ''}. ` +
-            `"Test this" runs a version in its own ad set, on top of the weekly tests.`,
+            `"Test this" runs a version in its own ad set, on top of the planned weekly tests.`,
         },
       },
     ],
@@ -398,7 +453,7 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
       [clientId, adId, kind, brand]
     )
   }
-  return { ok: true, posted, rebuildIds }
+  return { ok: true, posted, rebuildIds, checked: checkedAds(p) }
 }
 
 // ---------- pressing "Test this" ----------

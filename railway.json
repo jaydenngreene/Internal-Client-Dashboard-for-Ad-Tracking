@@ -4,6 +4,7 @@
     "buildCommand": "npm install && npm run build --workspace=pixel && npm run build --workspace=api"
   },
   "deploy": {
+    "preDeployCommand": ["npm run migrate:prod --workspace=api"],
     "startCommand": "npm run start --workspace=api",
     "healthcheckPath": "/health",
     "healthcheckTimeout": 30,

@@ -27,7 +27,7 @@ vi.mock('../creativeTesting/variations', async (orig) => ({
   startAgent: async () => 'tonight after 10 PM ET',
 }))
 
-import { adIdOf, checkPost, recordDropped, decodeCompetitor, postCompetitorIdeas, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
+import { adIdOf, checkPost, daysBetween, recordDropped, decodeCompetitor, postCompetitorIdeas, ideaBlocks, requestCompetitorTest, safeImageUrl, testedMessage, videoBlocks } from '../creativeTesting/competitorIdeas'
 
 const competitor = (o: Record<string, unknown> = {}) => ({
   brand: 'Legendary Rootz', ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', image_url: 'https://scontent.xx.fbcdn.net/v/t39/a.jpg',
@@ -60,12 +60,12 @@ describe('checkPost', () => {
   it('passes a good post', () => {
     expect(checkPost(post())).toEqual([])
   })
-  it('needs something to post and a Monday date', () => {
-    expect(checkPost(post({ week_of: 'monday', ideas: [] }))).toEqual(['week_of required: the Monday, as YYYY-MM-DD.', 'Nothing to post: send at least one idea or video.'])
+  it('needs something to post and a run date', () => {
+    expect(checkPost(post({ week_of: 'monday', ideas: [] }))).toEqual(["week_of required: the run's date in ET, as YYYY-MM-DD.", 'Nothing to post: send at least one idea or video.'])
   })
   it('caps ideas, rebuilds and videos', () => {
     const many = Array.from({ length: 6 }, () => ({ competitor: competitor(), rebuilds: [rebuild()] }))
-    expect(checkPost(post({ ideas: many }))).toContain('At most 5 image ideas a week.')
+    expect(checkPost(post({ ideas: many }))).toContain('At most 5 image ideas a post.')
     expect(checkPost(post({ ideas: [{ competitor: competitor(), rebuilds: [rebuild(), rebuild(), rebuild()] }] }))).toContain('Idea 1: 1 to 2 rebuilds.')
   })
   it('needs a real Ad Library link, proof and copy', () => {
@@ -75,6 +75,29 @@ describe('checkPost', () => {
     expect(e).toContain('Idea 1 competitor: copies must be 1 or more.')
     expect(e).toContain('Idea 1 rebuild 1: ad_headline required.')
     expect(e).toContain("Idea 1 rebuild 1: landing_url must be the client's https product or collection page.")
+  })
+  it('counts days running from start_date in ET, overriding the agent', () => {
+    const p = post({ ideas: [{ competitor: competitor({ start_date: '2026-06-22', days_running: 194 }), rebuilds: [rebuild()] }] })
+    expect(checkPost(p, '2026-12-13')).toEqual([])
+    expect(p.ideas[0].competitor.days_running).toBe(174)
+    expect(daysBetween('2026-11-30', '2026-12-14')).toBe(14)
+  })
+  it('refuses ads under 30 days, bad or future start dates', () => {
+    const e = checkPost(
+      post({
+        ideas: [
+          { competitor: competitor({ start_date: '2026-11-30' }), rebuilds: [rebuild()] },
+          { competitor: competitor({ ad_library_url: 'https://www.facebook.com/ads/library/?id=22222', start_date: '12/01/2026' }), rebuilds: [rebuild()] },
+          { competitor: competitor({ ad_library_url: 'https://www.facebook.com/ads/library/?id=33333', start_date: '2026-12-20' }), rebuilds: [rebuild()] },
+        ],
+      }),
+      '2026-12-14'
+    )
+    expect(e).toEqual([
+      'Idea 1 competitor: has run 14 days. Only ads running 30+ days count as proven.',
+      "Idea 2 competitor: start_date must be Apify's startDateFormatted date, as YYYY-MM-DD.",
+      'Idea 3 competitor: start_date 2026-12-20 is after today (2026-12-14 ET).',
+    ])
   })
   it('takes videos without images', () => {
     const v = { brand: 'HGC Apparel', ad_library_url: 'https://www.facebook.com/ads/library/?id=2092097355002507', days_running: 72, copies: 1, primary_text: 'New drop', headline: '' }
@@ -90,7 +113,7 @@ describe('the post', () => {
     const button = blocks.find((b) => b.type === 'actions').elements[0]
     expect(button.action_id).toBe(`cmp:test:${CLIENT}:${REBUILD}`)
     expect(button.text.text).toBe('Test this ($18/day)')
-    expect(button.confirm.text.text).toContain('on top of this week')
+    expect(button.confirm.text.text).toContain('on top of the planned weekly tests')
   })
   it('has no button without a target cost per purchase', () => {
     const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], null) as any[]
@@ -137,7 +160,12 @@ describe('no repeats', () => {
     expect(adIdOf('https://www.facebook.com/ads/library/?id=1439427834370552')).toBe('1439427834370552')
   })
   it('passes a dry run when the ad is new', async () => {
-    expect(await postCompetitorIdeas(CLIENT, post(), true)).toEqual({ ok: true, posted: 0, rebuildIds: [] })
+    expect(await postCompetitorIdeas(CLIENT, post(), true)).toEqual({
+      ok: true,
+      posted: 0,
+      rebuildIds: [],
+      checked: [{ at: 'Idea 1', ad_id: '1439427834370552', brand: 'Legendary Rootz', start_date: null, days_running: 120, copies: 3 }],
+    })
   })
   it('refuses an ad already posted for the client, even on a dry run', async () => {
     state.posted = [{ ad_id: '1439427834370552', posted_at: '2026-12-14T11:00:00Z' }]

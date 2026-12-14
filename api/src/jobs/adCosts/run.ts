@@ -1,5 +1,6 @@
 import { db } from '../../db'
-import { fetchFacebookAdCosts, fetchFacebookAdBreakdowns, fetchFacebookDeliveryStatus } from './facebook'
+import { fetchFacebookAccountInfo, fetchFacebookAdCosts, fetchFacebookAdBreakdowns, fetchFacebookDeliveryStatus } from './facebook'
+import { addDays, etToday } from '../../lib/metrics/etDate'
 import { fetchGoogleAdCosts } from './google'
 import { fetchBingAdCosts } from './bing'
 import { fetchTikTokAdCosts } from './tiktok'
@@ -7,7 +8,7 @@ import { fetchSnapchatAdCosts } from './snapchat'
 import { fetchPinterestAdCosts } from './pinterest'
 import { fetchLinkedInAdCosts } from './linkedin'
 import { fetchRedditAdCosts } from './reddit'
-import { upsertAdCosts, upsertAdBreakdowns, upsertDeliveryStatus } from './upsert'
+import { upsertAdCosts, upsertAdBreakdowns, upsertDeliveryStatus, upsertMetaAccountInfo } from './upsert'
 import { withRetry } from '../../lib/retry'
 
 export type AdPlatform =
@@ -26,9 +27,6 @@ interface ClientIntegration {
   config: Record<string, string>
 }
 
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 
 // One integration's fetch-and-upsert, factored out so both the routine trailing-
 // window sync (the loop below) and a one-off wider backfill (Step 34, triggered
@@ -87,9 +85,23 @@ export async function syncOneIntegration(integration: ClientIntegration, sinceSt
     // Diagnostic alerts (2026-12-11): 7-day frequency, learning stage and
     // custom-audience targeting. Best effort: a failure here never fails the
     // spend sync above.
+    // 2026-12-14: also paused ad sets that spent in the last 30 days (learning).
     try {
-      const status = await fetchFacebookDeliveryStatus(integration.config.access_token, integration.config.ad_account_id)
+      const { rows: spent } = await db.query<{ adset_id: string }>(
+        `SELECT DISTINCT adset_id FROM ad_costs
+         WHERE client_id = $1 AND platform = 'facebook_ads' AND adset_id IS NOT NULL AND spend > 0 AND date >= $2`,
+        [integration.client_id, addDays(etToday(), -30)]
+      )
+      const status = await fetchFacebookDeliveryStatus(
+        integration.config.access_token,
+        integration.config.ad_account_id,
+        new Set(spent.map((r) => r.adset_id))
+      )
       await upsertDeliveryStatus(integration.client_id, status)
+      await upsertMetaAccountInfo(
+        integration.client_id,
+        await fetchFacebookAccountInfo(integration.config.access_token, integration.config.ad_account_id)
+      )
     } catch (err) {
       console.error(`[adCosts] delivery status sync failed for client=${integration.client_id}:`, (err as Error).message)
     }
@@ -100,14 +112,18 @@ export async function syncOneIntegration(integration: ClientIntegration, sinceSt
 
 // Ad platforms finalize spend numbers a couple days late, so every run re-pulls
 // a small trailing window instead of just "yesterday" to pick up corrections.
-export async function runAdCostSync(daysBack = 3): Promise<void> {
-  const until = new Date()
-  until.setUTCDate(until.getUTCDate() - 1) // yesterday — today's numbers are still live
-  const since = new Date(until)
-  since.setUTCDate(since.getUTCDate() - (daysBack - 1))
+//
+// ET days (2026-12-14). The 4:00 AM ET run ends on ET yesterday, so the
+// morning rules read a finished day. The 10 AM / 4 PM / 10 PM runs pass
+// throughToday so today's live spend stays fresh for pacing; the next
+// morning's run re-pulls that day whole.
+export function adCostSyncRange(daysBack = 3, throughToday = false, now: Date = new Date()): { since: string; until: string } {
+  const until = throughToday ? etToday(now) : addDays(etToday(now), -1)
+  return { since: addDays(until, -(daysBack - 1)), until }
+}
 
-  const sinceStr = isoDate(since)
-  const untilStr = isoDate(until)
+export async function runAdCostSync(daysBack = 3, opts: { throughToday?: boolean } = {}): Promise<void> {
+  const { since: sinceStr, until: untilStr } = adCostSyncRange(daysBack, opts.throughToday === true)
 
   const { rows: integrations } = await db.query<ClientIntegration>(
     `SELECT client_id, platform, config
@@ -146,15 +162,10 @@ export async function runAdCostSync(daysBack = 3): Promise<void> {
 // from here. Fire-and-forget from the caller's perspective — logged, never thrown,
 // so a slow/failing backfill can't block the integration-save request itself.
 export async function backfillIntegration(clientId: string, platform: AdPlatform, config: Record<string, string>): Promise<void> {
-  const until = new Date()
-  until.setUTCDate(until.getUTCDate() - 1)
-  const since = new Date(until)
-  since.setUTCDate(since.getUTCDate() - 179)
+  const { since, until } = adCostSyncRange(180)
 
   try {
-    const count = await withRetry(() =>
-      syncOneIntegration({ client_id: clientId, platform, config }, isoDate(since), isoDate(until))
-    )
+    const count = await withRetry(() => syncOneIntegration({ client_id: clientId, platform, config }, since, until))
     console.log(`[backfill] ${platform} client=${clientId}: ${count} row(s) over 180 days`)
   } catch (err) {
     console.error(`[backfill] ${platform} client=${clientId} failed:`, (err as Error).message)

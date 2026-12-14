@@ -43,6 +43,9 @@ export interface AdCostRow {
   add_to_carts?: number | null
   // 3-second video plays (Meta "video_view"), for hook rate. Facebook-only.
   video_3s_views?: number | null
+  // Which attribution window platform_purchases used ('7d_click,1d_view'
+  // for Meta since 2026-12-14). Null = the platform's default.
+  platform_attribution?: string | null
 }
 
 // Ad Breakdown tab (2026-08-04) — one row per ad per day per single breakdown

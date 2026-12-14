@@ -51,6 +51,24 @@ async function upsertSignal(
   return (rowCount ?? 0) > 0
 }
 
+// The problem went away (migration 121): close the active signal as
+// 'resolved', so the brief and health check stop reporting a frozen one.
+async function resolveSignal(
+  clientId: string,
+  signalType: 'pixel_silent' | 'traffic_drop' | 'platform_orphaned_spend',
+  platform: string | null
+): Promise<void> {
+  await db.query(
+    `UPDATE tracking_health_signals SET status = 'resolved', resolved_at = NOW()
+     WHERE client_id = $1 AND signal_type = $2 AND COALESCE(platform, '') = COALESCE($3, '') AND status = 'active'`,
+    [clientId, signalType, platform]
+  )
+}
+
+// Sessions Kado built from an order (from_order, migration 068) aren't pixel
+// visits: they'd hide a dead pixel and inflate the counts below.
+const PIXEL_SESSION = 'NOT COALESCE(from_order, false)'
+
 // A client that has had traffic before but has had literally zero sessions in the
 // last SILENT_DAYS days — the "the pixel snippet got removed during a theme
 // redesign" scenario, which otherwise goes unnoticed until someone happens to
@@ -58,12 +76,16 @@ async function upsertSignal(
 async function checkPixelSilence(client: ActiveClient): Promise<number> {
   const { rows } = await db.query<{ ever_had_sessions: boolean; recent_sessions: string }>(
     `SELECT
-       EXISTS (SELECT 1 FROM sessions WHERE client_id = $1) AS ever_had_sessions,
-       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND started_at > NOW() - INTERVAL '${SILENT_DAYS} days') AS recent_sessions`,
+       EXISTS (SELECT 1 FROM sessions WHERE client_id = $1 AND ${PIXEL_SESSION}) AS ever_had_sessions,
+       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND ${PIXEL_SESSION} AND started_at > NOW() - INTERVAL '${SILENT_DAYS} days') AS recent_sessions`,
     [client.id]
   )
   const row = rows[0]
-  if (!row?.ever_had_sessions || parseInt(row.recent_sessions, 10) > 0) return 0
+  if (!row?.ever_had_sessions) return 0
+  if (parseInt(row.recent_sessions, 10) > 0) {
+    await resolveSignal(client.id, 'pixel_silent', null)
+    return 0
+  }
 
   const message = `No pageviews/sessions recorded in the last ${SILENT_DAYS} days, despite earlier activity. The pixel may have been removed or broken (e.g. during a theme change).`
   const created = await upsertSignal(client.id, 'pixel_silent', message, null, 'critical')
@@ -82,8 +104,8 @@ async function checkTrafficDrop(client: ActiveClient): Promise<number> {
 
   const { rows } = await db.query<{ yesterday_count: string; baseline_count: string }>(
     `SELECT
-       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND started_at::date = $2) AS yesterday_count,
-       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $3 AND $4) AS baseline_count`,
+       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND ${PIXEL_SESSION} AND started_at::date = $2) AS yesterday_count,
+       (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND ${PIXEL_SESSION} AND started_at::date BETWEEN $3 AND $4) AS baseline_count`,
     [client.id, addDays(today, -1), addDays(today, -8), addDays(today, -2)]
   )
   const row = rows[0]
@@ -93,7 +115,10 @@ async function checkTrafficDrop(client: ActiveClient): Promise<number> {
 
   const baselineDailyAvg = baselineTotal / 7
   const drop = (baselineDailyAvg - yesterdayCount) / baselineDailyAvg
-  if (drop < TRAFFIC_DROP_THRESHOLD) return 0
+  if (drop < TRAFFIC_DROP_THRESHOLD) {
+    await resolveSignal(client.id, 'traffic_drop', null)
+    return 0
+  }
 
   const message = `Sessions dropped to ${yesterdayCount} yesterday vs. a 7-day average of ${baselineDailyAvg.toFixed(0)}/day (${(drop * 100).toFixed(0)}% down). Worth checking whether tracking is still firing correctly everywhere.`
   const created = await upsertSignal(client.id, 'traffic_drop', message, null, 'warning')
@@ -123,7 +148,7 @@ async function checkOrphanedSpend(client: ActiveClient): Promise<number> {
   const { rows: sessionRows } = await db.query<{ utm_source: string | null; count: string }>(
     `SELECT LOWER(TRIM(utm_source)) AS utm_source, COUNT(*) AS count
      FROM sessions
-     WHERE client_id = $1 AND started_at >= $2 AND utm_source IS NOT NULL
+     WHERE client_id = $1 AND ${PIXEL_SESSION} AND started_at >= $2 AND utm_source IS NOT NULL
      GROUP BY LOWER(TRIM(utm_source))`,
     [client.id, since]
   )
@@ -135,7 +160,10 @@ async function checkOrphanedSpend(client: ActiveClient): Promise<number> {
     // 'facebook_ads' (ad_costs.platform) vs 'facebook' (sessions.utm_source).
     const normalizedPlatform = spend.platform.replace(/_ads$/, '').toLowerCase()
     const matchedSessions = sessionsBySource.get(normalizedPlatform) ?? 0
-    if (matchedSessions > 0) continue
+    if (matchedSessions > 0) {
+      await resolveSignal(client.id, 'platform_orphaned_spend', spend.platform)
+      continue
+    }
 
     const message = `$${parseFloat(spend.total_spend).toFixed(2)} spent on ${spend.platform} over the last ${ORPHANED_SPEND_WINDOW_DAYS} days, but zero matching sessions recorded. UTM tagging or the pixel may be broken for this platform specifically.`
     const created = await upsertSignal(client.id, 'platform_orphaned_spend', message, spend.platform, 'critical')

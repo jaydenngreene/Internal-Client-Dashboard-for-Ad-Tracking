@@ -1,6 +1,7 @@
 import { db } from '../db'
 import { sendEmail } from './email'
 import { postColored, SLACK_COLORS, slackUrls } from './slackPost'
+import { alertDestinations } from './teamAllowlist'
 
 export interface AlertConfig {
   slack_webhook_url?: string
@@ -82,16 +83,19 @@ export async function sendAlert(clientId: string, title: string, message: string
       )
     )
   }
-  if (config.alert_email) {
+  // 2026-12-14: email and SMS go to the GCG team only (lib/teamAllowlist.ts),
+  // checked again here so a value saved before the rule never gets through.
+  const to = await alertDestinations(clientId, config)
+  if (to.email) {
     tasks.push(
-      sendEmail(config.alert_email, title, `<p>${message.replace(/\n/g, '<br/>')}</p>`).catch((err) =>
+      sendEmail(to.email, title, `<p>${message.replace(/\n/g, '<br/>')}</p>`).catch((err) =>
         console.error(`[alerts] email send failed for client ${clientId}:`, (err as Error).message)
       )
     )
   }
-  if (config.alert_phone) {
+  if (to.phone) {
     tasks.push(
-      sendSmsAlert(clientId, config.alert_phone, `${title}: ${message}`).catch((err) =>
+      sendSmsAlert(clientId, to.phone, `${title}: ${message}`).catch((err) =>
         console.error(`[alerts] SMS send failed for client ${clientId}:`, (err as Error).message)
       )
     )

@@ -6,7 +6,9 @@ import {
   cancelTeamInvite,
   buildOnboardingChannel,
   getTeam,
+  getTeamAllowlist,
   inviteTeamMember,
+  saveTeamAllowlist,
   removeTeamMember,
   ROLE_LABEL,
   updateAccessIds,
@@ -16,7 +18,7 @@ import {
   type TeamMember,
 } from "@/lib/api";
 import { SettingsCard } from "@/components/settings-ui";
-import { UserPlus, Users2, MailOpen, BookOpen, Upload, KeyRound } from "lucide-react";
+import { UserPlus, Users2, MailOpen, BookOpen, Upload, KeyRound, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -382,6 +384,73 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
   );
 }
 
+const splitList = (v: string) =>
+  v
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+// Who counts as GCG (2026-12-14): only these email domains can get a Kado
+// login or alert emails; alert SMS only goes to these phones. An empty phone
+// list means "not set up yet": SMS keeps working and Kado logs each one.
+function TeamAllowlistCard() {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({ queryKey: ["team-allowlist"], queryFn: getTeamAllowlist });
+  const [domains, setDomains] = useState<string | null>(null);
+  const [phones, setPhones] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: () =>
+      saveTeamAllowlist({
+        domains: splitList(domains ?? data?.domains.join("\n") ?? ""),
+        phones: splitList(phones ?? data?.phones.join("\n") ?? ""),
+      }),
+    onSuccess: (next) => {
+      queryClient.setQueryData(["team-allowlist"], next);
+      setDomains(null);
+      setPhones(null);
+    },
+  });
+  return (
+    <SettingsCard
+      icon={ShieldCheck}
+      title="GCG team only"
+      description="Kado is internal. Only these email domains can get a Kado login or alert emails, and alert texts only go to these phones."
+      footer={
+        <>
+          {save.isError && <p className="mr-auto text-xs text-status-critical">{(save.error as Error).message}</p>}
+          {save.isSuccess && <p className="mr-auto text-xs text-status-good">Saved.</p>}
+          <Button size="sm" disabled={save.isPending || (domains === null && phones === null)} onClick={() => save.mutate()}>
+            {save.isPending ? "Saving…" : "Save"}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor="allow-domains">Email domains (one per line)</FieldLabel>
+          <textarea
+            id="allow-domains"
+            className="min-h-20 rounded-md border bg-transparent px-3 py-2 font-mono text-sm"
+            value={domains ?? data?.domains.join("\n") ?? ""}
+            onChange={(e) => setDomains(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor="allow-phones">Team phones for alert texts (one per line)</FieldLabel>
+          <textarea
+            id="allow-phones"
+            className="min-h-20 rounded-md border bg-transparent px-3 py-2 font-mono text-sm"
+            placeholder="+15551234567"
+            value={phones ?? data?.phones.join("\n") ?? ""}
+            onChange={(e) => setPhones(e.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">Empty = not set up yet: alert texts keep going out and each one is logged.</p>
+        </div>
+      </div>
+    </SettingsCard>
+  );
+}
+
 function OnboardingChannelCard() {
   const [files, setFiles] = useState<File[]>([]);
   const build = useMutation({ mutationFn: () => buildOnboardingChannel(files), onSuccess: () => setFiles([]) });
@@ -537,6 +606,7 @@ export function TeamClient() {
           )}
 
           {team.can_manage && <InviteForm team={team} />}
+          {team.can_manage && <TeamAllowlistCard />}
           {team.can_manage && <OnboardingChannelCard />}
         </>
       )}

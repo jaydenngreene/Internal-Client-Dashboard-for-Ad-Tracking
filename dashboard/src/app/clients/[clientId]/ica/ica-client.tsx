@@ -15,6 +15,7 @@ const STATUS: Record<IcaRun["status"], { label: string; note: string }> = {
   awaiting_form: { label: "Waiting for the client", note: "Send the client this link. Nothing happens until they submit it." },
   intake: { label: "Reading answers", note: "Writing the clarification questions." },
   questions_scheduled: { label: "Questions scheduled", note: "Follow-up questions are written and go to the client's Slack channel at 10 AM ET the day after they sent the form." },
+  questions_pending_approval: { label: "Questions waiting for approval", note: "The follow-up questions are a draft in the gcg- channel. They go to the client after someone presses Approve & send." },
   awaiting_answers: { label: "Questions sent", note: "Clarification questions are in the client's Slack channel, waiting for answers." },
   generating: { label: "Writing the ICA", note: "Parts 1-4, each checked by the Head Boss. Usually 30-60 minutes." },
   done: { label: "Done", note: "PDF + Markdown were posted in the team channel." },

@@ -1061,12 +1061,10 @@ export interface PublicShareOverview {
   brandAccentColor: string | null;
   from: string;
   to: string;
-  cost: number;
-  revenue: number;
-  profit: number;
-  roas: number | null;
-  roi: number | null;
-  sales: number;
+  cost: number; // ad spend (ad platforms only)
+  revenue: number; // store sales, refunds excluded
+  roas: number | null; // return on ad spend: sales / ad spend
+  orders: number;
   series: { date: string; cost: number; revenue: number }[];
 }
 
@@ -1242,6 +1240,15 @@ export const inviteTeamMember = (body: {
 }) => sendJson<{ id: string; link: string; expires_at: string }>("/team/invites", "POST", body);
 
 export const cancelTeamInvite = (id: string) => sendJson<void>(`/team/invites/${id}`, "DELETE");
+
+// Team allowlist (2026-12-14): the email domains that may have a Kado login or
+// get alert emails, and the phones alert SMS may go to. Admins and the owner.
+export interface TeamAllowlist {
+  domains: string[];
+  phones: string[];
+}
+export const getTeamAllowlist = () => sendJson<TeamAllowlist>("/team/allowlist", "GET");
+export const saveTeamAllowlist = (body: Partial<TeamAllowlist>) => sendJson<TeamAllowlist>("/team/allowlist", "PUT", body);
 
 export const updateTeamMember = (userId: string, body: { role?: Role; all_clients?: boolean; client_ids?: string[] }) =>
   sendJson<{ ok: true }>(`/team/members/${userId}`, "PATCH", body);
@@ -2893,7 +2900,7 @@ export async function submitPublicIcaForm(token: string, respondent: string, ans
 
 export interface IcaRun {
   id: string;
-  status: "awaiting_form" | "intake" | "questions_scheduled" | "awaiting_answers" | "generating" | "done" | "failed";
+  status: "awaiting_form" | "intake" | "questions_scheduled" | "questions_pending_approval" | "awaiting_answers" | "generating" | "done" | "failed";
   questions_send_at: string | null;
   respondent: string | null;
   answered_by: string | null;

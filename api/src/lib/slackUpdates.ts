@@ -1,29 +1,33 @@
 import { db } from '../db'
 import { ROAS_LABEL } from './metrics/roas'
-import { clientMention } from './slackChannels'
 import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
 import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
 import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
+import { createClientDraft, type DraftKind, type DraftResult } from './clientDrafts'
+import { buildWeeklySummary } from './clientFacing/weeklySummary'
+import { CLIENT_ROAS_LABEL, getBlendedMer, windowOf, type BlendedMer } from './clientFacing/blendedRoas'
 
 // Slack updates (2026-12-08). Every Monday at 8 AM ET:
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
 //     carts, cart abandonment, top/losing ads, open recommendations, results
 //     of confirmed ones, tracking problems.
-//   - CLIENT message: plain language, revenue-only (no profit, no recs, no
-//     tracking, no cart data). Posted straight to the client channel only if
-//     that's switched on; otherwise posted in the team channel to forward.
+//   - CLIENT message: the weekly summary (lib/clientFacing/weeklySummary.ts).
+//     Since 2026-12-14 it is a draft in the team channel with Approve & send /
+//     Edit / Skip (lib/clientDrafts), for every client: nothing reaches a
+//     client without a click. The old auto-send setting is retired.
 // The 1st of every month (8am client time) posts a recap of the previous
 // calendar month on its own (2026-12-14, Jayden: Feb 1-28 is February, posted
 // Mar 1; it used to ride along with the first Monday's weekly update).
-// All ROAS is blended (store revenue / ad spend).
+// Team ROAS is blended (store revenue / ad spend). Client ROAS is the one
+// client number: store sales / ad spend without custom costs
+// (clientFacing/blendedRoas.ts), labeled "Return on ad spend".
 
 export interface SlackConfig {
   teamUrl: string | null
   clientUrl: string | null
-  clientAutoSend: boolean
 }
 
 export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
@@ -35,7 +39,6 @@ export async function getSlackConfig(clientId: string): Promise<SlackConfig> {
   return {
     // A webhook if one is set, otherwise the channel Kado built (posted by id, slackPost.ts).
     ...slackUrls(c),
-    clientAutoSend: c.client_auto_send === true || c.client_auto_send === 'true',
   }
 }
 
@@ -118,9 +121,7 @@ export interface SlackSection {
 
 export interface WeeklyUpdate {
   team: SlackSection
-  client: SlackSection
   teamImages: SlackImage[]
-  clientImages: SlackImage[]
   week: { from: string; to: string }
 }
 
@@ -259,20 +260,8 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
 
   if (dashboard) t.push('', `<${dashboard}/overview|Open in Kado>`)
 
-  // ----- CLIENT -----
-  const clientTitle = `*${client.name}: weekly update, ${range}*`
-  const c: string[] = []
-  c.push(clientBlock(w, pw, 'the week before'))
-  if (cart.people.people > 0) {
-    c.push(
-      `• People who visited the site: *${count(cart.people.people)}*${words(pctChange(cart.people.people, prevCart.people.people), 'the week before')}  ·  New visitors: *${count(cart.people.newPeople)}*  ·  Returning visitors: *${count(cart.people.returningPeople)}*`
-    )
-  }
-  c.push('')
-  c.push('_Sales = total store sales (refunds excluded). Return on ad spend = total sales ÷ ad spend._')
-
   // ----- CHARTS -----
-  // Team: 4-week trend, this week by day, top/losing ads. Client: sales only.
+  // Team: 4-week trend, this week by day, top/losing ads.
   const weeks = week.periods
   const weekLabels = weeks.map((p) => shortLabel(p.from))
   const days = week.daily.filter((d) => d.date >= from && d.date <= to)
@@ -321,18 +310,9 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
         )
       : null,
   ].filter((i): i is SlackImage => i !== null)
-  const clientImages = [
-    chartImage(
-      { k: 'bars', t: 'Sales, last 4 weeks', s: 'Week starting', l: weekLabels, series: [{ n: 'Sales', c: COLORS.revenue, v: weeks.map((p) => p.totals.revenue) }] },
-      `${client.name}: sales for the last 4 weeks`
-    ),
-  ].filter((i): i is SlackImage => i !== null)
-
   return {
     team: { title: teamTitle, body: t.join('\n') },
-    client: { title: clientTitle, body: c.join('\n') },
     teamImages,
-    clientImages,
     week: { from, to },
   }
 }
@@ -351,7 +331,12 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
   const today = todayOverride ?? todayIn()
   const to = addDays(`${today.slice(0, 7)}-01`, -1)
   const from = `${to.slice(0, 7)}-01`
-  const recap = await getPaceReport(clientId, from, to, 'months')
+  const prevTo = addDays(from, -1)
+  const [recap, mer, prevMer] = await Promise.all([
+    getPaceReport(clientId, from, to, 'months'),
+    getBlendedMer(clientId, windowOf(from, to)),
+    getBlendedMer(clientId, windowOf(`${prevTo.slice(0, 7)}-01`, prevTo)),
+  ])
   const dashboard = process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}/clients/${clientId}` : null
   const r = recap.current
   const rp = recap.previous
@@ -366,7 +351,7 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
     team: { title: `*${client.name}: ${monthName(from)} recap*  _(team only)_`, body: rt.join('\n') },
     client: {
       title: `*${client.name}: ${monthName(from)} recap* (${shortDate(from)} to ${shortDate(to)})`,
-      body: clientBlock(r, rp, monthName(rp.from).split(' ')[0]),
+      body: clientBlock(r, monthName(rp.from).split(' ')[0], mer, prevMer),
     },
     month: { from, to },
   }
@@ -374,80 +359,61 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
 
 // Client comparisons use plain totals (what a client would check by hand),
 // not the per-day rates the team view uses.
-function clientBlock(p: PacePeriod, prev: PacePeriod, prevLabel: string): string {
+// Sales, orders, spend and return on ad spend are the one client number
+// (clientFacing/blendedRoas.ts: ad spend without custom costs).
+function clientBlock(p: PacePeriod, prevLabel: string, mer: BlendedMer, prevMer: BlendedMer): string {
+  const avg = mer.orders > 0 ? mer.netSales / mer.orders : null
   const lines = [
-    `• Sales: *${money(p.totals.revenue)}*${words(pctChange(p.totals.revenue, prev.totals.revenue), prevLabel)}`,
-    `• Orders: *${count(p.totals.orders)}*${words(pctChange(p.totals.orders, prev.totals.orders), prevLabel)}`,
+    `• Sales: *${money(mer.netSales)}*${words(pctChange(mer.netSales, prevMer.netSales), prevLabel)}`,
+    `• Orders: *${count(mer.orders)}*${words(pctChange(mer.orders, prevMer.orders), prevLabel)}`,
     `• New customers: *${count(p.totals.newCustomers)}*  ·  Returning customers: *${count(p.totals.returningCustomers)}*`,
-    `• Average order: ${aov(p) !== null ? money(aov(p)!) : 'n/a'}`,
-    `• Ad spend: ${money(p.totals.spend)}  ·  Return on ad spend: *${p.blendedRoas !== null ? `$${p.blendedRoas.toFixed(2)}` : 'n/a'}* in sales for every $1 spent`,
+    `• Average order: ${avg !== null ? money(avg) : 'n/a'}`,
+    `• Ad spend: ${money(mer.adSpend)}  ·  ${CLIENT_ROAS_LABEL}: *${mer.mer !== null ? `$${mer.mer.toFixed(2)}` : 'n/a'}* in sales for every $1 spent`,
   ]
   return lines.join('\n')
 }
 
 // ---------- delivery ----------
 
-// Client-facing message outside the weekly update (goal hit, records, new
-// winning ad): straight to the client channel if auto-send is on, otherwise
-// posted on its own in the team channel to share. Same rule as the weekly
-// client update.
-// Client-facing messages are never colored: color bars mark team-only
-// "tickets". Same for the client-ready copy posted in the team channel to
-// forward.
-export async function deliverClientMessage(clientId: string, text: string): Promise<'channel' | 'team' | 'skipped'> {
-  const cfg = await getSlackConfig(clientId)
-  if (cfg.clientUrl && cfg.clientAutoSend) {
-    // Every message in the client channel @s the client (2026-12-11).
-    await postSlack(cfg.clientUrl, `${await clientMention(clientId)} ${text}`)
-    return 'channel'
-  }
-  if (!cfg.teamUrl) return 'skipped'
-  await postSlack(cfg.teamUrl, '👇 _Client-ready version below: use "Share message" to send it to the client channel._')
-  await postSlack(cfg.teamUrl, text)
-  return 'team'
+// Every client-facing message (goal hit, records, new winning ad, the weekly
+// summary, the monthly recap) becomes a draft in the team channel with
+// Approve & send / Edit / Skip (lib/clientDrafts, 2026-12-14). Nothing here
+// posts to a client channel; only clientDrafts/send.ts does, after a click.
+export async function deliverClientMessage(clientId: string, kind: DraftKind, dedupeKey: string, text: string): Promise<DraftResult> {
+  return createClientDraft(clientId, { kind, dedupeKey, text })
 }
 
 const joinSection = (s: SlackSection) => `${s.title}\n\n${s.body}`
 
-export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: 'channel' | 'team' | 'skipped' }> {
+const TEST_PREVIEW = '🧪 *TEST* (only posted here)  👇 _Client draft preview. Not saved and never sent: the real one comes with Approve & send / Edit / Skip._'
+
+export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: DraftResult | 'preview' }> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildWeeklyUpdate(clientId)
   const testTag = opts.test ? '🧪 *TEST* (only posted here)  ' : ''
-  // Scheduled updates @channel everyone in the channel (team side: everyone
-  // with access; client side: the client). Tests never ping anyone. The
-  // monthly recap follows as its own teal message, without a second ping.
+  // Scheduled updates @channel everyone in the team channel. Tests never ping anyone.
   const ping = opts.test ? '' : '<!channel> '
-  const weekly = SLACK_COLORS.weekly
-  await postColored(cfg.teamUrl, { color: weekly, title: testTag + ping + u.team.title, body: u.team.body, images: u.teamImages })
-  // A test never posts to the client's channel.
-  // Client versions are plain (no color bar), wherever they're posted.
-  if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    const at = await clientMention(clientId)
-    await postSlack(cfg.clientUrl, `${at} ${joinSection(u.client)}`, u.clientImages)
-    await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
-    return { team: true, client: 'channel' }
+  await postColored(cfg.teamUrl, { color: SLACK_COLORS.weekly, title: testTag + ping + u.team.title, body: u.team.body, images: u.teamImages })
+  const summary = await buildWeeklySummary(clientId)
+  if (opts.test) {
+    await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${summary.text}`)
+    return { team: true, client: 'preview' }
   }
-  // Separate messages so "Share message" forwards only the client text.
-  await postSlack(cfg.teamUrl, `${testTag}👇 _Client-ready version below: use "Share message" to send it to the client channel._`)
-  await postSlack(cfg.teamUrl, joinSection(u.client), u.clientImages)
-  return { team: true, client: 'team' }
+  return { team: true, client: await deliverClientMessage(clientId, 'weekly_summary', summary.from, summary.text) }
 }
 
-/** The monthly recap on the 1st: team (teal) and client versions, same delivery rules as the weekly update. */
-export async function sendMonthlyRecap(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: 'channel' | 'team' }> {
+/** The monthly recap on the 1st: the team version (teal) and a client draft. */
+export async function sendMonthlyRecap(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: DraftResult | 'preview' }> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildMonthlyRecap(clientId)
   const testTag = opts.test ? '🧪 *TEST* (only posted here)  ' : ''
   const ping = opts.test ? '' : '<!channel> '
   await postColored(cfg.teamUrl, { color: SLACK_COLORS.monthly, title: testTag + ping + u.team.title, body: u.team.body })
-  if (cfg.clientUrl && cfg.clientAutoSend && !opts.test) {
-    await postSlack(cfg.clientUrl, `${await clientMention(clientId)} ${joinSection(u.client)}`)
-    await postSlack(cfg.teamUrl, `_Client recap for ${monthName(u.month.from)} was posted to the client channel._`)
-    return { team: true, client: 'channel' }
+  if (opts.test) {
+    await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${joinSection(u.client)}`)
+    return { team: true, client: 'preview' }
   }
-  await postSlack(cfg.teamUrl, `${testTag}👇 _Client-ready version below: use "Share message" to send it to the client channel._`)
-  await postSlack(cfg.teamUrl, joinSection(u.client))
-  return { team: true, client: 'team' }
+  return { team: true, client: await deliverClientMessage(clientId, 'monthly_recap', u.month.from, joinSection(u.client)) }
 }

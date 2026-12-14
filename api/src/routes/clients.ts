@@ -8,6 +8,7 @@ import { normalizeShopDomain, syncShopifyAnalyticsFor } from '../jobs/shopifyAna
 import { recomputeAttributionForClient } from '../lib/attribution'
 import { v4 as uuidv4 } from 'uuid'
 import { isValidUrl, isValidEmail } from '../lib/validation'
+import { alertTargetsError, teamEmailError } from '../lib/teamAllowlist'
 import { isClientOwner } from '../lib/ownership'
 import { backfillIntegration } from '../jobs/adCosts/run'
 import { generateRandomToken } from '../lib/auth'
@@ -675,22 +676,22 @@ export async function clientRoutes(app: FastifyInstance) {
     Body: {
       slack_webhook_url?: string
       slack_client_webhook_url?: string
-      client_auto_send?: string | boolean
       alert_email?: string
       alert_phone?: string
     }
   }>('/clients/:id/integrations/alerts', async (req, reply) => {
     const { id } = req.params
     const { slack_webhook_url, slack_client_webhook_url, alert_email, alert_phone } = req.body
-    // 2026-12-08: client channel webhook + auto-send toggle for the Monday
-    // client update (lib/slackUpdates.ts). Team webhook = slack_webhook_url.
-    const client_auto_send = req.body.client_auto_send === true || req.body.client_auto_send === 'true'
+    // Team webhook = slack_webhook_url. 2026-12-14: the auto-send setting is
+    // retired; every client message waits for a click (lib/clientDrafts).
     if (!slack_webhook_url && !alert_email && !alert_phone) {
       return reply.code(400).send({ error: 'at least one of slack_webhook_url, alert_email, alert_phone required' })
     }
     if (alert_email && !isValidEmail(alert_email)) {
       return reply.code(400).send({ error: 'alert_email must be a valid email' })
     }
+    const notTeam = await alertTargetsError({ alert_email, alert_phone }) // GCG team only (lib/teamAllowlist.ts)
+    if (notTeam) return reply.code(400).send({ error: notTeam })
     for (const [key, url] of Object.entries({ slack_webhook_url, slack_client_webhook_url })) {
       if (url && !isValidUrl(url)) return reply.code(400).send({ error: `${key} must be a valid URL` })
     }
@@ -700,7 +701,7 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply
       .code(200)
       .send(
-        // All 5 form keys are sent every time ('' when blank), so clearing a
+        // All 4 form keys are sent every time ('' when blank), so clearing a
         // field still clears it under merge; other saved keys are kept.
         await upsertIntegration(
           id,
@@ -708,7 +709,6 @@ export async function clientRoutes(app: FastifyInstance) {
           {
             slack_webhook_url: slack_webhook_url ?? '',
             slack_client_webhook_url: slack_client_webhook_url ?? '',
-            client_auto_send,
             alert_email: alert_email ?? '',
             alert_phone: alert_phone ?? '',
           },
@@ -1165,6 +1165,8 @@ export async function clientRoutes(app: FastifyInstance) {
       const email = req.body.email?.toLowerCase().trim()
       const role = req.body.role ?? 'viewer'
       if (!email || !isValidEmail(email)) return reply.code(400).send({ error: 'A valid email is required' })
+      const notTeam = await teamEmailError(email)
+      if (notTeam) return reply.code(400).send({ error: notTeam })
       if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
       if (!canManageRole(req.clientRole ?? null, role)) return reply.code(403).send({ error: MANAGE_DENIED })
 

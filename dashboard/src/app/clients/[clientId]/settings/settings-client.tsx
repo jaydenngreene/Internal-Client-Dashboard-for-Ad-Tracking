@@ -701,7 +701,7 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
   return (
     <SettingsCard icon={Mail} title="Reports & updates" description="Scheduled summaries for you and the client.">
       <SettingsRows>
-        <SettingRow label="Report email" description="A performance summary sent to your login email. Saves right away.">
+        <SettingRow label="Report email" description="A summary sent to your login email: sales, ad spend, return on ad spend and orders (no profit). Saves right away.">
           <Select
             value={client.report_schedule_frequency}
             onValueChange={(v) => reportScheduleMutation.mutate(v as Client["report_schedule_frequency"])}
@@ -721,7 +721,7 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
         </SettingRow>
         <SettingRow
           label="Slack weekly update"
-          description="Every Monday at 8 AM (client's timezone) in the team channel, plus a client-ready version. A monthly recap goes out on the 1st at 8 AM ET. Tests only go to the team channel."
+          description="Every Monday at 8 AM ET in the team channel. The client summary is a draft there with Approve & send, Edit and Skip: nothing reaches the client without a click. A monthly recap goes out on the 1st the same way. Tests only go to the team channel."
         >
           <Button size="sm" variant="outline" disabled={slackTestMutation.isPending} onClick={() => slackTestMutation.mutate()}>
             <Send />
@@ -1165,17 +1165,11 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [
       { key: "slack_webhook_url", label: "Team Slack webhook (private GCG channel)", optional: true },
       { key: "slack_client_webhook_url", label: "Client Slack webhook (channel shared with the client)", optional: true },
-      {
-        key: "client_auto_send",
-        label: "Post the Monday client update straight to the client channel",
-        type: "checkbox",
-        optional: true,
-      },
-      { key: "alert_email", label: "Alert email", optional: true },
-      { key: "alert_phone", label: "Alert phone (SMS, needs Twilio + a tracking number above)", optional: true },
+      { key: "alert_email", label: "Alert email (GCG team address only)", optional: true },
+      { key: "alert_phone", label: "Alert phone (GCG team phone only; SMS needs Twilio + a tracking number above)", optional: true },
     ],
     helpText:
-      "Slack: for each channel, create an Incoming Webhook (Slack → Apps → Incoming Webhooks → Add to Slack → pick the channel) and paste the URL it gives you. The TEAM webhook (your private GCG channel) gets every alert plus the Monday 8am weekly update (client's timezone). The client-ready version of that update is posted in the team channel for you to share, unless a CLIENT webhook is set and the box is ticked, then it goes straight to the client channel. Clients never get profit, recommendations, tracking problems or cart data. Email is just an inbox to send to. SMS needs Twilio connected above plus at least one tracking number provisioned.",
+      "Slack: for each channel, create an Incoming Webhook (Slack → Apps → Incoming Webhooks → Add to Slack → pick the channel) and paste the URL it gives you. The TEAM webhook (your private GCG channel) gets every alert plus the Monday 8am weekly update (client's timezone). Every client message (weekly summary, monthly recap, goal hit, records, new winning ad, ICA questions) is posted in the team channel as a draft with Approve & send, Edit and Skip; it reaches the client channel only after a click. Clients never get profit, ROI, recommendations, tracking problems or cart data. Alert email and SMS go to the GCG team only: the email must be on a GCG domain and the phone on the team phone list (Team page). SMS needs Twilio connected above plus at least one tracking number provisioned.",
   },
   {
     platform: "bigquery",
@@ -1834,7 +1828,7 @@ function ShareLinkSection({ clientId, client }: { clientId: string; client: Clie
     <SettingsCard title="Public Share Link" icon={Share2}>
       <div className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
-          A clean, read-only overview report this client can view with no login: cost, revenue, profit, ROAS/ROI.
+          A clean, read-only overview report this client can view with no login: sales, ad spend, return on ad spend and orders. No profit or ROI.
           No integration or credential details are ever exposed through it.
         </p>
         {shareUrl ? (

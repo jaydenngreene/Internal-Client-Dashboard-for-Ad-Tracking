@@ -17,6 +17,7 @@ import { openVideoAdForm, refreshVideoAdForm, submitVideoAd } from '../lib/video
 import { decodeChecklistAction, isChecklistAction } from '../lib/setupSlack/render'
 import { handleChecklistAction, onSetupChanged } from '../lib/setupSlack/run'
 import { handleSopAction, isSopAction } from '../lib/sopActions'
+import { handleClientDraftPayload, isClientDraftPayload } from '../lib/clientDrafts/interactions'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -140,6 +141,8 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Bad payload' })
     }
     const userId = payload.user?.id ?? ''
+    // Client message drafts: Approve & send / Edit / Skip (lib/clientDrafts).
+    if (isClientDraftPayload(payload)) return reply.send(await handleClientDraftPayload(payload))
 
     // ICA clarification answers (the Slack form). Slack wants an empty 200
     // within 3 seconds to close the form, so the work runs afterwards.

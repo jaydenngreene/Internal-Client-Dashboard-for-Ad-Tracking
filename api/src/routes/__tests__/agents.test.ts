@@ -54,7 +54,7 @@ describe('agent API', () => {
   })
 
   it('posts to the TEAM webhook only, with the named color', async () => {
-    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client', clientAutoSend: true })
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client' })
     const app = await buildApp()
     const res = await app.inject({
       method: 'POST',
@@ -68,7 +68,7 @@ describe('agent API', () => {
   })
 
   it('409s when the client has no team channel (never falls back to the client channel)', async () => {
-    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client', clientAutoSend: true })
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client' })
     const app = await buildApp()
     const res = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/post', headers: auth, payload: { color: 'daily', body: 'x' } })
     expect(res.statusCode).toBe(409)
@@ -104,7 +104,7 @@ describe('agent API', () => {
   it('brief: dryRun renders without posting; a real post goes to the TEAM channel with blocks', async () => {
     const built = { title: 'T', body: 'plain', blocks: [{ type: 'section' }], images: [], leftOut: [], noButton: [] }
     vi.mocked(buildDailyBrief).mockResolvedValue(built)
-    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client', clientAutoSend: true })
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: 'https://team', clientUrl: 'https://client' })
     const app = await buildApp()
     const payload = { headline: 'Steady day', todo: [{ who: 'Media buyer', text: 'Review VSU_UGC' }] }
     const dry = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief?dryRun=1', headers: auth, payload })
@@ -120,7 +120,7 @@ describe('agent API', () => {
 
   it('brief: 400 on bad input, 409 with no team channel', async () => {
     vi.mocked(buildDailyBrief).mockResolvedValue({ title: 'T', body: 'b', blocks: [], images: [], leftOut: [], noButton: [] })
-    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client', clientAutoSend: true })
+    vi.mocked(getSlackConfig).mockResolvedValue({ teamUrl: null, clientUrl: 'https://client' })
     const app = await buildApp()
     const bad = await app.inject({ method: 'POST', url: '/api/v1/agents/clients/c1/brief', headers: auth, payload: { todo: [{ who: '', text: '' }] } })
     expect(bad.statusCode).toBe(400)

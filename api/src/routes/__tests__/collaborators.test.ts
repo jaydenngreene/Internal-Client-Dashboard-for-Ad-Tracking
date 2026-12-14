@@ -40,9 +40,9 @@ describe('collaborators as an account lead', () => {
   it('adds people up to account lead, not admins', async () => {
     const a = app('account_lead')
     targetRole(null)
-    const ok = await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'buyer@example.com', role: 'media_buyer' } })
+    const ok = await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'buyer@partnerwithgcg.com', role: 'media_buyer' } })
     expect(ok.statusCode).toBe(201)
-    const admin = await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'buyer@example.com', role: 'admin' } })
+    const admin = await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'buyer@partnerwithgcg.com', role: 'admin' } })
     expect(admin.statusCode).toBe(403)
     expect(admin.json().error).toMatch(/up to account lead/)
   })
@@ -60,6 +60,15 @@ describe('collaborators as an account lead', () => {
   it('admins can still grant admin', async () => {
     const a = app('admin')
     targetRole(null)
-    expect((await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'x@example.com', role: 'admin' } })).statusCode).toBe(201)
+    expect((await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'x@partnerwithgcg.com', role: 'admin' } })).statusCode).toBe(201)
+  })
+
+  it('refuses anyone who is not on a GCG email domain (2026-12-14)', async () => {
+    const a = app('admin')
+    targetRole(null)
+    const res = await a.inject({ method: 'POST', url: `/clients/${C}/collaborators`, payload: { email: 'owner@clientbrand.com', role: 'viewer', first_name: 'A', last_name: 'B' } })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().error).toMatch(/GCG team only/)
+    expect(query.mock.calls.some((c) => String(c[0]).includes('client_collaborators') || String(c[0]).includes('team_invites'))).toBe(false)
   })
 })

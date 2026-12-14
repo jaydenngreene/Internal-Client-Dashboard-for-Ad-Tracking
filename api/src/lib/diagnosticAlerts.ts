@@ -279,13 +279,14 @@ export function learningLimitedIssues(status: StatusRow[], profile: TestingProfi
   const [, plural] = CONVERSION_WORD[profile.conversion]
   return status
     .filter((s) => s.level === 'adset' && s.effective_status === 'ACTIVE' && s.limited_days !== null && s.limited_days >= DIAG.learningLimitedDays)
+    .filter((s) => !isKadoTestCampaign(s.campaign_name)) // Kado's own tests are small on purpose
     .map((s) => ({
       rule: 'learning_limited' as const,
       key: `adset:${s.entity_id}`,
       title: `Learning Limited: ad set ${label(s.name, s.entity_id)}`,
       detail: `Ad set ${label(s.name, s.entity_id)}${s.campaign_name ? ` in ${label(s.campaign_name, s.campaign_id)}` : ''} has been Learning Limited on Meta for ${s.limited_days} days.`,
       means: `Meta can't get enough ${plural} from this ad set (about 50 a week) to finish learning, so delivery stays unstable and usually costs more.`,
-      todo: `Combine it with similar ad sets, raise its budget, or widen the audience so it gets more ${plural}. If none of that is possible, optimize for an earlier step that happens more often.`,
+      todo: `Combine it with a similar ad set, raise its budget, or widen the audience so it gets more ${plural}: the morning brief has a card for it under Decide with buttons for each.`,
     }))
 }
 

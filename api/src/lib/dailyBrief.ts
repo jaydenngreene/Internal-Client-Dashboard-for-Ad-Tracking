@@ -7,6 +7,7 @@ import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
 import { cardWhy, listRecItems, recBlocks, RecItem, RecKind } from './recActions'
 import { listWinningAds, offerBlocks, WinningAd } from './creativeTesting/variations'
 import { claimedThisWeek, DiagIssue, evaluateDiagnostics, loadDiagnosticData, mondayOf } from './diagnosticAlerts'
+import { limitedCardBlocks, listLimitedCards } from './learningLimited'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlocks, PRIORITIES, previewTodoBlock, StoredTodo, TodoPriority } from './briefTodos'
 import { asksTurnOff, MAX_OFF_TARGETS, OffTarget, resolveOffTargets } from './todoOff'
 
@@ -249,8 +250,13 @@ export async function buildDailyBrief(
   const recNames = new Set(recItems.flatMap((r) => (r.pair ? [r.pair.from.name, r.pair.to.name] : [r.adName])).map((n) => n.trim().toLowerCase()))
   const offers = winners.filter((a) => a.offer?.daily.length && !recNames.has(a.name.trim().toLowerCase()))
   const resting = winners.filter((a) => !offers.includes(a))
-  const decideNames = new Set([...recNames, ...offers.map((a) => a.name.trim().toLowerCase())])
-  const decisions = recItems.length + offers.length
+  // Learning Limited ad sets (lib/learningLimited.ts): Combine / Raise / Widen buttons.
+  const limited = (await listLimitedCards(clientId).catch((err) => {
+    console.error('[brief] learning limited cards failed', err)
+    return []
+  })).filter((c) => !recNames.has(c.adset.name.trim().toLowerCase()))
+  const decideNames = new Set([...recNames, ...offers.map((a) => a.name.trim().toLowerCase()), ...limited.map((c) => c.adset.name.trim().toLowerCase())])
+  const decisions = recItems.length + offers.length + limited.length
   if (decisions) {
     blocks.push(divider, section(`*:point_right: Decide* (${decisions})`))
     text.push(`Decide (${decisions})`)
@@ -266,6 +272,12 @@ export async function buildDailyBrief(
       const o = a.offer!
       blocks.push(section(`*${n}.* *Winning ad* \`${esc(a.name)}\`\n${a.lines.map(esc).join('\n')}`.slice(0, 2900)), ...offerBlocks(o))
       text.push(`${n}. Winning ad ${a.name}. Make new versions? Suggested ${o.suggested} at $${o.daily[(o.suggested ?? 1) - 1]}/day extra`, ...a.lines)
+    }
+    for (const c of limited) {
+      n++
+      const [head, ...rest] = limitedCardBlocks(c.adset, c.suggestion) as { text: { text: string } }[]
+      blocks.push({ ...head, text: { ...head.text, text: `*${n}.* ${head.text.text}` } }, ...rest)
+      text.push(`${n}. Learning Limited ${c.adset.name}: Kado suggests ${c.suggestion.fix}. ${c.suggestion.why}`)
     }
     text.push('')
   }
@@ -422,8 +434,9 @@ async function freshChecks(clientId: string, hasTired: boolean, persist: boolean
     if (!data.enabled) return []
     const out: DiagIssue[] = []
     for (const i of evaluateDiagnostics(data.rows, data.status, today, data.profile)) {
-      // A tired ad already has its own card under Decide.
+      // A tired ad already has its own card under Decide; Learning Limited ad sets do too.
       if (i.rule === 'fatigue' && hasTired) continue
+      if (i.rule === 'learning_limited') continue
       if (await claimedThisWeek(clientId, i, mondayOf(today), persist)) continue
       out.push(i)
     }

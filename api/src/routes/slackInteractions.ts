@@ -8,6 +8,7 @@ import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recA
 import { decodeVariation, dismissVariations, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
 import { CMP_PREFIX, decodeCompetitor, requestCompetitorTest, testedMessage } from '../lib/creativeTesting/competitorIdeas'
 import { slackActor } from '../lib/budgetChanges'
+import { decodeLL, handleLL, LL_PREFIX, updatedCard } from '../lib/learningLimited'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
@@ -37,6 +38,7 @@ interface SlackAction {
   action_id?: string
   type?: string
   selected_options?: { value: string }[]
+  selected_option?: { value?: string } | null
   value?: string
 }
 interface SlackAttachment {
@@ -283,6 +285,30 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
                 ? `:pushpin: \`${r.adName}\` budget *kept as is* by <@${userId}>.`
                 : `:heavy_minus_sign: \`${r.adName}\` dismissed by <@${userId}>.`
         const update = payload.message ? resolvedRecMessage(payload.message, d.kind, d.id, line, d.kind === 's' ? d.side : undefined) : null
+        if (update) await respond(payload.response_url, update)
+      })
+      return reply.send()
+    }
+
+    // Learning Limited cards (lib/learningLimited.ts): open Combine / Raise /
+    // Widen options in the card, Back, Dismiss, and the changes themselves.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${LL_PREFIX}:`)) {
+      const act = decodeLL(payload.actions[0].action_id ?? '', payload.actions[0].selected_option?.value ?? null)
+      if (!act) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can change ad sets or dismiss these.' })
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await handleLL(act, userId, await slackActor(userId)).catch((err) => {
+          console.error('[slack] learning limited action failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Nothing more was changed. Try again, or do it in Meta.' }
+        })
+        if (!r.ok) {
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: r.message })
+          return
+        }
+        const update = payload.message ? updatedCard(payload.message, act.adsetId, r) : null
         if (update) await respond(payload.response_url, update)
       })
       return reply.send()

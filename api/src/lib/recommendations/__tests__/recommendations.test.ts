@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildEntities, applyBlend, SpendRow, RevenueRow, EntityPerf, roasOf } from '../performance'
-import { breakEvenRoas, resolveTarget, ClientTarget, HistoryWindow, pickBaseline, revenueBelowBaseline } from '../targets'
-import { shouldPause, budgetVerdict, isKeeper, raisePace, outcomeVerdict, holdForRevenueFloor } from '../rules'
+import { breakEvenRoas, ClientTarget } from '../targets'
+import { shouldPause, budgetVerdict, isKeeper, raisePace, outcomeVerdict } from '../rules'
 
 const spend = (o: Partial<SpendRow>): SpendRow => ({
   platform: 'facebook_ads',
@@ -101,43 +101,8 @@ describe('targets', () => {
     expect(breakEvenRoas(97, 0, 0, 50)).toBeNull() // margin too thin to judge
   })
 
-  const history: HistoryWindow[] = [
-    { days: 30, revenue: 20000, spend: 8000 }, // 2.5x
-    { days: 60, revenue: 36000, spend: 16000 }, // 2.25x
-  ]
-  const base = { manualRoas: null, manualCpa: null, cogsPercent: 30, feePercent: 3, fulfillmentFlat: 0, aov: 60, history, revenueLast14: 8000 }
-
-  it('resolves in priority order', () => {
-    expect(resolveTarget({ ...base, manualRoas: 2 }).source).toBe('manual_roas')
-    const cpa = resolveTarget({ ...base, manualCpa: 30 })
-    expect(cpa.source).toBe('manual_cpa')
-    expect(cpa.targetRoas).toBeCloseTo(2)
-    expect(resolveTarget(base).source).toBe('historical')
-    expect(resolveTarget({ ...base, history: [] }).source).toBe('break_even')
-    expect(resolveTarget({ ...base, history: [], cogsPercent: 0, feePercent: 0 }).source).toBe('none')
-  })
-
-  it('historical target is the BETTER of the 30 and 60 day windows', () => {
-    const t = resolveTarget(base)
-    expect(t.targetRoas).toBeCloseTo(2.5)
-    expect(t.baselineWindowDays).toBe(30)
-    expect(t.baselineMonthlyRevenue).toBeCloseTo(20000)
-    expect(pickBaseline([{ days: 30, revenue: 10000, spend: 5000 }, { days: 60, revenue: 30000, spend: 10000 }])?.days).toBe(60)
-  })
-
-  it('never targets below break-even', () => {
-    // 60% COGS + 3% fees -> break-even 2.70x, above the 2.5x history.
-    const t = resolveTarget({ ...base, cogsPercent: 60 })
-    expect(t.source).toBe('break_even')
-    expect(t.targetRoas).toBeCloseTo(1 / 0.37)
-  })
-
-  it('flags revenue pacing below baseline', () => {
-    // 8,000 over 14 days = ~17.1k/month pace vs a 20k baseline.
-    expect(revenueBelowBaseline(resolveTarget(base))).toBe(true)
-    expect(revenueBelowBaseline(resolveTarget({ ...base, revenueLast14: 5000 }))).toBe(true)
-    expect(revenueBelowBaseline(resolveTarget({ ...base, revenueLast14: 12000 }))).toBe(false)
-  })
+  // Target resolution (manual, real 30 days, break-even floor) is tested in
+  // lib/rulebook/__tests__/target.test.ts.
 })
 
 const target: ClientTarget = {
@@ -145,11 +110,10 @@ const target: ClientTarget = {
   targetCpa: 30,
   source: 'break_even',
   breakEvenRoas: 2,
+  breakEvenKnown: true,
+  holdRoas: 2,
   aov: 60,
-  baselineWindowDays: 30,
-  baselineRoas: 2,
-  baselineMonthlyRevenue: 20000,
-  revenuePace30d: 21000,
+  decisionSource: 'kado',
   label: 'break-even',
 }
 const entity = (spendAmt: number, revenue: number, sales: number): EntityPerf => ({
@@ -251,7 +215,7 @@ describe('early winner', () => {
 
 describe('keep bar (2.50x over 7 days is never paused or cut)', () => {
   // BlackB4U, 2026-12-12: 7.38x target, Howard_Hoodie 3.19x over 14 days and 2.94x over 7.
-  const high: ClientTarget = { ...target, targetRoas: 7.38, targetCpa: 16.45, source: 'historical', breakEvenRoas: null }
+  const high: ClientTarget = { ...target, targetRoas: 7.38, targetCpa: 16.45, source: 'real_30d', breakEvenRoas: null }
   it('leaves a 2.94x ad and a 2.98x ad set alone under a 7.38x target', () => {
     expect(shouldPause(entity(434, 1385, 14.1), entity(233, 685, 7), high, 90)).toBeNull()
     expect(budgetVerdict(entity(670, 2452, 20.5), entity(332, 989, 9), high, 90)).toBeNull()
@@ -272,23 +236,5 @@ describe('outcomeVerdict', () => {
     expect(outcomeVerdict(100, 200, 500)).toBe('helped')
     expect(outcomeVerdict(100, 20, 500)).toBe('hurt')
     expect(outcomeVerdict(100, 103, 500)).toBe('neutral')
-  })
-})
-
-describe('holdForRevenueFloor', () => {
-  const below = { ...target, baselineMonthlyRevenue: 25000, revenuePace30d: 22000, breakEvenRoas: 1.1, targetRoas: 2.78 }
-  it('holds cuts on a profitable entity while revenue is below baseline', () => {
-    expect(holdForRevenueFloor(1.52, below)).toBe(true)
-  })
-  it('still allows cutting something below break-even', () => {
-    expect(holdForRevenueFloor(1.0, below)).toBe(false)
-  })
-  it('uses half the target when no margins are set', () => {
-    const noMargins = { ...below, breakEvenRoas: null, targetRoas: 8.25 }
-    expect(holdForRevenueFloor(5.65, noMargins)).toBe(true)
-    expect(holdForRevenueFloor(3.0, noMargins)).toBe(false)
-  })
-  it('does nothing when revenue is at or above baseline', () => {
-    expect(holdForRevenueFloor(1.52, { ...below, revenuePace30d: 26000 })).toBe(false)
   })
 })

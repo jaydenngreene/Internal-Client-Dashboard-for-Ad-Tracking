@@ -1,0 +1,168 @@
+import { db } from '../../db'
+import { RuleSettings } from './defaults'
+import { getAccountDecisionTotals, settledWindow, DateWindow, AccountDecisionTotals } from './metricsPort'
+import { getRuleSettings } from './settings'
+import { chooseSource, DecisionSource, numbersFor, SOURCE_SHORT } from './source'
+
+// The target every rule judges against (spec 2026-12-14):
+//   1. the manual target in Settings (target ROAS, else target CPA), else
+//   2. the client's real CPA/ROAS over the last 30 settled days (ending 2 days
+//      ago), on the decision source, TEST_ campaigns left out.
+// Break-even ROAS (1 / contribution margin) is the floor under every target.
+// No "best 30/60-day" history and no revenue floor any more. When margins are
+// missing the break-even is unknown and cards say so.
+
+export type RulebookTargetSource = 'manual_roas' | 'manual_cpa' | 'real_30d' | 'break_even' | 'none'
+
+export interface RulebookTarget {
+  cpa: number | null
+  roas: number | null
+  source: RulebookTargetSource
+  breakEvenRoas: number | null
+  breakEvenKnown: boolean
+  /** The hold bar: break-even, or the default (2.50) when margins are missing. */
+  holdRoas: number
+  /** True when the target was raised to break-even. */
+  flooredAtBreakEven: boolean
+  aov: number | null
+  decisionSource: DecisionSource
+  /** The 30-day window the real numbers came from. */
+  window: { from: string; to: string } | null
+  label: string
+}
+
+export interface Margins {
+  cogsPercent: number
+  feePercent: number
+  fulfillmentFlat: number
+}
+
+// Break-even ROAS: revenue R must cover COGS, fees and fulfillment plus ad
+// spend S. Profit = R(1 - cogs - fee) - (fulfillment/AOV)R - S = 0
+//   => R/S = 1 / (1 - cogs - fee - fulfillment/AOV) = 1 / contribution margin
+// Null when no margin is configured or the margin is (near) zero/negative.
+export function breakEvenRoas(cogsPercent: number, feePercent: number, fulfillmentFlat: number, aov: number | null): number | null {
+  if (cogsPercent <= 0 && feePercent <= 0 && fulfillmentFlat <= 0) return null
+  const fulfillmentShare = fulfillmentFlat > 0 && aov && aov > 0 ? fulfillmentFlat / aov : 0
+  const margin = 1 - cogsPercent / 100 - feePercent / 100 - fulfillmentShare
+  if (margin <= 0.05) return null
+  return 1 / margin
+}
+
+export interface TargetInputs {
+  manualRoas: number | null
+  manualCpa: number | null
+  margins: Margins
+  /** Settled 30-day numbers on the decision source (TEST_ left out). */
+  real30: { spend: number; purchases: number; revenue: number } | null
+  decisionSource: DecisionSource
+  window: { from: string; to: string } | null
+  settings: Pick<RuleSettings, 'holdDefaultRoas'>
+}
+
+const money = (n: number) => `$${n.toFixed(2)}`
+const x = (n: number) => `${n.toFixed(2)}x`
+
+/** Pure. */
+export function resolveRulebookTarget(i: TargetInputs): RulebookTarget {
+  const real = i.real30 && i.real30.spend > 0 && i.real30.purchases > 0 ? i.real30 : null
+  const aov = real && real.revenue > 0 ? real.revenue / real.purchases : null
+  const be = breakEvenRoas(i.margins.cogsPercent, i.margins.feePercent, i.margins.fulfillmentFlat, aov)
+  const src = SOURCE_SHORT[i.decisionSource]
+
+  let cpa: number | null = null
+  let roas: number | null = null
+  let source: RulebookTargetSource = 'none'
+  let label = 'no target yet (set a target in Settings, or wait for 30 days of sales)'
+
+  const manualRoas = i.manualRoas && i.manualRoas > 0 ? i.manualRoas : null
+  const manualCpa = i.manualCpa && i.manualCpa > 0 ? i.manualCpa : null
+  if (manualRoas) {
+    roas = manualRoas
+    cpa = manualCpa ?? (aov ? aov / manualRoas : null)
+    source = 'manual_roas'
+    label = `your target ROAS of ${x(manualRoas)}${manualCpa ? ` and CPA of ${money(manualCpa)}` : ''}`
+  } else if (manualCpa) {
+    cpa = manualCpa
+    roas = aov ? aov / manualCpa : null
+    source = 'manual_cpa'
+    label = `your target CPA of ${money(manualCpa)}${roas !== null && aov ? ` (${x(roas)} ROAS at ${money(aov)} AOV)` : ''}`
+  } else if (real) {
+    cpa = real.spend / real.purchases
+    roas = real.revenue / real.spend
+    source = 'real_30d'
+    label = `the last 30 settled days on ${src} numbers: ${money(cpa)} CPA, ${x(roas)} ROAS`
+  } else if (be !== null) {
+    roas = be
+    cpa = aov ? aov / be : null
+    source = 'break_even'
+    label = `break-even ROAS of ${x(be)} (from your margin settings)`
+  }
+
+  let floored = false
+  if (be !== null && roas !== null && roas < be) {
+    floored = true
+    roas = be
+    if (aov) cpa = cpa === null ? aov / be : Math.min(cpa, aov / be)
+    label = `${label}, raised to break-even ROAS of ${x(be)}`
+  }
+
+  return {
+    cpa,
+    roas,
+    source,
+    breakEvenRoas: be,
+    breakEvenKnown: be !== null,
+    holdRoas: be ?? i.settings.holdDefaultRoas,
+    flooredAtBreakEven: floored,
+    aov,
+    decisionSource: i.decisionSource,
+    window: i.window,
+    label,
+  }
+}
+
+const num = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null
+  const n = parseFloat(String(v))
+  return Number.isFinite(n) ? n : null
+}
+
+export interface TargetDeps {
+  totals?: (clientId: string, w: DateWindow) => Promise<AccountDecisionTotals>
+  settings?: RuleSettings
+  now?: Date
+}
+
+/** The client's target, decision source included. */
+export async function getRulebookTarget(clientId: string, deps: TargetDeps = {}): Promise<RulebookTarget> {
+  const totals = deps.totals ?? getAccountDecisionTotals
+  const now = deps.now ?? new Date()
+  const settings = deps.settings ?? (await getRuleSettings(clientId))
+  const w30 = settledWindow(30, now)
+  const wCheck = settledWindow(settings.trackingCheckDays, now)
+  const [clientRes, t30, tCheck] = await Promise.all([
+    db.query<{ target_roas: string | null; target_cpa: string | null; cogs_percent: string | null; payment_fee_percent: string | null; fulfillment_cost_flat: string | null }>(
+      `SELECT target_roas, target_cpa, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+      [clientId]
+    ),
+    totals(clientId, w30),
+    totals(clientId, wCheck),
+  ])
+  const c = clientRes.rows[0]
+  const choice = chooseSource(tCheck, settings)
+  const n = numbersFor(t30, choice.source)
+  return resolveRulebookTarget({
+    manualRoas: num(c?.target_roas),
+    manualCpa: num(c?.target_cpa),
+    margins: {
+      cogsPercent: num(c?.cogs_percent) ?? 0,
+      feePercent: num(c?.payment_fee_percent) ?? 0,
+      fulfillmentFlat: num(c?.fulfillment_cost_flat) ?? 0,
+    },
+    real30: { spend: n.spend, purchases: n.purchases, revenue: n.revenue },
+    decisionSource: choice.source,
+    window: { from: w30.from, to: w30.to },
+    settings,
+  })
+}

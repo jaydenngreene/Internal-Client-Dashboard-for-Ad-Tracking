@@ -69,8 +69,9 @@ function minSpend(target: ClientTarget, multiples: number, fallbackThreshold: nu
   return target.targetCpa !== null ? target.targetCpa * multiples : fallbackThreshold
 }
 
-function tolerance(target: ClientTarget): number {
-  return target.source === 'historical' ? RULES.underToleranceHistorical : RULES.underTolerance
+// The historical "best 30/60-day" target is gone (2026-12-14), so one tolerance.
+function tolerance(_target: ClientTarget): number {
+  return RULES.underTolerance
 }
 
 /** Doing well enough to leave alone: at the keep bar over 7 days, and not under break-even. */
@@ -168,15 +169,6 @@ export function budgetVerdict(
 export function clearlyLosing(roas: number, target: ClientTarget): boolean {
   if (target.breakEvenRoas !== null) return roas < target.breakEvenRoas
   return target.targetRoas !== null && roas < target.targetRoas * 0.5
-}
-
-// Revenue floor (user decision 2026-12-04): keep revenue at or above what the
-// brand already did. While revenue is pacing below its baseline, pauses and
-// budget cuts are held back unless the entity is clearly losing money:
-// cutting something profitable would deepen the revenue gap.
-export function holdForRevenueFloor(roas: number, target: ClientTarget): boolean {
-  const below = target.baselineMonthlyRevenue !== null && target.revenuePace30d !== null && target.revenuePace30d < target.baselineMonthlyRevenue
-  return below && !clearlyLosing(roas, target)
 }
 
 /**

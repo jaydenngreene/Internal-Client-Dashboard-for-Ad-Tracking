@@ -12,8 +12,8 @@ import {
   clientsWithSpend,
   EntityPerf,
 } from './recommendations/performance'
-import { getClientTarget, ClientTarget, revenueBelowBaseline } from './recommendations/targets'
-import { budgetVerdict, BudgetVerdict, RULES, holdForRevenueFloor, pairVerdict, PairVerdict } from './recommendations/rules'
+import { getClientTarget, ClientTarget } from './recommendations/targets'
+import { budgetVerdict, BudgetVerdict, RULES, pairVerdict, PairVerdict } from './recommendations/rules'
 import { roasOf } from './recommendations/performance'
 import { cutReason, pairReason, raiseReason, CardEvidence } from './recommendations/budgetCard'
 
@@ -42,11 +42,7 @@ interface Candidate {
 
 function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | null, e: CardEvidence): string {
   if (c.verdict.action === 'decrease') return cutReason(e, c.verdict, target, currentDaily)
-  const pace =
-    revenueBelowBaseline(target) && target.revenuePace30d !== null && target.baselineMonthlyRevenue !== null
-      ? `\n• Revenue is pacing $${Math.round(target.revenuePace30d).toLocaleString('en-US')}/mo vs. a $${Math.round(target.baselineMonthlyRevenue).toLocaleString('en-US')} baseline. Scaling winners helps close that gap.`
-      : ''
-  return raiseReason(e, c.verdict, target, currentDaily) + pace
+  return raiseReason(e, c.verdict, target, currentDaily)
 }
 
 export async function detectReallocationOpportunities(): Promise<number> {
@@ -82,11 +78,7 @@ export async function detectReallocationOpportunities(): Promise<number> {
       if (!r || r.spend <= 0) return null
       const gate = evaluateGate(costCtx, 'campaign', days, e.spend, Math.round(e.tracedSales))
       if (!gate.passed) return null
-      const v = budgetVerdict(e, r, target, gate.spendThreshold, l3)
-      // Revenue floor: no cuts on anything still making money while revenue
-      // is pacing below the brand's baseline (rules.ts).
-      if (v?.action === 'decrease' && holdForRevenueFloor(v.longRoas, target)) return null
-      return v
+      return budgetVerdict(e, r, target, gate.spendThreshold, l3)
     }
 
     const candidates: Array<Candidate & { ownerId: string; parentName: string | null; currentDaily: number | null }> = []

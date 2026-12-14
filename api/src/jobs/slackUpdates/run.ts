@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../../lib/metrics/storeRevenue'
 import { sendAlert } from '../../lib/alerts'
 import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
@@ -102,7 +103,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
 
   // Record day / record week (revenue, last 90 days).
   const { rows: days } = await db.query<{ date: string; revenue: string }>(
-    `SELECT d::date::text AS date, COALESCE(SUM(p.revenue), 0) AS revenue
+    `SELECT d::date::text AS date, COALESCE(SUM(${revenueSql('p')}), 0) AS revenue
      FROM generate_series($2::date - 89, $2::date, '1 day') d
      LEFT JOIN purchases p ON p.client_id = $1 AND p.purchased_at::date = d::date AND NOT p.refunded
      GROUP BY d ORDER BY d`,

@@ -46,3 +46,19 @@ describe('ET grep guards', () => {
     expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
   })
 })
+
+describe('revenue grep guard', () => {
+  it('purchase revenue is summed through revenueSql (METRICS_REVENUE_BASIS)', () => {
+    const lines = sourceLines()
+    const bad = lines.filter(
+      ({ file, text }) =>
+        /SUM\((p\.)?revenue\)|AVG\((p\.)?revenue\)/.test(text) &&
+        !file.startsWith('lib/metrics/') &&
+        // Email/SMS stats (email_campaign_stats.revenue), not purchases.
+        !/SUM\(orders\)|ORDER BY SUM\(revenue\)/.test(text) &&
+        // The since-GCG agency card stays on gross.
+        !(file === 'routes/reports.ts' && /COUNT\(p\.id\) AS orders/.test(text))
+    )
+    expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
+  })
+})

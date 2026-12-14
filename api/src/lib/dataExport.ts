@@ -1,4 +1,5 @@
 import AdmZip from 'adm-zip'
+import { revenueSql } from './metrics/storeRevenue'
 import { createHash } from 'crypto'
 import { db } from '../db'
 import { getWindowPerformance, EntityPerf, revenueOf, salesOf, roasOf, cpaOf } from './recommendations/performance'
@@ -114,7 +115,7 @@ export async function buildClientExport(
     db.query(
       `WITH days AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS date),
        spend AS (SELECT date, SUM(spend) s, SUM(impressions) i, SUM(clicks) c FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 GROUP BY date),
-       store AS (SELECT purchased_at::date d, SUM(revenue) FILTER (WHERE NOT COALESCE(refunded,false)) rev,
+       store AS (SELECT purchased_at::date d, SUM(${revenueSql()}) FILTER (WHERE NOT COALESCE(refunded,false)) rev,
                         COUNT(*) FILTER (WHERE NOT COALESCE(refunded,false)) o, COUNT(*) FILTER (WHERE refunded) ref
                  FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 GROUP BY 1),
        traced AS (SELECT p.purchased_at::date d, SUM(a.attributed_revenue) rev, SUM(a.credit_fraction) s
@@ -173,7 +174,7 @@ export async function buildClientExport(
     ),
     db.query(
       `SELECT COALESCE(product, '(unknown)') AS product, COUNT(*) FILTER (WHERE NOT COALESCE(refunded,false)) AS orders,
-              COALESCE(SUM(revenue) FILTER (WHERE NOT COALESCE(refunded,false)), 0) AS revenue,
+              COALESCE(SUM(${revenueSql()}) FILTER (WHERE NOT COALESCE(refunded,false)), 0) AS revenue,
               COUNT(*) FILTER (WHERE refunded) AS refunded_orders
        FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3
        GROUP BY 1 ORDER BY revenue DESC`,
@@ -186,8 +187,10 @@ export async function buildClientExport(
       [clientId, from, to]
     ),
     db.query(
-      `SELECT date::text AS date, channel, campaign_id, campaign_name, recipients, opens, clicks, revenue, orders
-       FROM email_campaign_stats WHERE client_id = $1 AND date BETWEEN $2 AND $3 ORDER BY date, channel`,
+      `SELECT date::text AS date, channel, campaign_id, campaign_name, SUM(recipients) AS recipients, SUM(opens) AS opens,
+              SUM(clicks) AS clicks, SUM(revenue) AS revenue, SUM(orders) AS orders
+       FROM email_campaign_stats WHERE client_id = $1 AND basis = 'daily' AND date BETWEEN $2 AND $3
+       GROUP BY date, channel, campaign_id, campaign_name ORDER BY date, channel`,
       [clientId, from, to]
     ),
     db.query(

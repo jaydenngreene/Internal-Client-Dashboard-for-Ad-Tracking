@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { revenueSql } from './metrics/storeRevenue'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { addDays, todayIn } from './recommendations/performance'
 
@@ -149,7 +150,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
        FROM purchases WHERE client_id = $1 AND NOT refunded AND COALESCE(NULLIF(email, ''), phone) IS NOT NULL GROUP BY 1
      ),
      store AS (
-       SELECT p.purchased_at::date AS d, SUM(p.revenue) rev, COUNT(*) o,
+       SELECT p.purchased_at::date AS d, SUM(${revenueSql('p')}) rev, COUNT(*) o,
               COUNT(*) FILTER (WHERE f.first_at = p.purchased_at) nc,
               COUNT(*) FILTER (WHERE f.first_at < p.purchased_at) rc
        FROM purchases p LEFT JOIN firsts f ON f.ckey = COALESCE(NULLIF(p.email, ''), p.phone)

@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { revenueSql } from '../lib/metrics/storeRevenue'
 import { addDays, etToday } from '../lib/metrics/etDate'
 import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from '../lib/margin'
@@ -141,7 +142,7 @@ export async function campaignDetailRoutes(app: FastifyInstance) {
       // store revenue, and the account-level ROAS matches Overview's Blended ROAS.
       // "Ad-traced" = sessions from any ad platform this client has spend on.
       const { rows: storeRows } = await db.query<{ revenue: string; orders: string }>(
-        `SELECT COALESCE(SUM(revenue), 0) AS revenue, COUNT(*) AS orders
+        `SELECT COALESCE(SUM(${revenueSql()}), 0) AS revenue, COUNT(*) AS orders
          FROM purchases
          WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT COALESCE(refunded, false)`,
         [clientId, from, to]

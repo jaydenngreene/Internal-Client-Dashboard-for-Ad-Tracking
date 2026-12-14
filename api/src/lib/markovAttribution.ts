@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { revenueSql } from './metrics/storeRevenue'
 import { solveLinearSystem } from './linearAlgebra'
 
 // Step 59 — data-driven ("algorithmic") attribution via a Markov chain removal-
@@ -114,7 +115,7 @@ export async function computeMarkovAttribution(clientId: string, from: string, t
       [clientId, from, to]
     ),
     db.query<{ visitor_id: string; revenue: string }>(
-      `SELECT i.visitor_id, SUM(p.revenue) AS revenue
+      `SELECT i.visitor_id, SUM(${revenueSql('p')}) AS revenue
        FROM identities i
        JOIN purchases p ON p.client_id = i.client_id AND p.email = i.email
        WHERE i.client_id = $1 AND NOT p.refunded

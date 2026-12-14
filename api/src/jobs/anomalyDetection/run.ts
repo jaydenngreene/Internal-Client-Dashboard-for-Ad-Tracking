@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../../lib/metrics/storeRevenue'
 import { addDays, etToday } from '../../lib/metrics/etDate'
 import { sendAlert } from '../../lib/alerts'
 import { claimAlert } from '../../lib/alertDedupe'
@@ -37,7 +38,7 @@ async function getDayMetrics(fromDate: string, toDate: string): Promise<Map<stri
      -- (2026-12-04 recommendation rebuild). Account-level ROAS here now
      -- matches Overview's Blended ROAS.
      LEFT JOIN (
-       SELECT client_id, SUM(revenue) AS total FROM purchases
+       SELECT client_id, SUM(${revenueSql()}) AS total FROM purchases
        WHERE purchased_at::date BETWEEN $1 AND $2 AND NOT COALESCE(refunded, false)
        GROUP BY client_id
      ) rev ON rev.client_id = c.id

@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../metrics/storeRevenue'
 import { addDays as metricsAddDays, ET_TZ, etDateOf, etToday } from '../metrics/etDate'
 
 // Shared performance engine for every recommendation job (pause candidates,
@@ -316,7 +317,7 @@ export async function getWindowPerformance(clientId: string, from: string, to: s
       [clientId, from, to]
     ),
     db.query<{ revenue: string; orders: string }>(
-      `SELECT COALESCE(SUM(revenue), 0) AS revenue, COUNT(*) AS orders FROM purchases
+      `SELECT COALESCE(SUM(${revenueSql()}), 0) AS revenue, COUNT(*) AS orders FROM purchases
        WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT COALESCE(refunded, false)`,
       [clientId, from, to]
     ),

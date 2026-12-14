@@ -1,4 +1,5 @@
 import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
+import { revenueSql } from '../lib/metrics/storeRevenue'
 import { addDays, etToday, monthEnd as etMonthEnd, monthStart as etMonthStart } from '../lib/metrics/etDate'
 import { FastifyInstance } from 'fastify'
 import { accessibleClientsWhere } from '../lib/access'
@@ -383,7 +384,7 @@ export async function reportRoutes(app: FastifyInstance) {
         // attribution-only figure. Attributed-only revenue is still the campaign/
         // creative breakdown pages' job, not this account-wide trend chart's.
         db.query<{ date: string; total: string }>(
-          `SELECT purchased_at::date::text AS date, SUM(revenue) AS total FROM purchases
+          `SELECT purchased_at::date::text AS date, SUM(${revenueSql()}) AS total FROM purchases
            WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded
            GROUP BY purchased_at::date`,
           [clientId, from, to]
@@ -593,7 +594,7 @@ export async function reportRoutes(app: FastifyInstance) {
           // model a purchase can have several attribution rows, which would fragment
           // and double-count order value here.
           db.query<{ utm_source: string | null; aov: string; sales: string }>(
-            `SELECT src.utm_source, AVG(p.revenue) AS aov, COUNT(*) AS sales
+            `SELECT src.utm_source, AVG(${revenueSql('p')}) AS aov, COUNT(*) AS sales
              FROM purchases p
              JOIN identities i ON i.client_id = p.client_id AND i.email = p.email
              JOIN LATERAL (
@@ -808,7 +809,7 @@ export async function reportRoutes(app: FastifyInstance) {
             [clientId, from, to]
           ),
           db.query<{ orders: string; revenue: string }>(
-            `SELECT COUNT(*) AS orders, COALESCE(SUM(revenue), 0) AS revenue FROM purchases
+            `SELECT COUNT(*) AS orders, COALESCE(SUM(${revenueSql()}), 0) AS revenue FROM purchases
              WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
             [clientId, from, to]
           ),
@@ -1121,7 +1122,11 @@ export async function reportRoutes(app: FastifyInstance) {
   // (opens/clicks/revenue per campaign), previously nowhere in this app — the
   // existing 'klaviyo' integration (Step 12) only ever added a person to a list,
   // no visibility into campaign performance existed at all.
-  app.get<{ Params: { id: string } }>('/clients/:id/reports/email-sms', async (req, reply) => {
+  // 2026-12-14: daily rows only (basis = 'daily'), summed over the date range.
+  // The old rows were 30-day totals stamped on each sync date; summing them
+  // counted the same sends many times.
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string } }>('/clients/:id/reports/email-sms', async (req, reply) => {
+    const { from, to } = defaultRange(req.query.from, req.query.to)
     const { rows } = await db.query<{
       campaign_id: string
       campaign_name: string | null
@@ -1135,10 +1140,10 @@ export async function reportRoutes(app: FastifyInstance) {
       `SELECT campaign_id, campaign_name, channel,
               SUM(recipients) AS recipients, SUM(opens) AS opens, SUM(clicks) AS clicks,
               SUM(revenue) AS revenue, SUM(orders) AS orders
-       FROM email_campaign_stats WHERE client_id = $1
+       FROM email_campaign_stats WHERE client_id = $1 AND basis = 'daily' AND date BETWEEN $2 AND $3
        GROUP BY campaign_id, campaign_name, channel
        ORDER BY SUM(revenue) DESC`,
-      [req.params.id]
+      [req.params.id, from, to]
     )
 
     const campaigns = rows.map((r) => {
@@ -2036,13 +2041,13 @@ export async function reportRoutes(app: FastifyInstance) {
        -- the store actually recognizes - worse than an ad platform's own
        -- under-tracking, not a fix for it.
        LEFT JOIN (
-         SELECT client_id, SUM(revenue) AS total, COUNT(*) AS sales
+         SELECT client_id, SUM(${revenueSql()}) AS total, COUNT(*) AS sales
          FROM purchases
          WHERE purchased_at::date BETWEEN $1 AND $2 AND NOT refunded
          GROUP BY client_id
        ) rev ON rev.client_id = c.id
        LEFT JOIN (
-         SELECT client_id, SUM(revenue) AS total
+         SELECT client_id, SUM(${revenueSql()}) AS total
          FROM purchases
          WHERE purchased_at::date BETWEEN $3 AND $4 AND NOT refunded
          GROUP BY client_id
@@ -2086,7 +2091,9 @@ export async function reportRoutes(app: FastifyInstance) {
 
     // Revenue since GCG (2026-12-10): all-time, not the date picker. Each
     // client counts only from their GCG start date, so sales from before they
-    // signed never inflate the number.
+    // signed never inflate the number. Stays on gross (Shopify gross_sales, or
+    // Kado's total_price revenue as the fallback) whatever METRICS_REVENUE_BASIS
+    // says (2026-12-14, decided with Jayden).
     const { rows: sinceRows } = await db.query<{ id: string; name: string; gcg_start_date: string | null; revenue: string; orders: string }>(
       `SELECT c.id, c.name, to_char(c.gcg_start_date, 'YYYY-MM-DD') AS gcg_start_date,
               COALESCE(SUM(p.revenue), 0) AS revenue, COUNT(p.id) AS orders

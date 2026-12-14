@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../metrics/storeRevenue'
 
 // The bar every recommendation judges against. Before this, recommendations
 // only compared an entity to its own past or to other campaigns, so "1.4x
@@ -137,10 +138,10 @@ export async function getClientTarget(clientId: string): Promise<ClientTarget> {
     // Trailing windows end yesterday (today is partial).
     db.query<{ rev30: string; orders30: string; rev60: string; rev14: string }>(
       `SELECT
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at::date >= CURRENT_DATE - 30), 0) AS rev30,
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at::date >= CURRENT_DATE - 30), 0) AS rev30,
          COUNT(*) FILTER (WHERE purchased_at::date >= CURRENT_DATE - 30) AS orders30,
-         COALESCE(SUM(revenue), 0) AS rev60,
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at::date >= CURRENT_DATE - 14), 0) AS rev14
+         COALESCE(SUM(${revenueSql()}), 0) AS rev60,
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at::date >= CURRENT_DATE - 14), 0) AS rev14
        FROM purchases
        WHERE client_id = $1 AND purchased_at::date >= CURRENT_DATE - 60 AND purchased_at::date < CURRENT_DATE
          AND NOT COALESCE(refunded, false)`,

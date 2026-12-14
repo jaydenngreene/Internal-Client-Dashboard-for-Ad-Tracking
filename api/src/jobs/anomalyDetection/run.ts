@@ -1,5 +1,6 @@
 import { db } from '../../db'
 import { sendAlert } from '../../lib/alerts'
+import { claimAlert } from '../../lib/alertDedupe'
 
 // Yesterday's account-wide cost/revenue/sales vs. the trailing-7-day baseline
 // immediately before it (2-8 days ago, i.e. excluding yesterday itself so a
@@ -9,6 +10,10 @@ import { sendAlert } from '../../lib/alerts'
 // something break overnight."
 const SPEND_CHANGE_THRESHOLD = 0.5 // +/-50% vs baseline
 const ROAS_DROP_THRESHOLD = 0.5 // ROAS falls below 50% of baseline ROAS
+// Each line (spend_up, spend_down, roas_drop) is sent at most once per client
+// in this many days (lib/alertDedupe.ts), so a lasting change isn't repeated
+// every morning.
+export const ANOMALY_QUIET_DAYS = 3
 
 interface ClientDayMetrics {
   client_id: string
@@ -79,25 +84,35 @@ export async function detectAnomalies(): Promise<number> {
     const baselineRoas = baselineDailyCost > 0 ? baselineDailyRevenue / baselineDailyCost : null
     const todayRoas = today.cost > 0 ? today.revenue / today.cost : null
 
-    const messages: string[] = []
+    const lines: { key: string; text: string }[] = []
 
     if (baselineDailyCost > 0) {
       const change = (today.cost - baselineDailyCost) / baselineDailyCost
       if (Math.abs(change) >= SPEND_CHANGE_THRESHOLD) {
         const direction = change > 0 ? 'up' : 'down'
-        messages.push(
-          `Spend ${direction} ${Math.abs(change * 100).toFixed(0)}% vs. your 7-day average ` +
-            `($${today.cost.toFixed(2)} vs. ~$${baselineDailyCost.toFixed(2)}/day).`
-        )
+        lines.push({
+          key: `anomaly:spend_${direction}`,
+          text:
+            `Spend ${direction} ${Math.abs(change * 100).toFixed(0)}% vs. your 7-day average ` +
+            `($${today.cost.toFixed(2)} vs. ~$${baselineDailyCost.toFixed(2)}/day).`,
+        })
       }
     }
 
     if (baselineRoas !== null && baselineRoas > 0) {
       if (todayRoas === null || todayRoas < baselineRoas * ROAS_DROP_THRESHOLD) {
-        messages.push(
-          `ROAS dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`
-        )
+        lines.push({
+          key: 'anomaly:roas_drop',
+          text: `ROAS dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`,
+        })
       }
+    }
+
+    // Each line is claimed on its own: a spend alert sent yesterday doesn't
+    // hold back a new ROAS drop today.
+    const messages: string[] = []
+    for (const line of lines) {
+      if (await claimAlert(clientId, line.key, ANOMALY_QUIET_DAYS)) messages.push(line.text)
     }
 
     if (messages.length > 0) {

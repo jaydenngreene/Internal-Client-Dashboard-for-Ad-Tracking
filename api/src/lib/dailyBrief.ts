@@ -167,13 +167,13 @@ export async function buildDailyBrief(
   input: BriefInput,
   opts: { persist: boolean } = { persist: false }
 ): Promise<BuiltBrief | null> {
-  const { rows } = await db.query<MarginConfig & { name: string; timezone: string | null }>(
-    `SELECT name, timezone, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+  const { rows } = await db.query<MarginConfig & { name: string }>(
+    `SELECT name, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = rows[0]
   if (!client) return null
-  const day = input.date ?? addDays(todayIn(client.timezone), -1)
+  const day = input.date ?? addDays(todayIn(), -1)
   const weekFrom = addDays(day, -6)
   const monthStart = `${day.slice(0, 7)}-01`
 
@@ -428,8 +428,7 @@ export async function buildDailyBrief(
 /** This week's ad account checks nobody has seen yet. A real post marks them as shown. Never throws. */
 async function freshChecks(clientId: string, hasTired: boolean, persist: boolean): Promise<DiagIssue[]> {
   try {
-    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
-    const today = todayIn(rows[0]?.timezone ?? null)
+    const today = todayIn()
     const data = await loadDiagnosticData(clientId, today)
     if (!data.enabled) return []
     const out: DiagIssue[] = []

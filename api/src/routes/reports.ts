@@ -1,4 +1,5 @@
 import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
+import { addDays, etToday, monthEnd as etMonthEnd, monthStart as etMonthStart } from '../lib/metrics/etDate'
 import { FastifyInstance } from 'fastify'
 import { accessibleClientsWhere } from '../lib/access'
 import { db } from '../db'
@@ -21,10 +22,10 @@ import { fetchFacebookAccountSpend } from '../jobs/adCosts/facebook'
 
 export function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
-  const toDate = new Date()
-  const fromDate = new Date(toDate)
-  fromDate.setUTCDate(fromDate.getUTCDate() - 29)
-  return { from: fromDate.toISOString().slice(0, 10), to: toDate.toISOString().slice(0, 10) }
+  // The 30 ET days ending ET today (2026-12-14; was UTC, which after 7 PM ET
+  // already showed tomorrow).
+  const today = etToday()
+  return { from: addDays(today, -29), to: today }
 }
 
 // Same-length window immediately preceding [from, to] — for period-over-period deltas.
@@ -1079,18 +1080,18 @@ export async function reportRoutes(app: FastifyInstance) {
     if (clientRows.length === 0) return reply.code(404).send({ error: 'Not found' })
     const target = clientRows[0].monthly_budget_target === null ? null : parseFloat(clientRows[0].monthly_budget_target)
 
-    const now = new Date()
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
-    const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0))
-    const daysInMonth = monthEnd.getUTCDate()
-    const dayOfMonth = now.getUTCDate()
+    // ET month (2026-12-14). Custom costs are not ad spend for ROAS, but the
+    // monthly budget covers both, so pacing keeps them in.
+    const today = etToday()
+    const daysInMonth = Number(etMonthEnd(today).slice(8, 10))
+    const dayOfMonth = Number(today.slice(8, 10))
 
     const { rows: spendRows } = await db.query<{ total: string }>(
       `SELECT
          (SELECT COALESCE(SUM(spend), 0) FROM ad_costs WHERE client_id = $1 AND date >= $2 AND date <= $3) +
          (SELECT COALESCE(SUM(spend), 0) FROM custom_costs WHERE client_id = $1 AND date >= $2 AND date <= $3)
          AS total`,
-      [clientId, monthStart.toISOString().slice(0, 10), now.toISOString().slice(0, 10)]
+      [clientId, etMonthStart(today), today]
     )
     const spendToDate = parseFloat(spendRows[0].total)
     const expectedSpendToDate = target === null ? null : (target / daysInMonth) * dayOfMonth
@@ -1105,7 +1106,7 @@ export async function reportRoutes(app: FastifyInstance) {
             : 'on_track'
 
     return reply.send({
-      month: monthStart.toISOString().slice(0, 7),
+      month: today.slice(0, 7),
       daysInMonth,
       dayOfMonth,
       target,
@@ -1180,11 +1181,10 @@ export async function reportRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/clients/:id/reports/forecast', async (req, reply) => {
     const clientId = req.params.id
     const LOOKBACK_DAYS = 60
-    const until = new Date()
-    const since = new Date(until)
-    since.setUTCDate(since.getUTCDate() - (LOOKBACK_DAYS - 1))
-    const sinceStr = since.toISOString().slice(0, 10)
-    const untilStr = until.toISOString().slice(0, 10)
+    const untilStr = etToday()
+    const sinceStr = addDays(untilStr, -(LOOKBACK_DAYS - 1))
+    const until = new Date(`${untilStr}T00:00:00Z`)
+    const since = new Date(`${sinceStr}T00:00:00Z`)
 
     const [costByDay, revenueByDay, customersByDay] = await Promise.all([
       db.query<{ date: string; total: string }>(

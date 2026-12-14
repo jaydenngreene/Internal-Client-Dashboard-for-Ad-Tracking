@@ -4,13 +4,13 @@ import { sendScheduledReportEmail } from '../../lib/email'
 import { getPaceReport, paceSummaryLines } from '../../lib/pace'
 import { hasSpend } from '../../lib/liveAds'
 import { todayIn } from '../../lib/recommendations/performance'
+import { previousMonth, windowEndingYesterday } from '../../lib/metrics/windows'
 
 interface ScheduledClient {
   id: string
   name: string
   currency: string
   email: string
-  timezone: string | null
 }
 
 // Report period vs the periods before it, plus this calendar month's pace
@@ -28,7 +28,7 @@ async function paceLinesFor(client: ScheduledClient, from: string, to: string, f
     }
     const period = await getPaceReport(client.id, from, to, 'days')
     const lines = paceSummaryLines(period, fmt).slice(1, 3) // change vs previous + trend
-    const today = todayIn(client.timezone)
+    const today = todayIn()
     const month = await getPaceReport(client.id, `${today.slice(0, 7)}-01`, today, 'months')
     const monthLines = paceSummaryLines(month, fmt)
     return [monthLines[0], ...(month.goal ? [monthLines[monthLines.length - 1]] : []), ...lines]
@@ -38,16 +38,13 @@ async function paceLinesFor(client: ScheduledClient, from: string, to: string, f
   }
 }
 
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 
 // Step 57 — sends to the owning user's email (clients has no dedicated contact-
 // email column; users.email is the only structurally-typed address on the
 // account, same choice password-reset/verification emails already made).
 async function getScheduledClients(frequency: 'weekly' | 'monthly'): Promise<ScheduledClient[]> {
   const { rows } = await db.query<ScheduledClient>(
-    `SELECT clients.id, clients.name, clients.currency, clients.timezone, users.email
+    `SELECT clients.id, clients.name, clients.currency, users.email
      FROM clients JOIN users ON users.id = clients.owner_user_id
      WHERE clients.report_schedule_frequency = $1 AND NOT clients.is_demo`,
     [frequency]
@@ -87,18 +84,15 @@ async function sendReportsFor(frequency: 'weekly' | 'monthly', from: string, to:
 }
 
 export async function sendWeeklyReports(): Promise<number> {
-  const to = new Date()
-  to.setUTCDate(to.getUTCDate() - 1) // yesterday, same "today's still incomplete" reasoning as other jobs
-  const from = new Date(to)
-  from.setUTCDate(from.getUTCDate() - 6) // trailing 7 days including `to`
-  return sendReportsFor('weekly', isoDate(from), isoDate(to))
+  // The 7 ET days ending ET yesterday (today is still incomplete).
+  const w = windowEndingYesterday(7)
+  return sendReportsFor('weekly', w.from, w.to)
 }
 
 /** The calendar month before `today` (2026-12-14, Jayden): on Mar 1 that's Feb 1 to Feb 28. */
 export function lastCalendarMonth(today: Date = new Date()): { from: string; to: string } {
-  const to = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0)) // day 0 = last day of the month before
-  const from = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), 1))
-  return { from: isoDate(from), to: isoDate(to) }
+  const { from, to } = previousMonth(today) // ET calendar month
+  return { from, to }
 }
 
 // Sent on the 1st (lib/scheduler.ts), so it covers the month that just ended.

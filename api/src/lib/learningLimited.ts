@@ -136,12 +136,12 @@ export function limitedCardBlocks(a: LimitedAdset, s: Suggestion): unknown[] {
 // ---------- data ----------
 
 async function clientEvent(clientId: string): Promise<{ event: ConversionEvent; tz: string | null; minAge: number }> {
-  const { rows } = await db.query<{ niche: string | null; conversion_event: ConversionEvent | null; timezone: string | null; min_age: number | null }>(
-    `SELECT c.niche, c.timezone, s.conversion_event, s.min_age FROM clients c LEFT JOIN creative_settings s ON s.client_id = c.id WHERE c.id = $1`,
+  const { rows } = await db.query<{ niche: string | null; conversion_event: ConversionEvent | null; min_age: number | null }>(
+    `SELECT c.niche, s.conversion_event, s.min_age FROM clients c LEFT JOIN creative_settings s ON s.client_id = c.id WHERE c.id = $1`,
     [clientId]
   )
   const r = rows[0]
-  return { event: testingProfile(r?.niche, r?.conversion_event).conversion, tz: r?.timezone ?? null, minAge: Number(r?.min_age ?? 18) }
+  return { event: testingProfile(r?.niche, r?.conversion_event).conversion, tz: null, minAge: Number(r?.min_age ?? 18) }
 }
 
 /** Spend and conversions per ad set over the last 7 full days. */

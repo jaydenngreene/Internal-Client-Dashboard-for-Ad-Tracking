@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { addDays, etToday } from '../../lib/metrics/etDate'
 import { sendAlert } from '../../lib/alerts'
 import { claimAlert } from '../../lib/alertDedupe'
 
@@ -50,9 +51,6 @@ async function getDayMetrics(fromDate: string, toDate: string): Promise<Map<stri
   return map
 }
 
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 
 // Ad-level pause candidates moved to jobs/pauseCandidates/run.ts (2026-12-04):
 // the old check here judged an ad on one day of click-traced revenue.
@@ -61,17 +59,13 @@ function isoDate(d: Date): string {
 // any client, or no client has cost/revenue history yet) — same "return a count,
 // never throw" convention runAndRecord's callers already rely on for logging.
 export async function detectAnomalies(): Promise<number> {
-  const now = new Date()
-  const yesterday = new Date(now)
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1)
-  const baselineStart = new Date(now)
-  baselineStart.setUTCDate(baselineStart.getUTCDate() - 8)
-  const baselineEnd = new Date(now)
-  baselineEnd.setUTCDate(baselineEnd.getUTCDate() - 2)
+  // ET days (2026-12-14): yesterday vs the 7 ET days before it.
+  const today = etToday()
+  const yesterday = addDays(today, -1)
 
   const [yesterdayMetrics, baselineTotals] = await Promise.all([
-    getDayMetrics(isoDate(yesterday), isoDate(yesterday)),
-    getDayMetrics(isoDate(baselineStart), isoDate(baselineEnd)),
+    getDayMetrics(yesterday, yesterday),
+    getDayMetrics(addDays(today, -8), addDays(today, -2)),
   ])
 
   let alertsSent = 0

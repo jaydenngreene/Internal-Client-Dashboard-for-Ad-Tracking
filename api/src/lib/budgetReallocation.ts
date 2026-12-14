@@ -50,8 +50,8 @@ function reasonFor(c: Candidate, target: ClientTarget, currentDaily: number | nu
 }
 
 export async function detectReallocationOpportunities(): Promise<number> {
-  // Broad UTC window just to find active clients; each client's real windows
-  // are computed in its own timezone below.
+  // Window to find active clients (ET days, through today); each client's
+  // windows below end ET yesterday.
   const active = windowEndingYesterday(RULES.recentDays + 1, 0)
   const clientIds = await clientsWithSpend(active.from, active.to)
   let created = 0

@@ -120,16 +120,16 @@ function profitOf(margin: MarginConfig, v: Omit<Values, 'profit'>): number {
 
 export async function getPaceReport(clientId: string, from: string, to: string, mode: PaceMode): Promise<PaceReport> {
   const { rows: clientRows } = await db.query<
-    MarginConfig & { timezone: string | null; monthly_revenue_goal: string | null }
+    MarginConfig & { monthly_revenue_goal: string | null }
   >(
-    `SELECT timezone, monthly_revenue_goal, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+    `SELECT monthly_revenue_goal, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = clientRows[0]
   if (!client) throw new Error('Client not found')
   const margin: MarginConfig = client
   const monthlyGoal = Number(client.monthly_revenue_goal) || 0
-  const today = todayIn(client.timezone)
+  const today = todayIn()
 
   const spans = buildPeriods(from, to, mode)
   const start = spans[0].from

@@ -94,13 +94,12 @@ export async function buildClientExport(
     name: string
     niche: string
     currency: string | null
-    timezone: string | null
     attribution_model: string
     cogs_percent: string | null
     payment_fee_percent: string | null
     fulfillment_cost_flat: string | null
   }>(
-    `SELECT name, niche, currency, timezone, attribution_model, cogs_percent, payment_fee_percent, fulfillment_cost_flat
+    `SELECT name, niche, currency, attribution_model, cogs_percent, payment_fee_percent, fulfillment_cost_flat
      FROM clients WHERE id = $1`,
     [clientId]
   )
@@ -343,7 +342,7 @@ export async function buildClientExport(
   const readme = `# ${client.name}: Kado data export
 
 Date range: **${from} to ${to}** (inclusive). Generated ${new Date().toISOString()}.
-Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: ${client.timezone ?? 'UTC'}. Attribution model: ${client.attribution_model}.
+Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: America/New_York (every Kado date is a New York day). Attribution model: ${client.attribution_model}.
 
 ## Headline numbers for this range
 

@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { addDays, etToday } from '../../lib/metrics/etDate'
 import { getCostContext, evaluateGate, CostContext } from '../../lib/recommendationGate'
 import { GUARDRAIL_CONFIG } from '../../config/recommendationGuardrails'
 import { handledAdIds } from '../../lib/handled'
@@ -159,9 +160,9 @@ function deriveMetrics(w: AdWindow): { ctr: number | null; roas: number | null; 
 }
 
 export async function detectCreativeFatigue(): Promise<number> {
-  const now = new Date()
-  const yesterday = new Date(now)
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1) // same "today's still live" reasoning as ad-cost sync
+  // ET yesterday (2026-12-14), anchored at noon UTC so the calendar math below
+  // and isoDate() land on ET days, not UTC days.
+  const yesterday = new Date(`${addDays(etToday(), -1)}T12:00:00Z`)
 
   const recentShortEnd = yesterday
   const recentShortStart = new Date(recentShortEnd)

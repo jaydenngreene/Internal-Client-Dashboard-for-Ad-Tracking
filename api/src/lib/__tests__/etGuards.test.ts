@@ -1,0 +1,48 @@
+import { readFileSync, readdirSync, statSync } from 'fs'
+import { join, relative, sep } from 'path'
+import { describe, expect, it } from 'vitest'
+
+// Grep guards (2026-12-14): every Kado date is an ET day.
+const ROOT = join(__dirname, '..', '..')
+
+// Phase 2 owns these (they work through the performance.ts ET shims until
+// they move to lib/metrics; see the Phase 2 handoff). routes/clients.ts only
+// stores the column on create and lists it in Settings.
+const ALLOW = [/^lib\/creativeTesting\//, /^routes\/creativeAgent\.ts$/, /^routes\/clients\.ts$/]
+
+function sourceLines(): Array<{ file: string; line: number; text: string }> {
+  const out: Array<{ file: string; line: number; text: string }> = []
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f)
+      if (statSync(p).isDirectory()) {
+        if (f !== '__tests__' && f !== '__fixtures__') walk(p)
+      } else if (p.endsWith('.ts')) {
+        const file = relative(ROOT, p).split(sep).join('/')
+        if (ALLOW.some((re) => re.test(file))) continue
+        readFileSync(p, 'utf8').split('\n').forEach((text, i) => out.push({ file, line: i + 1, text }))
+      }
+    }
+  }
+  walk(ROOT)
+  return out
+}
+
+describe('ET grep guards', () => {
+  const lines = sourceLines()
+
+  it('nothing reads clients.timezone', () => {
+    const bad = lines.filter(
+      ({ text }) =>
+        !/^\s*(\/\/|\*)/.test(text) &&
+        (/\b(c|clients)\.timezone\b/.test(text) || /SELECT[^`]*\btimezone\b(?! *=)/.test(text.replace(/'America\/New_York' AS timezone/g, '')) || /todayIn\([^)]*timezone/.test(text))
+    )
+    expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
+  })
+
+  it('no UTC "today" (new Date().toISOString().slice(0, 10))', () => {
+    // lib/clientSetup.ts is left for fix/now (pre-launch hunk); see the PR notes.
+    const bad = lines.filter(({ file, text }) => /new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/.test(text) && file !== 'lib/clientSetup.ts')
+    expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
+  })
+})

@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { etToday } from '../lib/metrics/etDate'
 import { db } from '../db'
 import { getPaceReport, PaceMode } from '../lib/pace'
 import { buildWeeklyUpdate, sendWeeklyUpdate } from '../lib/slackUpdates'
@@ -51,7 +52,7 @@ export async function paceRoutes(app: FastifyInstance) {
       if (v !== null && (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)))) {
         return reply.code(400).send({ error: 'gcg_start_date must be YYYY-MM-DD or null' })
       }
-      if (v !== null && v > new Date().toISOString().slice(0, 10)) {
+      if (v !== null && v > etToday()) {
         return reply.code(400).send({ error: 'The start date can’t be in the future' })
       }
       const { rows } = await db.query(`UPDATE clients SET gcg_start_date = $1 WHERE id = $2 RETURNING *`, [v, req.params.id])

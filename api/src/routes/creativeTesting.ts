@@ -23,7 +23,6 @@ const num = (v: unknown, min: number, max: number): number | null | 'bad' => {
 export async function creativeTestingRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/clients/:id/creative-testing', async (req, reply) => {
     const id = req.params.id
-    const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
     const settings = await getSettings(id)
     const { rows: extra } = await db.query(
       `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at, conversion_event, quality_tag,
@@ -53,7 +52,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
         COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
         RT: { targetCpa: null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
-      todayIn(cr[0]?.timezone ?? 'America/New_York'),
+      todayIn(),
       await testingContext(id)
     )
     const { rows: adsets } = await db.query(

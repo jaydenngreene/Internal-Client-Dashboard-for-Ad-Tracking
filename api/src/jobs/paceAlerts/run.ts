@@ -43,8 +43,8 @@ export interface PaceAlert {
 }
 
 // Pure: which alerts apply to a client right now (no writes, no sends).
-export async function evaluatePaceAlerts(client: { id: string; name: string; timezone: string | null }): Promise<PaceAlert[]> {
-  const today = todayIn(client.timezone)
+export async function evaluatePaceAlerts(client: { id: string; name: string }): Promise<PaceAlert[]> {
+  const today = todayIn()
   const monthStart = `${today.slice(0, 7)}-01`
   const r = await getPaceReport(client.id, monthStart, today, 'months')
   const cur = r.current
@@ -89,10 +89,10 @@ export async function evaluatePaceAlerts(client: { id: string; name: string; tim
 }
 
 // Sends this client's pace alerts (each kind once a week). Called from the
-// 8am-local Slack runner (jobs/slackUpdates), so alerts land with the updates.
-export async function sendPaceAlertsFor(client: { id: string; name: string; timezone: string | null }): Promise<number> {
+// 8 AM ET Slack runner (jobs/slackUpdates), so alerts land with the updates.
+export async function sendPaceAlertsFor(client: { id: string; name: string }): Promise<number> {
   let sent = 0
-  const week = weekStart(todayIn(client.timezone))
+  const week = weekStart(todayIn())
   for (const a of await evaluatePaceAlerts(client)) {
     if (await record(client.id, a.kind, week, a.message)) {
       await sendAlert(client.id, a.title, a.message)

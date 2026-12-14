@@ -475,7 +475,6 @@ export function formatIssues(clientName: string, issues: DiagIssue[]): { title: 
 export interface DiagClient {
   id: string
   name: string
-  timezone: string | null
 }
 
 export async function loadDiagnosticData(clientId: string, today: string): Promise<{ rows: DayRow[]; status: StatusRow[]; profile: TestingProfile; enabled: boolean }> {
@@ -571,7 +570,7 @@ export async function sendDiagnosticAlertsFor(
 ): Promise<number> {
   const cfg = await getSlackConfig(client.id)
   if (!cfg.teamUrl) return 0
-  const today = todayIn(client.timezone)
+  const today = todayIn()
   const data = await loadDiagnosticData(client.id, today)
   if (!data.enabled) return 0
   const week = mondayOf(today)

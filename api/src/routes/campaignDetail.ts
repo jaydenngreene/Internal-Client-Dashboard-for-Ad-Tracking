@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { addDays, etToday } from '../lib/metrics/etDate'
 import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from '../lib/margin'
 import { resolveAdObjectFallback } from '../lib/adObjectFallback'
@@ -55,10 +56,10 @@ async function resolveAdId(
 
 function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
-  const toDate = new Date()
-  const fromDate = new Date(toDate)
-  fromDate.setUTCDate(fromDate.getUTCDate() - 29)
-  return { from: fromDate.toISOString().slice(0, 10), to: toDate.toISOString().slice(0, 10) }
+  // The 30 ET days ending ET today (2026-12-14; was UTC, which after 7 PM ET
+  // already showed tomorrow).
+  const today = etToday()
+  return { from: addDays(today, -29), to: today }
 }
 
 interface RangeQuery {

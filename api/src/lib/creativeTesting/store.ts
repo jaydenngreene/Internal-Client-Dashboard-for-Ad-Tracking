@@ -40,6 +40,8 @@ export interface CreativeSettings {
   test_mode: TestMode
   /** A SCALE ad's 14-day ROAS must reach max(this, target_roas) to be iterated (purchase-based clients). */
   iterate_min_roas: number
+  /** Weekly plan switchover: when on, a batch builds only strategist-approved plan concepts. Off until approved. */
+  plan_required: boolean
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -69,6 +71,7 @@ export async function getSettings(clientId: string): Promise<CreativeSettings> {
     image_model: (r.image_model as string) ?? 'nano_banana_3',
     test_mode: r.test_mode === 'volume' ? 'volume' : 'standard',
     iterate_min_roas: num(r.iterate_min_roas) ?? DEFAULT_ITERATE_MIN_ROAS,
+    plan_required: Boolean(r.plan_required),
   }
 }
 

@@ -7,6 +7,8 @@ import {
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
 } from '../lib/creativeTesting/store'
 
+import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, savePlan, strategistMemory } from '../lib/creativeTesting/weeklyPlan'
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
@@ -94,6 +96,15 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       angles,
       adsets,
       concepts,
+      // Weekly plan memory (Phase 2): recent plan items, and the strategist's
+      // confirmed why_notes, edits and rejection reasons, newest first. Read
+      // these before drafting a plan; avoid what was rejected, lean into what
+      // was confirmed.
+      ...(await strategistMemory(id)),
+      // Strategist angles no concept has used yet: each must be in the next
+      // plan, or listed in skipped_strategist_angles with the reason.
+      strategistAngles: (await planContext(id, 0, todayIn(client.timezone))).angles.filter((a) => a.unused_strategist),
+      planRequired: settings.plan_required,
       // With vs without each design element (domain, Black owned, catalog claim, CTA...), over ads with a final result.
       elementStats: elementStats(
         concepts
@@ -116,6 +127,29 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     }
     await upsertAngles(req.params.id, angles)
     return reply.send({ saved: angles.length, angles: await listAngles(req.params.id) })
+  })
+
+  // Weekly plan (Monday). ?dryRun=1 runs every check and posts nothing.
+  // Concepts: the week's slots to 1.5x the slots, ranked, each with evidence
+  // and why it could win. Kado posts it for a creative strategist to approve,
+  // edit, reject or swap. Nothing is built from it until approved.
+  app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: PlanInput }>('/clients/:id/creative/plan', async (req, reply) => {
+    const client = await clientExists(req.params.id)
+    if (!client) return reply.code(404).send({ error: 'Client not found' })
+    const id = req.params.id
+    const settings = await getSettings(id)
+    const cold = await getPlan(id, settings, 'COLD')
+    const slots = cold.plan?.weekly?.slots ?? cold.plan?.maxSlots ?? 0
+    if (!slots) return reply.code(409).send({ errors: ['No test budget plan for this client yet (no slots this week).'] })
+    const ctx = await planContext(id, slots, todayIn(client.timezone))
+    const errors = checkPlan(req.body, ctx)
+    if (!errors.length && (await planExists(id, req.body.week_of))) errors.push(`A plan for week ${req.body.week_of} is already posted. Decide on it in Slack; it can't be posted twice.`)
+    if (errors.length) return reply.code(422).send({ errors, slots, max: maxConcepts(slots) })
+    if (req.query.dryRun === '1') return reply.send({ ok: true, dryRun: true, slots, max: maxConcepts(slots) })
+    const ids = await savePlan(id, req.body, ctx)
+    const posted = await postPlan(id, req.body.week_of, slots, req.body.inspiration ?? [])
+    if (!posted.ok) return reply.code(502).send({ errors: [`Saved ${ids.length} plan items, but the Slack post failed: ${posted.error}`], ids })
+    return reply.send({ ok: true, ids, slots })
   })
 
   // Add proof to an angle already in the bank (a review quote, a Kado number,

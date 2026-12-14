@@ -291,7 +291,7 @@ export function inApproverList(slackUserId: string, env = process.env.KADO_CREAT
 }
 
 const CACHE_MS = 10 * 60 * 1000
-let groupCache: { at: number; members: Set<string> } | null = null
+const groupCaches = new Map<string, { at: number; members: Set<string> }>()
 const adminCache = new Map<string, { at: number; admin: boolean }>()
 
 async function slackApi(method: string, token: string, params: Record<string, string>): Promise<Record<string, any>> {
@@ -301,30 +301,51 @@ async function slackApi(method: string, token: string, params: Record<string, st
   return json
 }
 
+async function isSlackAdmin(slackUserId: string, token: string): Promise<boolean> {
+  const now = Date.now()
+  const cached = adminCache.get(slackUserId)
+  if (cached && now - cached.at < CACHE_MS) return cached.admin
+  const u = await slackApi('users.info', token, { user: slackUserId }).catch(() => null)
+  const admin = !!(u?.user?.is_admin || u?.user?.is_owner || u?.user?.is_primary_owner)
+  adminCache.set(slackUserId, { at: now, admin })
+  return admin
+}
+
+async function inSlackGroup(slackUserId: string, token: string, handleRaw: string): Promise<boolean> {
+  const handle = handleRaw.replace(/^@/, '')
+  const now = Date.now()
+  let cached = groupCaches.get(handle)
+  if (!cached || now - cached.at > CACHE_MS) {
+    const groups = await slackApi('usergroups.list', token, {}).catch(() => null)
+    const g = (groups?.usergroups ?? []).find((x: { handle?: string }) => x.handle === handle)
+    const members = g ? await slackApi('usergroups.users.list', token, { usergroup: g.id }).catch(() => null) : null
+    cached = { at: now, members: new Set<string>(members?.users ?? []) }
+    groupCaches.set(handle, cached)
+  }
+  return cached.members.has(slackUserId)
+}
+
 export async function isApprover(slackUserId: string): Promise<boolean> {
   if (!slackUserId) return false
   if (inApproverList(slackUserId)) return true
   const token = process.env.KADO_SLACK_BOT_TOKEN
   if (!token) return false
-  const now = Date.now()
+  if (await isSlackAdmin(slackUserId, token)) return true
+  return inSlackGroup(slackUserId, token, process.env.KADO_SLACK_MEDIA_BUYER_GROUP ?? 'media-buyers')
+}
 
-  const cached = adminCache.get(slackUserId)
-  let admin = cached && now - cached.at < CACHE_MS ? cached.admin : null
-  if (admin === null) {
-    const u = await slackApi('users.info', token, { user: slackUserId }).catch(() => null)
-    admin = !!(u?.user?.is_admin || u?.user?.is_owner || u?.user?.is_primary_owner)
-    adminCache.set(slackUserId, { at: now, admin })
-  }
-  if (admin) return true
-
-  if (!groupCache || now - groupCache.at > CACHE_MS) {
-    const handle = (process.env.KADO_SLACK_MEDIA_BUYER_GROUP ?? 'media-buyers').replace(/^@/, '')
-    const groups = await slackApi('usergroups.list', token, {}).catch(() => null)
-    const g = (groups?.usergroups ?? []).find((x: { handle?: string }) => x.handle === handle)
-    const members = g ? await slackApi('usergroups.users.list', token, { usergroup: g.id }).catch(() => null) : null
-    groupCache = { at: now, members: new Set<string>(members?.users ?? []) }
-  }
-  return groupCache.members.has(slackUserId)
+/**
+ * Who can approve, edit, reject or swap weekly plan concepts and confirm
+ * why_notes: Slack admins, KADO_CREATIVE_APPROVERS, or the @creative-strategists
+ * group (KADO_SLACK_STRATEGIST_GROUP). Media buyers are not strategists.
+ */
+export async function isStrategist(slackUserId: string): Promise<boolean> {
+  if (!slackUserId) return false
+  if (inApproverList(slackUserId)) return true
+  const token = process.env.KADO_SLACK_BOT_TOKEN
+  if (!token) return false
+  if (await isSlackAdmin(slackUserId, token)) return true
+  return inSlackGroup(slackUserId, token, process.env.KADO_SLACK_STRATEGIST_GROUP ?? 'creative-strategists')
 }
 
 // ---------- data ----------

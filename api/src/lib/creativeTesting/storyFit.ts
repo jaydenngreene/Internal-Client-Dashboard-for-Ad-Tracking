@@ -16,6 +16,7 @@ const TOP = STORY_SAFE_ZONE.top + 0.008
 const BOTTOM = 1 - STORY_SAFE_ZONE.bottom - 0.008
 const EDGE = 0.08 // a thin line this close to the edge is a border, not content
 const MAX_SQUEEZE = 0.35 // of the empty product space
+const FOOTER_MAX_H = 0.07 // a line under the product at most this tall stays put
 
 /** Which rows have something drawn on them, judged against that row's own background. */
 async function inkRows(scene: Buffer): Promise<{ ink: boolean[]; w: number; h: number }> {
@@ -62,6 +63,11 @@ export async function fitStory(scene: Buffer): Promise<StoryFit> {
   const isBorder = ([a, b]: [number, number]) => b - a < h * 0.012 && (b < h * EDGE || a > h * (1 - EDGE))
   const content = all.filter((r) => !isBorder(r))
   if (!content.length) return same
+  // One short line under the product, in the bottom 35% (2026-12-14, Jayden:
+  // "Black owned", "50+ designs"). Instagram may cover it, and that's fine:
+  // Kado leaves it where it is and fits the rest.
+  const last = content[content.length - 1]
+  const footer = content.length > 1 && last[0] >= h * (1 - STORY_SAFE_ZONE.bottom) && last[1] - last[0] <= h * FOOTER_MAX_H ? content.pop()! : null
   const top = content[0][0], bottom = content[content.length - 1][1]
   if (top >= h * STORY_SAFE_ZONE.top && bottom <= h * (1 - STORY_SAFE_ZONE.bottom)) return same
 
@@ -94,7 +100,14 @@ export async function fitStory(scene: Buffer): Promise<StoryFit> {
     add(gap[1], bottom + pad)
   } else add(top - pad, bottom + pad)
   const used = bands.reduce((n, b) => n + b.size, 0)
-  add(bottom + pad, lower, lower - used)
+  if (footer) {
+    // The plain paper above the line under the product takes the difference; the line keeps its place.
+    const fTop = footer[0] - pad
+    const room = fTop - used
+    if (room < h * 0.01) throw new Error("The story ad's line under the product sits too close to the product space. Regenerate it with that line lower, in the bottom 35%.")
+    add(bottom + pad, fTop, room)
+    add(fTop, lower)
+  } else add(bottom + pad, lower, lower - used)
   add(lower, h)
 
   const layers: sharp.OverlayOptions[] = []

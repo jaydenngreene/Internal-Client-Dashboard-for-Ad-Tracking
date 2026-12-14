@@ -341,14 +341,17 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       }
       if (textMode === 'scene') {
         // The approved words only. Feed: the headline plus the extra lines
-        // approved with the copy. Story (2026-12-13, Jayden): the headline
-        // only, so the product gets the room. Meta adds its own Shop Now
-        // button there, and the extra lines stay on the feed and in the text.
-        const feedExpected = [concept.on_image_headline, ...(concept.on_image_extra ?? [])]
-        for (const [p, expected, words] of [['feed', feedExpected, b.feed_words!], ['story', [concept.on_image_headline], b.story_words!]] as const) {
-          for (const problem of compareAdText([...expected], words)) {
-            errors.push(`${p} ad text: ${problem}.${p === 'story' ? ' The story ad has the headline only: no button, domain or extra lines.' : ''} Regenerate it.`)
-          }
+        // approved with the copy. Story (2026-12-13, Jayden): the headline, so
+        // the product gets the room, and (2026-12-14) at most one of the
+        // approved extra lines under the product ("Black owned", "50+
+        // designs"). Meta adds its own Shop Now button there; no button or domain.
+        const extras = concept.on_image_extra ?? []
+        const feedExpected = [concept.on_image_headline, ...extras]
+        for (const problem of compareAdText(feedExpected, b.feed_words!)) errors.push(`feed ad text: ${problem}. Regenerate it.`)
+        const storyTries = [[concept.on_image_headline], ...extras.map((e) => [concept.on_image_headline, e])].map((o) => compareAdText(o, b.story_words!))
+        const storyBest = storyTries.reduce((a, c) => (c.length < a.length ? c : a))
+        for (const problem of storyBest) {
+          errors.push(`story ad text: ${problem}. The story ad has the headline and at most one approved extra line under the product: no button or domain. Regenerate it.`)
         }
       }
       for (const [p, buf] of [['feed', feedScene], ['story', storyScene]] as const) {

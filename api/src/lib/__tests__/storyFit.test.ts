@@ -38,7 +38,28 @@ describe('story content fits the safe zone', () => {
     expect((await fitStory(await ad(150, 560))).moved).toBe(false)
   })
   it('far too tall is refused', async () => {
-    await expect(fitStory(await ad(100, 800))).rejects.toThrow('closer together')
+    await expect(fitStory(await ad(100, 560, 200))).rejects.toThrow('closer together')
+  })
+})
+
+describe('a short line under the product (bottom 35%)', () => {
+  const withLine = (headline: number, line: number) =>
+    sharp(Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="${W}" height="${H}" fill="#F1E9DC"/>` +
+      `<rect x="90" y="${headline}" width="360" height="60" fill="#111"/><rect x="160" y="${line}" width="220" height="40" fill="#111"/></svg>`
+    )).png().toBuffer()
+  it('is fine where it is: nothing moves', async () => {
+    expect((await fitStory(await withLine(150, 680))).moved).toBe(false) // line at 71%
+  })
+  it('stays put when the headline is moved', async () => {
+    const r = await fitStory(await withLine(60, 680)) // headline in the top 14%
+    expect(r.moved).toBe(true)
+    const { data, info } = await sharp(r.scene).greyscale().raw().toBuffer({ resolveWithObject: true })
+    const dark = (y: number) => data[(y * W + W / 2) * info.channels] < 150
+    expect(dark(700)).toBe(true) // the line, same rows
+    expect(dark(670)).toBe(false)
+    const rows = [...Array(H).keys()].filter(dark)
+    expect(rows[0] / H).toBeGreaterThanOrEqual(0.14)
   })
 })
 

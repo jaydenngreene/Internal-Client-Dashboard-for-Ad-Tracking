@@ -1,7 +1,7 @@
 // Creative testing, Step 3 naming (2026-12-11). Names carry no spaces or
-// symbols: words are joined by underscores, because the ad name is both the
-// UTM value (utm_content={{ad.name}}) and the Concept ID. Never rename after
-// launch.
+// symbols: words are joined by underscores, because the ad name is the
+// Concept ID. The UTM template tags ads by id (utm_content={{ad.id}},
+// metaBuilder.ts STANDARD_URL_TAGS), not by name. Never rename after launch.
 
 export const AUDIENCES = ['COLD', 'RT_ATC', 'RT_VC', 'RT_WEB', 'RT_VV', 'RT_ENG', 'RT_CUST'] as const
 export type Audience = (typeof AUDIENCES)[number]

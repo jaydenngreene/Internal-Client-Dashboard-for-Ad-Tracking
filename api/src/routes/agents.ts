@@ -230,15 +230,21 @@ export async function agentRoutes(app: FastifyInstance) {
   await creativeAgentRoutes(app)
 
   app.get('/clients', async (_req, reply) => {
-    const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean }>(
+    const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean; page_names: string[] | null; page_id: string | null }>(
       `SELECT c.id, c.name, c.timezone,
-              COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel
+              COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel,
+              c.ad_page_names AS page_names, NULLIF(TRIM(cs.page_id), '') AS page_id
        FROM clients c
        LEFT JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+       LEFT JOIN creative_settings cs ON cs.client_id = c.id
        WHERE NOT c.is_demo
        ORDER BY c.name`
     )
-    return reply.send(rows)
+    // ad_pages: the Facebook pages this client's ads run under. The competitor
+    // agent never picks an ad from any client's page (match pageID, then name).
+    return reply.send(
+      rows.map(({ page_names, page_id, ...c }) => ({ ...c, ad_pages: { ids: page_id ? [page_id] : [], names: page_names ?? [] } }))
+    )
   })
 
   // Everything a morning brief needs for one client, as raw numbers.

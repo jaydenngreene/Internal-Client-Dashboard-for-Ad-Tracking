@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { assertDbTimezone, db } from '../db'
+import { wholePurchases } from '../lib/metrics/roas'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
@@ -78,7 +79,8 @@ function adRow(e: Parameters<typeof revenueOf>[0], liveMeta: LiveMeta | null) {
     adsetId: e.adsetId,
     spend: round(e.spend),
     revenue: round(revenueOf(e)),
-    purchases: round(salesOf(e), 1),
+    // Whole purchases (2026-12-14): blended model credit is rounded, never 2.4 sales.
+    purchases: wholePurchases(salesOf(e)),
     roas: nullableRound(roasOf(e)),
     costPerPurchase: nullableRound(cpaOf(e)),
     impressions: e.impressions,
@@ -335,7 +337,7 @@ export async function agentRoutes(app: FastifyInstance) {
       // True = no ad spend in the 7 days: Kado won't post a brief for this client.
       skipBrief: !spending,
       notes: [
-        'Revenue and ROAS are blended (store revenue / ad spend). Ad-level revenue and purchases are scaled to match store totals.',
+        'Account ROAS is MER (store revenue / ad spend, custom costs not included). Ad-level revenue is still the scaled (blended) estimate until the rulebook lands; say Kado ROAS only for decision numbers. Purchases are whole numbers.',
         'yesterday.previous is the day before; last7Days.previous is the 7 days before that.',
         'An ad with little spend has not been tested; do not call it a loser.',
       ],

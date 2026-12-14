@@ -1,4 +1,7 @@
 import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
+import { getAccountDecisionTotals } from '../lib/metrics/adStats'
+import { getAdSpend } from '../lib/metrics/spend'
+import { makeWindow } from '../lib/metrics/windows'
 import { revenueSql } from '../lib/metrics/storeRevenue'
 import { addDays, etToday, monthEnd as etMonthEnd, monthStart as etMonthStart } from '../lib/metrics/etDate'
 import { FastifyInstance } from 'fastify'
@@ -364,7 +367,7 @@ export async function reportRoutes(app: FastifyInstance) {
       const clientId = req.params.id
       const { from, to } = defaultRange(req.query.from, req.query.to)
 
-      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay] = await Promise.all([
+      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay, decision, adSpend] = await Promise.all([
         getOverviewSummary(clientId, from, to),
         db.query<MarginConfig>(
           `SELECT cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
@@ -414,6 +417,10 @@ export async function reportRoutes(app: FastifyInstance) {
            GROUP BY p.purchased_at::date`,
           [clientId, from, to]
         ),
+        // The three ROAS names (2026-12-14): Kado ROAS from decision
+        // attribution; MER on ad spend only (custom costs are not ad spend).
+        getAccountDecisionTotals(clientId, makeWindow(from, to)),
+        getAdSpend(clientId, makeWindow(from, to)),
       ])
 
       const {
@@ -475,6 +482,11 @@ export async function reportRoutes(app: FastifyInstance) {
         attributedSales,
         attributionRate,
         series,
+        adSpend,
+        mer: adSpend > 0 ? revenue / adSpend : null,
+        kadoRevenue: decision.kadoRevenue,
+        kadoPurchases: decision.kadoPurchases,
+        kadoRoas: adSpend > 0 ? decision.kadoRevenue / adSpend : null,
       })
     }
   )

@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { ROAS_LABEL } from '../../lib/metrics/roas'
 import { sendAlert } from '../../lib/alerts'
 import { getPaceReport } from '../../lib/pace'
 import { addDays, todayIn } from '../../lib/recommendations/performance'
@@ -82,7 +83,7 @@ export async function evaluatePaceAlerts(client: { id: string; name: string }): 
       title: 'Profit pacing negative',
       message:
         `${client.name}'s profit is on pace for ${money(cur.projected.profit)} this month after ad spend and margins ` +
-        `(${money(cur.projected.revenue)} revenue on ${money(cur.projected.spend)} spend, blended ROAS ${cur.projectedBlendedRoas?.toFixed(2) ?? 'n/a'}x), ${left}.`,
+        `(${money(cur.projected.revenue)} revenue on ${money(cur.projected.spend)} spend, ${ROAS_LABEL.mer} ${cur.projectedBlendedRoas?.toFixed(2) ?? 'n/a'}x), ${left}.`,
     })
   }
   return alerts

@@ -1,4 +1,5 @@
 import { EntityPerf, revenueOf, roasOf, cpaOf, salesOf } from './performance'
+import { formatPurchases } from '../metrics/roas'
 import { RULES, type BudgetVerdict, type PairVerdict } from './rules'
 import type { ClientTarget } from './targets'
 
@@ -77,7 +78,7 @@ export function pauseReason(e: CardEvidence, v: { recentRoas: number }, target: 
   const expected = target.targetCpa !== null && target.targetCpa > 0 ? e.long.spend / target.targetCpa : null
   const lead =
     `Well under target on 14 and 7 days, and ${keepRead(v.recentRoas, target)}.` +
-    (expected !== null ? ` $${e.long.spend.toFixed(0)} spent, ${salesOf(e.long).toFixed(1)} sales vs ${expected.toFixed(0)} at target.` : '')
+    (expected !== null ? ` $${e.long.spend.toFixed(0)} spent, ${formatPurchases(salesOf(e.long))} vs ${expected.toFixed(0)} at target.` : '')
   return [`${e.name}: ${lead}`, ...statLines(e, target)].join('\n')
 }
 

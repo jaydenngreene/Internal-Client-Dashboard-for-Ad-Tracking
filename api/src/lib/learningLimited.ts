@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { ROAS_LABEL } from './metrics/roas'
 import { metaGraph } from './creativeTesting/metaBuilder'
 import { executeBudgetStep, getFacebookBudget } from './adBudget'
 import { Actor, recordBudgetChange } from './budgetChanges'
@@ -67,7 +68,7 @@ export function atTarget(a: LimitedAdset, t: Pick<ClientTarget, 'targetRoas' | '
 }
 
 function targetText(a: LimitedAdset, t: Pick<ClientTarget, 'targetRoas' | 'targetCpa'>): string {
-  if (a.event === 'purchase' && t.targetRoas) return `${a.spend > 0 ? (a.value / a.spend).toFixed(2) : '0.00'}x ROAS vs your ${t.targetRoas.toFixed(2)}x target`
+  if (a.event === 'purchase' && t.targetRoas) return `${a.spend > 0 ? (a.value / a.spend).toFixed(2) : '0.00'}x ${ROAS_LABEL.meta} vs your ${t.targetRoas.toFixed(2)}x target`
   const cpa = cpaOf(a)
   const [one] = CONVERSION_WORD[a.event]
   return t.targetCpa !== null ? `${cpa !== null ? money(cpa) : 'no'} per ${one} vs your ${money(t.targetCpa)} target` : 'no target set'
@@ -98,7 +99,7 @@ export function suggestFix(a: LimitedAdset, t: Pick<ClientTarget, 'targetRoas' |
 function statsLine(a: LimitedAdset): string {
   const [one, plural] = CONVERSION_WORD[a.event]
   const cpa = cpaOf(a)
-  const roas = a.event === 'purchase' && a.spend > 0 && a.conversions > 0 ? `, ${(a.value / a.spend).toFixed(2)}x ROAS` : ''
+  const roas = a.event === 'purchase' && a.spend > 0 && a.conversions > 0 ? `, ${(a.value / a.spend).toFixed(2)}x ${ROAS_LABEL.meta}` : ''
   const need = cpa !== null ? ` At ${money(cpa)} each, ${WEEKLY_GOAL} a week is about ${money((cpa * WEEKLY_GOAL) / 7)}/day.` : ''
   return (
     `Limited ${a.days} days. Last 7 days: ${money(a.spend)} spend, ${a.conversions} ${a.conversions === 1 ? one : plural}` +

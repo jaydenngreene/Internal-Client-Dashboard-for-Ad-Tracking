@@ -62,3 +62,10 @@ describe('revenue grep guard', () => {
     expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
   })
 })
+
+describe('whole purchases grep guard', () => {
+  it('no fractional purchase or sale counts in Slack text', () => {
+    const bad = sourceLines().filter(({ text }) => /toFixed\([1-9]\)\}\s*(sales?|purchases?|orders?)\b/.test(text))
+    expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
+  })
+})

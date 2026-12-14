@@ -51,7 +51,8 @@ interface FacebookInsightRow {
   video_p75_watched_actions?: FacebookActionValue[]
   video_p100_watched_actions?: FacebookActionValue[]
   // Meta's own reported purchases (count) and purchase value, per its
-  // attribution setting (default 7-day click / 1-day view).
+  // window. Since 2026-12-14 Kado always asks for 7-day click + 1-day view
+  // (action_attribution_windows), not each ad set's own setting.
   actions?: FacebookActionValue[]
   action_values?: FacebookActionValue[]
 }

@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { ROAS_LABEL } from '../../lib/metrics/roas'
 import { revenueSql } from '../../lib/metrics/storeRevenue'
 import { addDays, etToday } from '../../lib/metrics/etDate'
 import { sendAlert } from '../../lib/alerts'
@@ -98,7 +99,7 @@ export async function detectAnomalies(): Promise<number> {
       if (todayRoas === null || todayRoas < baselineRoas * ROAS_DROP_THRESHOLD) {
         lines.push({
           key: 'anomaly:roas_drop',
-          text: `ROAS dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`,
+          text: `${ROAS_LABEL.mer} dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`,
         })
       }
     }

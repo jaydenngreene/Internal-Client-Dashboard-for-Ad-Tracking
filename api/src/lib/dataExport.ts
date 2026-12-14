@@ -394,7 +394,7 @@ ${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported p
 
 ## Notes for analysis
 
-- Every ROAS in this export is **blended ROAS** (store revenue / ad spend), never the ad platform's own reported ROAS.
+- ROAS names: **MER** = all store revenue / all ad spend (custom costs not included). **Kado ROAS** = revenue Kado traced to an ad (last paid click within 7 days) / its spend. **Meta ROAS** = Meta's own purchase value (7-day click, 1-day view) / spend. Account totals in this export are MER.
 - A **new customer** is an order that was that customer's first ever non-refunded order (matched by email/phone, never exported).
 
 - Platform-reported numbers (e.g. Meta's own purchase counts) usually exceed Kado's traced numbers; store totals in daily.csv are the ground truth.

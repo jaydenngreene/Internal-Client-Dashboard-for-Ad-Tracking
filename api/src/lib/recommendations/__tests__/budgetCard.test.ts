@@ -27,7 +27,7 @@ describe('budget cards', () => {
   })
   it('a pause card says how many sales the spend should have brought', () => {
     const s = pauseReason(ev({ long: p(400, 400, 5), recent: p(200, 180, 2), ads: [], tired: [], isAd: true }), { recentRoas: 0.9 }, t)
-    expect(s).toContain('$400 spent, 5.0 sales vs 20 at target.')
+    expect(s).toContain('$400 spent, 5 purchases vs 20 at target.')
     expect(s).toContain('under 2.50x')
     expect(s).not.toContain('fatigue')
     expect(s).not.toContain('Top ad')

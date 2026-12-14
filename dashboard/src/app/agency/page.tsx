@@ -34,7 +34,7 @@ function TotalClientRevenueCard({ since }: { since: AgencySinceGcg }) {
           <p className="mt-1 text-3xl font-semibold tabular-nums text-chart-1">{formatCurrency(since.revenue)}</p>
         </div>
         <div>
-          <p className="text-xs font-medium text-muted-foreground">ROAS</p>
+          <p className="text-xs font-medium text-muted-foreground">MER (gross sales)</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums">{formatRoas(since.roas ?? null)}</p>
         </div>
       </CardContent>
@@ -58,7 +58,7 @@ export default function AgencyOverviewPage() {
     { key: "cost", label: "Ad Spend", align: "right" },
     { key: "revenue", label: "Revenue", align: "right" },
     { key: "profit", label: "Profit", align: "right" },
-    { key: "roas", label: "Blended ROAS", align: "right" },
+    { key: "roas", label: "MER", align: "right" },
     { key: "roi", label: "ROI", align: "right" },
   ];
 

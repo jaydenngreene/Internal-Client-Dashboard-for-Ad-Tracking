@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { ROAS_LABEL } from './metrics/roas'
 import { clientMention } from './slackChannels'
 import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
@@ -176,7 +177,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   t.push('*Last 7 days vs the 7 days before*')
   t.push(`• Revenue: *${money(w.totals.revenue)}*${delta(week.change.revenue)}`)
   t.push(`• Profit (after ad spend + margins): *${money(w.totals.profit)}*${delta(week.change.profit)}`)
-  t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}  ·  Blended ROAS: *${roasX(w.blendedRoas)}* (was ${roasX(pw.blendedRoas)})`)
+  t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}  ·  ${ROAS_LABEL.mer}: *${roasX(w.blendedRoas)}* (was ${roasX(pw.blendedRoas)})`)
   t.push(`• Orders: ${count(w.totals.orders)}${delta(week.change.orders)}  ·  AOV: ${aov(w) !== null ? money(aov(w)!) : 'n/a'}`)
   t.push(`• New customers: ${count(w.totals.newCustomers)}${delta(week.change.newCustomers)}  ·  Returning: ${count(w.totals.returningCustomers)}${delta(week.change.returningCustomers)}`)
   const pct1 = (v: number | null) => (v === null ? 'n/a' : `${v.toFixed(v < 10 ? 2 : 0)}%`)
@@ -207,7 +208,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     t.push('')
     t.push(`*${monthName(monthStart)} so far* (${m.completeDays} of ${m.days} days)`)
     t.push(`• Revenue ${money(m.totals.revenue)} so far, on pace for *${money(mProj.revenue)}*  ·  per day vs last month${delta(month.change.revenue)}`)
-    t.push(`• Profit on pace for *${money(mProj.profit)}*  ·  Blended ROAS on pace for ${roasX(m.projectedBlendedRoas)}`)
+    t.push(`• Profit on pace for *${money(mProj.profit)}*  ·  ${ROAS_LABEL.mer} on pace for ${roasX(m.projectedBlendedRoas)}`)
     if (month.goal) {
       const g = month.goal
       t.push(
@@ -357,7 +358,7 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
   const rt: string[] = []
   rt.push(`_${shortDate(from)} to ${shortDate(to)} vs ${monthName(rp.from)}, per day_`)
   rt.push(`• Revenue *${money(r.totals.revenue)}*${delta(recap.change.revenue)}  ·  Profit *${money(r.totals.profit)}*${delta(recap.change.profit)}`)
-  rt.push(`• Spend ${money(r.totals.spend)}  ·  Blended ROAS ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
+  rt.push(`• Spend ${money(r.totals.spend)}  ·  ${ROAS_LABEL.mer} ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
   rt.push(`• Orders ${count(r.totals.orders)}  ·  New ${count(r.totals.newCustomers)}  ·  Returning ${count(r.totals.returningCustomers)}`)
   if (r.revenueGoal) rt.push(`• Goal ${money(r.revenueGoal)}: ${r.totals.revenue >= r.revenueGoal ? '✅ hit' : '❌ missed'} (${((r.totals.revenue / r.revenueGoal) * 100).toFixed(0)}%)`)
   if (dashboard) rt.push('', `<${dashboard}/overview|Open in Kado>`)

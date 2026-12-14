@@ -190,7 +190,7 @@ export function FullReportClient({ clientId }: { clientId: string }) {
               value={formatCurrency(overview.data.profit)}
               tone={overview.data.profit >= 0 ? "positive" : "negative"}
             />
-            <StatTile label="Blended ROAS" value={formatRoas(overview.data.blendedRoas)} />
+            <StatTile label="MER" value={formatRoas((overview.data as { mer?: number | null }).mer ?? overview.data.blendedRoas)} />
             <StatTile label="ROI" value={formatPercent(overview.data.roi)} />
             <StatTile label="Attribution Rate" value={formatPercent(overview.data.attributionRate)} />
           </div>

@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { ROAS_LABEL } from './metrics/roas'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
@@ -223,18 +224,18 @@ export async function buildDailyBrief(
     fields: [
       field('Sales', `${money(y.totals.revenue)} · ${orders(y.totals.orders)}`, arrow(dayPace.change.revenue)),
       field('Ad spend', money(y.totals.spend), arrow(dayPace.change.spend)),
-      field('ROAS', roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
+      field(ROAS_LABEL.mer, roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
       field(profitLabel, money(y.totals.profit), arrow(dayPace.change.profit)),
     ],
   })
-  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${roasX(w.blendedRoas)} ROAS (was ${roasX(wb.blendedRoas)})`
+  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${ROAS_LABEL.mer} ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`
   const g = monthPace.goal
   const monthText =
-    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${roasX(m.blendedRoas)} ROAS` +
+    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${ROAS_LABEL.mer} ${roasX(m.blendedRoas)}` +
     (g ? ` · ${Math.round(g.pctOfGoal)}% of the ${money(g.monthly)} goal, ${g.status.replace('_', ' ')}` : '')
   blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}`))
   text.push(
-    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${roasX(y.blendedRoas)} ROAS, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
+    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${ROAS_LABEL.mer} ${roasX(y.blendedRoas)}, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
     `Last 7 days: ${weekText}`,
     `Month so far: ${monthText}`,
     ''

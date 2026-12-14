@@ -41,3 +41,12 @@ describe('story content fits the safe zone', () => {
     await expect(fitStory(await ad(100, 800))).rejects.toThrow('closer together')
   })
 })
+
+describe('story layout (headline and product only)', () => {
+  it("gives Kado's own story layout a product space over the minimum, inside the safe zone", async () => {
+    const { DEFAULT_LAYOUT, STORY_MIN_PRODUCT_H, boxInsideSafeZone } = await import('../creativeTesting/composer')
+    const p = DEFAULT_LAYOUT.story.product
+    expect(p.h).toBeGreaterThanOrEqual(STORY_MIN_PRODUCT_H)
+    expect(boxInsideSafeZone(p, 'story')).toBe(true)
+  })
+})

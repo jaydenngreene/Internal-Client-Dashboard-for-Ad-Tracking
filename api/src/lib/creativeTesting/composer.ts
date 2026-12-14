@@ -21,14 +21,22 @@ export const CANVAS: Record<Placement, { w: number; h: number }> = {
 export interface Box { x: number; y: number; w: number; h: number }
 
 /**
+ * Smallest story product space, as a share of the height (2026-12-13, Jayden:
+ * the product came out tiny under a headline, button and trust lines). The
+ * story ad carries the headline only, so the product can fill most of the
+ * band between the top 14% and the bottom 35%.
+ */
+export const STORY_MIN_PRODUCT_H = 0.27
+
+/**
  * Where the headline and product go by default. Story keeps both out of the
  * top 14% and bottom 35%, where Instagram and Facebook cover the image.
  */
 export const DEFAULT_LAYOUT: Record<Placement, { text: Box; product: Box }> = {
   feed: { text: { x: 0.07, y: 0.05, w: 0.86, h: 0.22 }, product: { x: 0.1, y: 0.31, w: 0.8, h: 0.63 } },
   story: {
-    text: { x: 0.07, y: STORY_SAFE_ZONE.top + 0.01, w: 0.86, h: 0.15 },
-    product: { x: 0.1, y: STORY_SAFE_ZONE.top + 0.18, w: 0.8, h: 1 - STORY_SAFE_ZONE.bottom - (STORY_SAFE_ZONE.top + 0.18) - 0.01 },
+    text: { x: 0.07, y: STORY_SAFE_ZONE.top + 0.01, w: 0.86, h: 0.12 },
+    product: { x: 0.08, y: STORY_SAFE_ZONE.top + 0.15, w: 0.84, h: 1 - STORY_SAFE_ZONE.bottom - (STORY_SAFE_ZONE.top + 0.15) - 0.01 },
   },
 }
 

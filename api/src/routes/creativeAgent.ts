@@ -13,7 +13,7 @@ import { CompetitorPost, postCompetitorIdeas, postedAds, recordDropped, DroppedA
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
-import { Box, checkCutout, compose, metadataProblems, Placement, removePlainBackground } from '../lib/creativeTesting/composer'
+import { Box, checkCutout, compose, metadataProblems, Placement, removePlainBackground, STORY_MIN_PRODUCT_H } from '../lib/creativeTesting/composer'
 import { checkImageSize } from '../lib/creativeTesting/imageChecks'
 import { fitStory } from '../lib/creativeTesting/storyFit'
 import sharp from 'sharp'
@@ -340,10 +340,15 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         }
       }
       if (textMode === 'scene') {
-        // The approved words only: the headline plus the extra lines approved with the copy.
-        const expected = [concept.on_image_headline, ...(concept.on_image_extra ?? [])]
-        for (const [p, words] of [['feed', b.feed_words!], ['story', b.story_words!]] as const) {
-          for (const problem of compareAdText(expected, words)) errors.push(`${p} ad text: ${problem}. Regenerate it.`)
+        // The approved words only. Feed: the headline plus the extra lines
+        // approved with the copy. Story (2026-12-13, Jayden): the headline
+        // only, so the product gets the room. Meta adds its own Shop Now
+        // button there, and the extra lines stay on the feed and in the text.
+        const feedExpected = [concept.on_image_headline, ...(concept.on_image_extra ?? [])]
+        for (const [p, expected, words] of [['feed', feedExpected, b.feed_words!], ['story', [concept.on_image_headline], b.story_words!]] as const) {
+          for (const problem of compareAdText([...expected], words)) {
+            errors.push(`${p} ad text: ${problem}.${p === 'story' ? ' The story ad has the headline only: no button, domain or extra lines.' : ''} Regenerate it.`)
+          }
         }
       }
       for (const [p, buf] of [['feed', feedScene], ['story', storyScene]] as const) {
@@ -360,6 +365,11 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       // Words and button a little outside the safe zone: moved by Kado, not regenerated.
       const fit = textMode === 'scene' ? await fitStory(storyScene) : null
       const storyBox = fit && b.story_product_box ? fit.mapBox(b.story_product_box) : b.story_product_box
+      if (textMode === 'scene' && storyBox && storyBox.h < STORY_MIN_PRODUCT_H) {
+        return reply.code(422).send({
+          errors: [`story product space is ${Math.round(storyBox.h * 100)}% of the height; it needs at least ${Math.round(STORY_MIN_PRODUCT_H * 100)}%. Regenerate the story with a smaller headline right under the top 14% and the empty product space filling the rest down to 65%.`],
+        })
+      }
 
       const out: Record<Placement, string> = { feed: '', story: '' }
       for (const p of ['feed', 'story'] as const) {

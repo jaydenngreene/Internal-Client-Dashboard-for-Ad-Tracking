@@ -2,7 +2,7 @@ import { db } from '../../db'
 import { sendAlert } from '../../lib/alerts'
 import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
-import { deliverClientMessage, getSlackConfig, sendWeeklyUpdate } from '../../lib/slackUpdates'
+import { deliverClientMessage, getSlackConfig, sendMonthlyRecap, sendWeeklyUpdate } from '../../lib/slackUpdates'
 import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 import { hasSpend } from '../../lib/liveAds'
@@ -10,6 +10,7 @@ import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
 
 // 8am (each client's own timezone) Slack runner, checked hourly (2026-12-08):
 //   - Mondays: weekly update (team message + client-ready message).
+//   - The 1st: last calendar month recap (team message + client-ready message).
 //   - Every day: alerts. Goal hit, record day / record week and new winning
 //     ad go to the team AND get a plain-language client version (see
 //     deliverClientMessage). Spend runaway (vs the monthly ad budget) is team
@@ -193,6 +194,19 @@ export async function runSlackUpdates(): Promise<number> {
           sent++
         } catch (err) {
           await release(client.id, 'weekly_update', today) // retry next hour? no: 8am only; logged
+          throw err
+        }
+      }
+
+      // The 1st: last calendar month's recap, if it had ad spend.
+      const monthStart = `${today.slice(0, 7)}-01`
+      const lastMonthStart = `${addDays(monthStart, -1).slice(0, 7)}-01`
+      if (today === monthStart && cfg.teamUrl && (await hasSpend(client.id, lastMonthStart, addDays(monthStart, -1))) && (await claim(client.id, 'monthly_recap', monthStart, 'monthly recap'))) {
+        try {
+          await sendMonthlyRecap(client.id)
+          sent++
+        } catch (err) {
+          await release(client.id, 'monthly_recap', monthStart)
           throw err
         }
       }

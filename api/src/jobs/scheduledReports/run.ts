@@ -14,11 +14,18 @@ interface ScheduledClient {
 }
 
 // Report period vs the periods before it, plus this calendar month's pace
-// (and the monthly revenue goal, if one is set). Never blocks the email.
-async function paceLinesFor(client: ScheduledClient, from: string, to: string): Promise<string[]> {
+// (and the monthly revenue goal, if one is set). Monthly reports cover a whole
+// calendar month, so they compare it with the month before instead. Never
+// blocks the email.
+async function paceLinesFor(client: ScheduledClient, from: string, to: string, frequency: 'weekly' | 'monthly'): Promise<string[]> {
   try {
     const fmt = (n: number) =>
       new Intl.NumberFormat('en-US', { style: 'currency', currency: client.currency || 'USD', maximumFractionDigits: 0 }).format(n)
+    if (frequency === 'monthly') {
+      const m = await getPaceReport(client.id, from, to, 'months')
+      const lines = paceSummaryLines(m, fmt)
+      return [lines[0], ...(m.goal ? [lines[lines.length - 1]] : []), ...lines.slice(1, 3)].map((l) => l.replace(/^This month/, 'Last month').replace(/for this month/, 'for last month'))
+    }
     const period = await getPaceReport(client.id, from, to, 'days')
     const lines = paceSummaryLines(period, fmt).slice(1, 3) // change vs previous + trend
     const today = todayIn(client.timezone)
@@ -69,7 +76,7 @@ async function sendReportsFor(frequency: 'weekly' | 'monthly', from: string, to:
         leads: summary.leads,
         sales: summary.sales,
         currency: client.currency,
-        paceLines: await paceLinesFor(client, from, to),
+        paceLines: await paceLinesFor(client, from, to, frequency),
       })
       sent++
     } catch (err) {
@@ -87,10 +94,15 @@ export async function sendWeeklyReports(): Promise<number> {
   return sendReportsFor('weekly', isoDate(from), isoDate(to))
 }
 
+/** The calendar month before `today` (2026-12-14, Jayden): on Mar 1 that's Feb 1 to Feb 28. */
+export function lastCalendarMonth(today: Date = new Date()): { from: string; to: string } {
+  const to = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0)) // day 0 = last day of the month before
+  const from = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), 1))
+  return { from: isoDate(from), to: isoDate(to) }
+}
+
+// Sent on the 1st (lib/scheduler.ts), so it covers the month that just ended.
 export async function sendMonthlyReports(): Promise<number> {
-  const to = new Date()
-  to.setUTCDate(to.getUTCDate() - 1)
-  const from = new Date(to)
-  from.setUTCDate(from.getUTCDate() - 29) // trailing 30 days, matches every other report's default window
-  return sendReportsFor('monthly', isoDate(from), isoDate(to))
+  const { from, to } = lastCalendarMonth()
+  return sendReportsFor('monthly', from, to)
 }

@@ -4,8 +4,10 @@ import { db } from '../db'
 import { todayIn } from '../lib/recommendations/performance'
 import {
   AngleInput, BatchAdInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
-  saveBatch, saveRedo, topSellers, upsertAngles, validateAngle,
+  saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
 } from '../lib/creativeTesting/store'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
@@ -114,6 +116,18 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     }
     await upsertAngles(req.params.id, angles)
     return reply.send({ saved: angles.length, angles: await listAngles(req.params.id) })
+  })
+
+  // Add proof to an angle already in the bank (a review quote, a Kado number,
+  // a competitor ad, a trend). Reviewer names: first name + last initial at most.
+  app.post<{ Params: { id: string; angleId: string }; Body: { evidence?: Evidence[] } }>('/clients/:id/creative/angles/:angleId/evidence', async (req, reply) => {
+    if (!UUID_RE.test(req.params.angleId)) return reply.code(404).send({ error: 'Angle not found' })
+    const ev = req.body?.evidence
+    if (!Array.isArray(ev) || ev.length === 0) return reply.code(400).send({ error: 'evidence: 1 to 20 required' })
+    const e = validateEvidence(ev, 'evidence')
+    if (e) return reply.code(400).send({ error: e })
+    if (!(await addAngleEvidence(req.params.id, req.params.angleId, ev))) return reply.code(404).send({ error: 'Angle not found' })
+    return reply.send({ saved: ev.length })
   })
 
   // Submit a weekly batch. ?dryRun=1 runs every check and saves nothing.

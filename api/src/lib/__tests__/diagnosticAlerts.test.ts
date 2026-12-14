@@ -217,6 +217,26 @@ describe('warm monitor', () => {
     expect(warmIssues(rows, st, TODAY, ecom).map((i) => i.rule)).toEqual(['warm_share'])
   })
 
+  it('counts an Advantage+ audience ad set as cold, even one called Retargeting', () => {
+    // Kado stores uses_custom_audience false when Advantage+ audience is on.
+    const rows = days(w.last7.from, w.last7.to, { campaign_id: 'c1', campaign_name: 'Brand_RT', adset_id: 'a1', adset_name: 'Retargeting', spend: 100 })
+    const st = [status({ entity_id: 'a1', name: 'Retargeting', campaign_id: 'c1', campaign_name: 'Brand_RT', uses_custom_audience: false })]
+    expect(warmIssues(rows, st, TODAY, ecom)).toHaveLength(0)
+  })
+
+  it('judges warm per ad set, not for the whole campaign', () => {
+    const rows = [
+      ...days(w.last7.from, w.last7.to, { campaign_id: 'c1', campaign_name: 'Main', adset_id: 'a1', spend: 80 }),
+      ...days(w.last7.from, w.last7.to, { campaign_id: 'c1', campaign_name: 'Main', adset_id: 'a2', spend: 20 }),
+    ]
+    const st = [
+      status({ entity_id: 'a1', campaign_id: 'c1', uses_custom_audience: false }),
+      status({ entity_id: 'a2', campaign_id: 'c1', uses_custom_audience: true }),
+    ]
+    // 20% warm: inside 5-30% for ecommerce, so no warm share alert.
+    expect(warmIssues(rows, st, TODAY, ecom).filter((i) => i.rule === 'warm_share')).toHaveLength(0)
+  })
+
   it('flags warm frequency 5+', () => {
     const rows = [...cold({ spend: 85 }), ...warm({ spend: 15 })]
     const st = [status({ level: 'campaign', entity_id: 'w1', name: 'RT_Site_Visitors', frequency_7d: 6.2 })]

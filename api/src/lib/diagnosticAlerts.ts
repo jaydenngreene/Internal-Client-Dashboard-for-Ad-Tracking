@@ -319,18 +319,29 @@ export function hookRateIssues(rows: DayRow[], today: string): DiagIssue[] {
 export function warmIssues(rows: DayRow[], status: StatusRow[], today: string, profile: TestingProfile): DiagIssue[] {
   const w = windows(today)
   const meta = rows.filter((r) => isMeta(r) && inRange(r.date, w.last7.from, w.last7.to))
-  // A campaign is warm by name, or when any of its ad sets targets custom audiences.
-  const audienceWarm = new Set(status.filter((s) => s.level === 'adset' && s.uses_custom_audience && s.campaign_id).map((s) => s.campaign_id!))
-  const isWarm = (campaignId: string | null, name: string | null) => isWarmName(name) || (!!campaignId && audienceWarm.has(campaignId))
+  // Warm is judged per ad set (2026-12-14): one that Meta has to keep inside
+  // warm custom audiences (Advantage+ audience off). With Advantage+ audience
+  // on, its audiences are only suggestions, so it counts as cold whatever it's
+  // called. Ad sets Kado has no targeting for (paused, older spend) go by
+  // their name or the campaign's.
+  const known = new Map(
+    status.filter((s) => s.level === 'adset' && s.uses_custom_audience !== null).map((s) => [s.entity_id, s.uses_custom_audience as boolean])
+  )
+  const adsetWarm = (adsetId: string | null, adsetName: string | null, campaignName: string | null) =>
+    adsetId && known.has(adsetId) ? known.get(adsetId)! : isWarmName(adsetName) || isWarmName(campaignName)
   const ev = profile.conversion
   const [one, plural] = CONVERSION_WORD[ev]
   const warm = emptySum()
   const cold = emptySum()
-  for (const r of meta) addRow(isWarm(r.campaign_id, r.campaign_name) ? warm : cold, r, ev)
+  for (const r of meta) addRow(adsetWarm(r.adset_id, r.adset_name, r.campaign_name) ? warm : cold, r, ev)
   const total = warm.spend + cold.spend
-  const activeWarm = status.some(
-    (s) => s.level === 'adset' && s.effective_status === 'ACTIVE' && isWarm(s.campaign_id, s.campaign_name)
-  )
+  const activeAdsets = status.filter((s) => s.level === 'adset' && s.effective_status === 'ACTIVE')
+  const activeWarm = activeAdsets.some((s) => adsetWarm(s.entity_id, s.name, s.campaign_name))
+  // A campaign is warm when all its active ad sets are, or by name when Kado knows none.
+  const isWarmCampaign = (campaignId: string, name: string | null) => {
+    const sets = activeAdsets.filter((s) => s.campaign_id === campaignId)
+    return sets.length ? sets.every((s) => adsetWarm(s.entity_id, s.name, s.campaign_name)) : isWarmName(name)
+  }
   if (warm.spend <= 0 && !activeWarm) return [] // no warm campaigns: nothing to monitor
   const out: DiagIssue[] = []
 
@@ -358,7 +369,7 @@ export function warmIssues(rows: DayRow[], status: StatusRow[], today: string, p
   // 2. Warm frequency (per warm campaign).
   const spendByCampaign = sumBy(meta, (r) => r.campaign_id, ev)
   for (const s of status) {
-    if (s.level !== 'campaign' || !isWarm(s.entity_id, s.name)) continue
+    if (s.level !== 'campaign' || !isWarmCampaign(s.entity_id, s.name)) continue
     if (s.frequency_7d === null || s.frequency_7d < DIAG.warmFrequency) continue
     if ((spendByCampaign.get(s.entity_id)?.spend ?? 0) < DIAG.warmFrequencyMinSpend) continue
     out.push({

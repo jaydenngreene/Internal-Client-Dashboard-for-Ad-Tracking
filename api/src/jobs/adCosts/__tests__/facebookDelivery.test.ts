@@ -30,6 +30,8 @@ describe('diagnostic fields from Meta', () => {
     expect(targetsWarmAudience({ custom_audiences: [{ id: '2', name: 'Lookalike (US, 1%) - Purchasers' }] })).toBe(false)
     expect(targetsWarmAudience({ custom_audiences: [{ id: '3', name: 'LAL 3% buyers' }] })).toBe(false)
     expect(targetsWarmAudience(undefined)).toBe(false)
+    // Advantage+ audience on: the audiences are only suggestions.
+    expect(targetsWarmAudience({ custom_audiences: [{ id: '1', name: 'Website visitors 30d' }], targeting_automation: { advantage_audience: 1 } })).toBe(false)
   })
 
   it('Learning Limited is FAIL', () => {

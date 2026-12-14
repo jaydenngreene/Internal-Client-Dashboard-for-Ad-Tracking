@@ -674,9 +674,15 @@ export interface DeliveryStatusRow {
 }
 
 // Lookalikes are listed under custom_audiences too, but they're cold
-// prospecting. Meta names them "Lookalike (US, 1%) - ...".
+// prospecting. Meta names them "Lookalike (US, 1%) - ...". With Advantage+
+// audience on, the listed audiences are only suggestions: Meta goes past them
+// to anyone, so the ad set isn't held to warm people (2026-12-14, Jayden).
 const LOOKALIKE_RE = /lookalike|(^|[^a-z0-9])(lal|lla)([^a-z0-9]|$)/i
-export function targetsWarmAudience(targeting?: { custom_audiences?: { id?: string; name?: string }[] }): boolean {
+export function targetsWarmAudience(targeting?: {
+  custom_audiences?: { id?: string; name?: string }[]
+  targeting_automation?: { advantage_audience?: number }
+}): boolean {
+  if (Number(targeting?.targeting_automation?.advantage_audience) === 1) return false
   return (targeting?.custom_audiences ?? []).some((a) => !LOOKALIKE_RE.test(a.name ?? ''))
 }
 

@@ -17,12 +17,22 @@ import { defaultAttributionModelForNiche } from '../lib/attributionDefaults'
 const NICHES = ['ecommerce', 'call', 'lead_gen', 'saas', 'info_product', 'other']
 const CLIENT_NAME_MAX_LENGTH = 200
 
-async function upsertIntegration(clientId: string, platform: string, config: Record<string, unknown>) {
+// merge: keep saved keys the caller didn't send (jsonb ||, incoming wins).
+// The alerts row also holds keys Kado writes itself (the Slack channel ids
+// and welcome markers from lib/slackChannels.ts), which the Alerts form never
+// sends; replacing the whole config used to wipe them.
+export async function upsertIntegration(
+  clientId: string,
+  platform: string,
+  config: Record<string, unknown>,
+  opts: { merge?: boolean } = {}
+) {
+  const set = opts.merge ? 'client_integrations.config || EXCLUDED.config' : 'EXCLUDED.config'
   const { rows } = await db.query(
     `INSERT INTO client_integrations (client_id, platform, config)
      VALUES ($1, $2, $3)
      ON CONFLICT (client_id, platform)
-     DO UPDATE SET config = EXCLUDED.config
+     DO UPDATE SET config = ${set}
      RETURNING *`,
     [clientId, platform, JSON.stringify(config)]
   )
@@ -690,13 +700,20 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply
       .code(200)
       .send(
-        await upsertIntegration(id, 'alerts', {
-          slack_webhook_url,
-          slack_client_webhook_url,
-          client_auto_send,
-          alert_email,
-          alert_phone,
-        })
+        // All 5 form keys are sent every time ('' when blank), so clearing a
+        // field still clears it under merge; other saved keys are kept.
+        await upsertIntegration(
+          id,
+          'alerts',
+          {
+            slack_webhook_url: slack_webhook_url ?? '',
+            slack_client_webhook_url: slack_client_webhook_url ?? '',
+            client_auto_send,
+            alert_email: alert_email ?? '',
+            alert_phone: alert_phone ?? '',
+          },
+          { merge: true }
+        )
       )
   })
 

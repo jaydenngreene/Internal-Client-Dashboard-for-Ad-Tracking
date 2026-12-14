@@ -49,7 +49,7 @@ export const WARM_SHARE: Record<BusinessType, { min: number; max: number }> = {
   other: { min: 0.05, max: 0.3 },
 }
 
-export type DiagRule = 'fatigue' | 'cpm_jump' | 'learning_limited' | 'weak_hook' | 'warm_share' | 'warm_frequency' | 'warm_vs_cold'
+export type DiagRule = 'fatigue' | 'cpm_jump' | 'learning_limited' | 'weak_hook' | 'warm_share' | 'warm_frequency' | 'warm_vs_cold' | 'warm_not_locked'
 
 export interface DiagIssue {
   rule: DiagRule
@@ -418,6 +418,37 @@ export function warmIssues(rows: DayRow[], status: StatusRow[], today: string, p
   return out
 }
 
+/**
+ * Weekly heads-up (2026-12-14, Jayden): active ad sets named as retargeting
+ * (or in a retargeting campaign) that Meta isn't keeping inside warm custom
+ * audiences: Advantage+ audience or "Advantage custom audience" is on, or
+ * there are no warm custom audiences. Kado counts these as cold.
+ */
+export function warmNotLockedIssues(status: StatusRow[]): DiagIssue[] {
+  const sets = status.filter(
+    (s) =>
+      s.level === 'adset' &&
+      s.effective_status === 'ACTIVE' &&
+      s.uses_custom_audience === false &&
+      !isKadoTestCampaign(s.campaign_name) &&
+      (isWarmName(s.name) || isWarmName(s.campaign_name))
+  )
+  if (sets.length === 0) return []
+  const names = sets.map((s) => label(s.name, s.entity_id)).join(', ')
+  const one = sets.length === 1
+  return [
+    {
+      rule: 'warm_not_locked',
+      key: 'adsets',
+      title: `${one ? 'Retargeting ad set' : 'Retargeting ad sets'} ${names} ${one ? "isn't" : "aren't"} fully warm`,
+      detail: `${names} ${one ? 'is' : 'are'} named for retargeting, but Meta can show ${one ? 'it' : 'them'} to people outside the warm audiences (Advantage+ audience or Advantage custom audience is on), so Kado counts ${one ? 'it' : 'them'} as cold.`,
+      means: 'With Advantage+ audience on, custom audiences are only suggestions and Meta expands past them.',
+      todo:
+        'To lock it to warm: in the ad set\'s Audience, click "Switch to original audience options", keep only the warm custom audiences, and leave "Advantage custom audience" unchecked (this restarts learning). Fine to ignore if you want Meta to expand.',
+    },
+  ]
+}
+
 export function evaluateDiagnostics(rows: DayRow[], status: StatusRow[], today: string, profile: TestingProfile): DiagIssue[] {
   return [
     ...fatigueIssues(rows, status, today, profile),
@@ -425,6 +456,7 @@ export function evaluateDiagnostics(rows: DayRow[], status: StatusRow[], today: 
     ...learningLimitedIssues(status, profile),
     ...hookRateIssues(rows, today),
     ...warmIssues(rows, status, today, profile),
+    ...warmNotLockedIssues(status),
   ]
 }
 

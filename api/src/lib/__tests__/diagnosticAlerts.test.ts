@@ -13,6 +13,7 @@ import {
   learningLimitedIssues,
   StatusRow,
   warmIssues,
+  warmNotLockedIssues,
   windows,
 } from '../diagnosticAlerts'
 import { testingProfile } from '../creativeTesting/businessType'
@@ -266,6 +267,34 @@ describe('warm monitor', () => {
   it('skips warm vs cold when either side is too small', () => {
     const rows = [...cold({ spend: 95, purchases: 1, purchase_value: 300 }), ...warm({ spend: 5, purchases: 0, purchase_value: 0 })]
     expect(warmIssues(rows, [], TODAY, ecom).filter((i) => i.rule === 'warm_vs_cold')).toHaveLength(0)
+  })
+})
+
+describe('retargeting not fully warm', () => {
+  it('names active retargeting ad sets that Meta can expand, once', () => {
+    const out = warmNotLockedIssues([
+      status({ entity_id: 'a', name: 'Retargeting', campaign_name: 'Cold_V1' }),
+      status({ entity_id: 'b', name: 'Retargeting_CT', campaign_name: 'Cold_V1' }),
+      status({ entity_id: 'c', name: 'Broad' }),
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ rule: 'warm_not_locked', key: 'adsets' })
+    expect(out[0].title).toBe('Retargeting ad sets "Retargeting", "Retargeting_CT" aren\'t fully warm')
+  })
+
+  it('skips locked, paused, unknown and Kado test ad sets', () => {
+    expect(
+      warmNotLockedIssues([
+        status({ name: 'Retargeting', uses_custom_audience: true }),
+        status({ name: 'Retargeting', effective_status: 'PAUSED' }),
+        status({ name: 'Retargeting', uses_custom_audience: null }),
+        status({ name: 'T_RT_1', campaign_name: 'TEST_RT_Client' }),
+      ])
+    ).toHaveLength(0)
+  })
+
+  it('counts a retargeting campaign name too', () => {
+    expect(warmNotLockedIssues([status({ name: 'Ad Set 1', campaign_name: 'Retargeting 30d' })])[0].title).toContain("isn't fully warm")
   })
 })
 

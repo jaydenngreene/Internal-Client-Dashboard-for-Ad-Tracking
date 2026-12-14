@@ -681,8 +681,12 @@ const LOOKALIKE_RE = /lookalike|(^|[^a-z0-9])(lal|lla)([^a-z0-9]|$)/i
 export function targetsWarmAudience(targeting?: {
   custom_audiences?: { id?: string; name?: string }[]
   targeting_automation?: { advantage_audience?: number }
+  targeting_relaxation_types?: { custom_audience?: number; lookalike?: number }
 }): boolean {
   if (Number(targeting?.targeting_automation?.advantage_audience) === 1) return false
+  // "Advantage custom audience" checked (2026-12-14): Meta can go past the
+  // custom audiences, so the ad set isn't fully warm.
+  if (Number(targeting?.targeting_relaxation_types?.custom_audience) === 1) return false
   return (targeting?.custom_audiences ?? []).some((a) => !LOOKALIKE_RE.test(a.name ?? ''))
 }
 
@@ -710,7 +714,7 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
     campaign?: { name?: string }
     effective_status?: string
     learning_stage_info?: { status?: string }
-    targeting?: { custom_audiences?: { id?: string; name?: string }[] }
+    targeting?: Parameters<typeof targetsWarmAudience>[0]
   }
   type Insight = {
     campaign_id?: string

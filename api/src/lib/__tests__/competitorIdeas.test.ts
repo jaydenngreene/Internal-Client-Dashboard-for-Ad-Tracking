@@ -167,6 +167,23 @@ describe('the post', () => {
   it('lists videos as links', () => {
     const blocks = videoBlocks([{ brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=1', days_running: 40, copies: 1, primary_text: 'x', headline: '' }]) as any[]
     expect(blocks[1].text.text).toContain('<https://www.facebook.com/ads/library/?id=1|Watch in Ad Library>')
+    expect(blocks[0].text.text).toContain('links and data only')
+    expect(blocks[1].text.text).toContain('*CTA:* _not available_')
+    expect(blocks[1].accessory).toBeUndefined()
+  })
+  it('shows every Apify field it has, with the thumbnail beside it', () => {
+    const v = {
+      brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=1', start_date: '2026-09-01', days_running: 104, copies: 2, primary_text: 'x', headline: 'Heritage',
+      description: 'Shop the drop', cta: 'Shop now', landing_url: 'https://hgcapparel.com/x', platforms: ['FACEBOOK', 'INSTAGRAM'], thumbnail_url: 'https://kado.example/uploads/abc',
+    }
+    const b = (videoBlocks([v]) as any[])[1]
+    for (const line of ['*Started:* 2026-09-01', '*Description:* Shop the drop', '*CTA:* Shop now', '*Landing page:* https://hgcapparel.com/x', '*Platforms:* Facebook, Instagram'])
+      expect(b.text.text).toContain(line)
+    expect(b.accessory).toMatchObject({ type: 'image', image_url: 'https://kado.example/uploads/abc' })
+  })
+  it('checks the video extras', () => {
+    const v = { brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=2092097355002507', days_running: 72, copies: 1, primary_text: 'x', headline: '', thumbnail_url: 'http://x.com/a.jpg', platforms: 'FACEBOOK' }
+    expect(checkPost(post({ ideas: [], videos: [v] }))).toEqual(['Video 1: thumbnail_url must be an https link to the thumbnail image.', 'Video 1: platforms must be a list of names.'])
   })
 })
 

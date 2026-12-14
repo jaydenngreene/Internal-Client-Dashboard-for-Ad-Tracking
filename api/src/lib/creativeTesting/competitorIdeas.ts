@@ -107,6 +107,19 @@ export interface CompetitorVideo {
   note?: string
   /** The video's format, as far as the agent can tell from the Ad Library (optional; same fields as an image ad's). */
   format?: AdFormat
+  // Section G (2026-12-14): everything useful Apify returns, so the strategist
+  // can judge the format without opening every ad. Each is optional; the post
+  // says "not available" when missing. Never what happens in the video.
+  /** snapshot.linkDescription */
+  description?: string
+  /** snapshot.ctaText */
+  cta?: string
+  /** snapshot.linkUrl */
+  landing_url?: string
+  /** publisherPlatform */
+  platforms?: string[]
+  /** snapshot.videos[0].videoPreviewImageUrl (or the first card's). Kado keeps a copy. */
+  thumbnail_url?: string
 }
 export interface CompetitorPost { week_of: string; ideas: CompetitorIdea[]; videos: CompetitorVideo[] }
 
@@ -212,6 +225,15 @@ export function checkPost(p: Partial<CompetitorPost> | undefined, today: string 
   videos.forEach((v, i) => {
     checkCompetitor(v, `Video ${i + 1}`, errors, false, today)
     if (v?.format !== undefined) checkFormat(v.format, `Video ${i + 1}`, errors)
+    if (v?.thumbnail_url !== undefined && !safeImageUrl(str(v.thumbnail_url))) errors.push(`Video ${i + 1}: thumbnail_url must be an https link to the thumbnail image.`)
+    if (v?.landing_url !== undefined && str(v.landing_url)) {
+      try {
+        if (new URL(str(v.landing_url)).protocol !== 'https:' && new URL(str(v.landing_url)).protocol !== 'http:') throw new Error()
+      } catch {
+        errors.push(`Video ${i + 1}: landing_url must be a web link.`)
+      }
+    }
+    if (v?.platforms !== undefined && (!Array.isArray(v.platforms) || v.platforms.some((x) => typeof x !== 'string'))) errors.push(`Video ${i + 1}: platforms must be a list of names.`)
   })
   return errors
 }
@@ -442,16 +464,29 @@ export function rebuildBlocks(clientId: string, brand: string, r: SavedRebuild, 
   return blocks
 }
 
+const NA = '_not available_'
+const PLATFORM_NAMES: Record<string, string> = { FACEBOOK: 'Facebook', INSTAGRAM: 'Instagram', AUDIENCE_NETWORK: 'Audience Network', MESSENGER: 'Messenger', THREADS: 'Threads' }
+
+/** Inspiration links: the data only. Nothing is generated and nobody is briefed from here. */
 export function videoBlocks(videos: CompetitorVideo[]): unknown[] {
-  const blocks: unknown[] = [{ type: 'section', text: { type: 'mrkdwn', text: ':movie_camera: *Video ads to look at* (film it or generate it)' } }]
+  const blocks: unknown[] = [
+    { type: 'section', text: { type: 'mrkdwn', text: ':movie_camera: *Video ads for inspiration* (links and data only: watch them and decide if the format is worth copying)' } },
+  ]
   videos.forEach((v, i) => {
     const lines = [
       `*${i + 1}. ${esc(v.brand)}* · ${proof(v)} · <${v.ad_library_url}|Watch in Ad Library>`,
-      v.headline && `*Headline:* ${esc(cut(v.headline, 150))}`,
-      v.primary_text && `*Primary text:* ${esc(cut(v.primary_text, 700))}`,
+      `*Started:* ${v.start_date ? esc(v.start_date) : NA}`,
+      `*Headline:* ${v.headline ? esc(cut(v.headline, 150)) : NA}`,
+      `*Primary text:* ${v.primary_text ? esc(cut(v.primary_text, 700)) : NA}`,
+      `*Description:* ${v.description ? esc(cut(v.description, 200)) : NA}`,
+      `*CTA:* ${v.cta ? esc(cut(v.cta, 40)) : NA}`,
+      `*Landing page:* ${v.landing_url ? esc(cut(v.landing_url, 200)) : NA}`,
+      `*Platforms:* ${v.platforms?.length ? esc(v.platforms.map((p) => PLATFORM_NAMES[p] ?? p).join(', ')) : NA}`,
       v.note && `_${esc(cut(v.note, 300))}_`,
     ].filter(Boolean)
-    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: cut(lines.join('\n'), 2900) } })
+    const section: Record<string, unknown> = { type: 'section', text: { type: 'mrkdwn', text: cut(lines.join('\n'), 2900) } }
+    if (v.thumbnail_url) section.accessory = { type: 'image', image_url: v.thumbnail_url, alt_text: cut(`${v.brand} video thumbnail`, 200) }
+    blocks.push(section)
     if (v.format) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: formatText(v.format) }] })
   })
   return blocks
@@ -503,6 +538,13 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
   } catch (err) {
     return { ok: false, status: 422, errors: [(err as Error).message] }
   }
+  // Thumbnails are nice to have: a dead one is dropped, never a reason to stop.
+  const videos: CompetitorVideo[] = []
+  for (const v of p.videos ?? []) {
+    let thumb: string | undefined
+    if (v.thumbnail_url) thumb = await keepImage(v.thumbnail_url, base).catch(() => undefined)
+    videos.push({ ...v, thumbnail_url: thumb })
+  }
 
   const head = await slackSend(teamUrl, {
     unfurl_links: false,
@@ -516,7 +558,7 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
           text:
             `:mag: *Competitor creative · monthly · ${p.week_of}*\n` +
             `${kept.length} long-running competitor ad${kept.length === 1 ? '' : 's'} rebuilt for ${esc(client[0].name)}` +
-            `${p.videos?.length ? `, plus ${p.videos.length} video ad${p.videos.length === 1 ? '' : 's'} to look at` : ''}. ` +
+            `${p.videos?.length ? `, plus ${p.videos.length} video ad${p.videos.length === 1 ? '' : 's'} for inspiration` : ''}. ` +
             `"Test this" runs a version in its own ad set, on top of the planned weekly tests.`,
         },
       },
@@ -547,8 +589,8 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
     if (!res.ok) throw new Error(`Slack post failed (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`)
     posted++
   }
-  if (p.videos?.length) {
-    const res = await slackSend(teamUrl, { unfurl_links: false, unfurl_media: false, text: 'Competitor video ads', blocks: videoBlocks(p.videos), attachments: tag('Competitor videos · links only') })
+  if (videos.length) {
+    const res = await slackSend(teamUrl, { unfurl_links: false, unfurl_media: false, text: 'Competitor video ads', blocks: videoBlocks(videos), attachments: tag('Competitor videos · links and data only') })
     if (!res.ok) throw new Error(`Slack post failed (${res.status})`)
     posted++
   }

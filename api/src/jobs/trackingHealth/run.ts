@@ -1,5 +1,6 @@
 import { db } from '../../db'
 import { sendAlert } from '../../lib/alerts'
+import { trackingMutedSql } from '../../lib/prelaunch'
 
 // Watches the DATA PIPELINE itself, not performance — distinct from
 // anomalyDetection/run.ts, which assumes ad_costs/attribution data is trustworthy
@@ -26,8 +27,12 @@ interface ActiveClient {
 async function getActiveClients(): Promise<ActiveClient[]> {
   // "Active" here means old enough to judge — a client created yesterday with zero
   // sessions isn't broken, it just hasn't been live long enough to have any yet.
+  // Pre-launch clients with no ad spend in 7 days are skipped (lib/prelaunch.ts):
+  // no traffic is expected yet, and the first spend brings them back.
   const { rows } = await db.query<ActiveClient>(
-    `SELECT id, name FROM clients WHERE NOT is_demo AND created_at < NOW() - INTERVAL '${SILENT_DAYS} days'`
+    `SELECT c.id, c.name FROM clients c
+     WHERE NOT c.is_demo AND c.created_at < NOW() - INTERVAL '${SILENT_DAYS} days'
+       AND NOT ${trackingMutedSql('c')}`
   )
   return rows
 }

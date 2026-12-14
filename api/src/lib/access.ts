@@ -121,6 +121,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/calls/:id/qualified': 'media_buyer',
   '/calls/:id/qualification': 'media_buyer',
   '/tracking-health/:id/dismiss': 'media_buyer',
+  '/clients/:id/pre-launch': 'media_buyer',
   '/clients/:id/tags': 'media_buyer',
   '/tags/:tagId': 'media_buyer',
   '/clients/:id/leads/:email/tags': 'media_buyer',

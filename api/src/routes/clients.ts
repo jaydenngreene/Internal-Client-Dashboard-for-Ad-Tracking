@@ -370,6 +370,27 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply.send(rows[0])
   })
 
+  // 2026-12-14: pre-launch switch (lib/prelaunch.ts). On: tracking alerts are
+  // muted while the client has no ad spend in 7 days, and today's active
+  // tracking signals are dismissed (they were about a site nobody visits yet).
+  app.patch<{ Params: { id: string }; Body: { pre_launch: boolean } }>('/clients/:id/pre-launch', async (req, reply) => {
+    const { id } = req.params
+    if (typeof req.body?.pre_launch !== 'boolean') {
+      return reply.code(400).send({ error: 'pre_launch must be true or false' })
+    }
+    const { rows } = await db.query('UPDATE clients SET pre_launch = $1 WHERE id = $2 RETURNING *', [req.body.pre_launch, id])
+    if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+    let dismissed = 0
+    if (req.body.pre_launch) {
+      const r = await db.query(
+        `UPDATE tracking_health_signals SET status = 'dismissed', resolved_at = NOW() WHERE client_id = $1 AND status = 'active'`,
+        [id]
+      )
+      dismissed = r.rowCount ?? 0
+    }
+    return reply.send({ ...rows[0], tracking_signals_dismissed: dismissed })
+  })
+
   // Step 58 — white-label branding for the public share link. Both fields are
   // nullable/clearable (send null to remove) so an agency can revert to this
   // app's own default branding at any time.

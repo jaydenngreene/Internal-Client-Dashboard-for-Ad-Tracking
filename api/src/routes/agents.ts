@@ -13,6 +13,7 @@ import { recentlyHandled } from '../lib/handled'
 import { closeResolved, getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
 import { listOpenTodos } from '../lib/briefTodos'
 import { creativeAgentRoutes } from './creativeAgent'
+import { trackingMutedSql } from '../lib/prelaunch'
 
 // Agent API (2026-12-09), mounted at /api/v1/agents. Used by the GCG overnight
 // cloud agents (repo jaydenngreene/gcg-agents): daily brief, data health
@@ -231,7 +232,10 @@ export async function agentRoutes(app: FastifyInstance) {
 
   app.get('/clients', async (_req, reply) => {
     const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean; page_names: string[] | null; page_id: string | null }>(
+      // pre_launch: set in Settings. tracking_muted: pre-launch AND no ad spend
+      // in 7 days (lib/prelaunch.ts); skip tracking problems for these.
       `SELECT c.id, c.name, c.timezone,
+              c.pre_launch, ${trackingMutedSql('c')} AS tracking_muted,
               COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel,
               c.ad_page_names AS page_names, NULLIF(TRIM(cs.page_id), '') AS page_id
        FROM clients c
@@ -387,6 +391,7 @@ export async function agentRoutes(app: FastifyInstance) {
       ),
       db.query(
         `SELECT c.id, c.name, c.timezone,
+                c.pre_launch, ${trackingMutedSql('c')} AS tracking_muted,
                 (SELECT MAX(started_at) FROM sessions s WHERE s.client_id = c.id) AS last_session_at,
                 (SELECT MAX(purchased_at) FROM purchases p WHERE p.client_id = c.id) AS last_purchase_at,
                 (SELECT COALESCE(json_agg(json_build_object('platform', platform, 'last_date', last_date, 'spend_last_3_days', spend3)), '[]'::json)

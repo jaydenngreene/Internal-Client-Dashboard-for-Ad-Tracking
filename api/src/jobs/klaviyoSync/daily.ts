@@ -88,10 +88,66 @@ export function buildDailyRows(
 
 // ---------------------------------------------------------------- Klaviyo API (GET + read-only aggregate queries)
 
+// Klaviyo rate limits (2026-12-15): metric-aggregates is tier S, 3/s burst
+// and 60/min steady; metrics and campaigns GETs are tier M, 10/s and 150/min
+// (developers.klaviyo.com, "Rate limits and error handling"). Calls are spaced
+// to fit the steady limit per endpoint. A 429 waits for Retry-After (or the
+// "Expected available in N seconds" detail, else 1 s doubling, with jitter);
+// a 5xx gets the same back-off. At most KLAVIYO_MAX_TRIES tries. The API key
+// is only ever in the request header, never in a message.
+export const KLAVIYO_MAX_TRIES = 6
+export const KLAVIYO_MIN_GAP_MS: Record<'aggregate' | 'get', number> = { aggregate: 1100, get: 450 }
+const lastCall: Record<'aggregate' | 'get', number> = { aggregate: 0, get: 0 }
+
+/** Test hook: forget pacing state. */
+export function resetKlaviyoPacing(): void {
+  lastCall.aggregate = 0
+  lastCall.get = 0
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** Seconds to wait from a 429/5xx: Retry-After, else the error detail, else null. */
+export function retryAfterMs(headers: { get(name: string): string | null }, body: string): number | null {
+  const h = headers.get('retry-after')
+  if (h !== null && h.trim() !== '') {
+    const secs = Number(h)
+    if (Number.isFinite(secs) && secs >= 0) return Math.ceil(secs * 1000)
+    const at = Date.parse(h)
+    if (Number.isFinite(at)) return Math.max(0, at - Date.now())
+  }
+  const m = body.match(/available in (\d+(?:\.\d+)?) seconds?/i)
+  return m ? Math.ceil(Number(m[1]) * 1000) : null
+}
+
+export async function klaviyoRequest<T>(
+  apiKey: string,
+  url: string,
+  init: { method?: 'GET' | 'POST'; body?: string } = {},
+  kind: 'aggregate' | 'get' = 'get'
+): Promise<T> {
+  const label = kind === 'aggregate' ? 'metric-aggregates' : 'GET'
+  let lastStatus = 0
+  let lastBody = ''
+  for (let attempt = 1; attempt <= KLAVIYO_MAX_TRIES; attempt++) {
+    const gap = KLAVIYO_MIN_GAP_MS[kind] - (Date.now() - lastCall[kind])
+    if (gap > 0) await sleep(gap)
+    lastCall[kind] = Date.now()
+    const res = await fetch(url, { method: init.method ?? 'GET', headers: klaviyoHeaders(apiKey), body: init.body })
+    if (res.ok) return (await res.json()) as T
+    lastStatus = res.status
+    lastBody = (await res.text()).slice(0, 300)
+    const retryable = res.status === 429 || res.status >= 500
+    if (!retryable || attempt === KLAVIYO_MAX_TRIES) break
+    const wait = retryAfterMs(res.headers, lastBody) ?? 1000 * 2 ** (attempt - 1)
+    await sleep(wait + Math.floor(Math.random() * 250))
+  }
+  const tries = lastStatus === 429 || lastStatus >= 500 ? ` after ${KLAVIYO_MAX_TRIES} tries` : ''
+  throw new Error(`Klaviyo ${label} failed (${lastStatus})${tries}: ${lastBody}`)
+}
+
 async function kGet<T>(apiKey: string, url: string): Promise<T> {
-  const res = await fetch(url, { headers: klaviyoHeaders(apiKey) })
-  if (!res.ok) throw new Error(`Klaviyo GET failed (${res.status}): ${(await res.text()).slice(0, 300)}`)
-  return (await res.json()) as T
+  return klaviyoRequest<T>(apiKey, url, { method: 'GET' }, 'get')
 }
 
 export async function fetchMetricIds(apiKey: string): Promise<Map<string, string>> {
@@ -137,9 +193,10 @@ export async function fetchAggregate(
   to: EtDate
 ): Promise<AggregateResult> {
   const { start, end } = etDayRangeUtc(from, to)
-  const res = await fetch('https://a.klaviyo.com/api/metric-aggregates/', {
+  const body = await klaviyoRequest<{
+    data: { attributes: { dates: string[]; data: Array<{ dimensions: string[]; measurements: Record<string, number[]> }> } }
+  }>(apiKey, 'https://a.klaviyo.com/api/metric-aggregates/', {
     method: 'POST',
-    headers: klaviyoHeaders(apiKey),
     body: JSON.stringify({
       data: {
         type: 'metric-aggregate',
@@ -154,11 +211,7 @@ export async function fetchAggregate(
         },
       },
     }),
-  })
-  if (!res.ok) throw new Error(`Klaviyo metric-aggregates failed (${res.status}): ${(await res.text()).slice(0, 300)}`)
-  const body = (await res.json()) as {
-    data: { attributes: { dates: string[]; data: Array<{ dimensions: string[]; measurements: Record<string, number[]> }> } }
-  }
+  }, 'aggregate')
   return {
     dates: body.data.attributes.dates,
     groups: body.data.attributes.data
@@ -169,7 +222,9 @@ export async function fetchAggregate(
 
 /** Everything for one account and date range, as daily rows (no writes). */
 export async function fetchDailyRows(apiKey: string, from: EtDate, to: EtDate): Promise<DailyRow[]> {
-  const [metricIds, messages] = await Promise.all([fetchMetricIds(apiKey), fetchCampaignMessages(apiKey)])
+  // One after the other so the pacing holds.
+  const metricIds = await fetchMetricIds(apiKey)
+  const messages = await fetchCampaignMessages(apiKey)
   const id = (name: string | null) => (name ? metricIds.get(name) : undefined)
   const rows: DailyRow[] = []
   // Klaviyo caps one aggregate query's range; chunk by 60 days.

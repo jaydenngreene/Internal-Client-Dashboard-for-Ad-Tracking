@@ -58,8 +58,9 @@ describe('scheduler', () => {
     expect(Math.max(...order)).toBeLessThan(hm(5, 30))
   })
 
-  it('rulebook_evaluate is a reserved slot until fix/rules-engine wires it', () => {
+  it('rulebook_evaluate is wired at 4:45 AM ET', () => {
     expect(RULEBOOK_EVALUATE.cron).toBe('45 4 * * *')
+    expect(RULEBOOK_EVALUATE.run).toBeTypeOf('function')
     expect(ET_JOBS).toContain(RULEBOOK_EVALUATE)
   })
 

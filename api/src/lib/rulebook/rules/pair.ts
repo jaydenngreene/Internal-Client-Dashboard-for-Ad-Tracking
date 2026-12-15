@@ -27,6 +27,7 @@ export function judgePair(a: RuleEntity, b: RuleEntity, ctx: RuleContext): Verdi
   if (a.id === b.id || a.campaignId === null || a.campaignId !== b.campaignId) return null
   if (learningState(a, ctx).learning || learningState(b, ctx).learning) return null
   if (isWinner(a, ctx) || holdApplies(a, ctx)) return null
+  if (ctx.settings.holdBlocksRaises === 1 && holdApplies(b, ctx)) return null
   if (inCooldown(a, ctx) || inCooldown(b, ctx)) return null
 
   const aL = nums(a.windows.settled14, ctx)

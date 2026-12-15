@@ -33,13 +33,25 @@ export interface SourceChoice {
 }
 
 /** Pure: pick the decision source from the tracking check's 7-day counts. */
-export function chooseSource(c: SourceCounts, s: Pick<RuleSettings, 'trackingMinShare' | 'trackingCheckDays'>): SourceChoice {
+export function chooseSource(
+  c: SourceCounts,
+  s: Pick<RuleSettings, 'trackingMinShare' | 'trackingCheckDays'> & Partial<Pick<RuleSettings, 'trackingCheckMinMetaPurchases'>>
+): SourceChoice {
   const days = s.trackingCheckDays
   if (c.metaWindowKnown === false) {
     return { source: 'kado', trackingOk: true, ratio: null, reason: `Meta's attribution window isn't 7-day click + 1-day view, so the tracking check is skipped.` }
   }
   if (c.metaPurchases <= 0) {
     return { source: 'kado', trackingOk: true, ratio: null, reason: `Meta reported no purchases in ${days} days, so there is nothing to compare.` }
+  }
+  const minMeta = s.trackingCheckMinMetaPurchases ?? 0
+  if (minMeta > 0 && c.metaPurchases < minMeta) {
+    return {
+      source: 'kado',
+      trackingOk: true,
+      ratio: c.kadoPurchases / c.metaPurchases,
+      reason: `Meta reported ${c.metaPurchases} purchases in ${days} days, under the ${minMeta} the tracking check needs.`,
+    }
   }
   const ratio = c.kadoPurchases / c.metaPurchases
   const pct = Math.round(ratio * 100)

@@ -6,7 +6,7 @@
 // Fractions are stored as fractions (0.2 = 20%). Multiples are of the target
 // CPA unless the label says otherwise.
 
-export type SettingUnit = 'fraction' | 'multiple' | 'days' | 'hours' | 'roas' | 'count' | 'frequency'
+export type SettingUnit = 'fraction' | 'multiple' | 'days' | 'hours' | 'roas' | 'count' | 'frequency' | 'flag'
 
 export interface SettingSpec {
   default: number
@@ -33,6 +33,7 @@ export const RULE_SETTINGS_SPEC = {
   // Numbers
   trackingMinShare: s('numbers', 0.5, 0.1, 1, 'fraction', 'Use Meta numbers when Kado tracks under this share of Meta purchases (7 days)'),
   trackingCheckDays: s('numbers', 7, 3, 28, 'days', 'Days in the tracking check', true),
+  trackingCheckMinMetaPurchases: s('numbers', 0, 0, 50, 'count', 'Tracking check: skip it until Meta reports at least this many purchases (0 = always check)', true),
   settledLagDays: s('numbers', 2, 1, 7, 'days', 'Turn off, pause and cut use windows ending this many days ago', true),
 
   // Tested
@@ -57,6 +58,7 @@ export const RULE_SETTINGS_SPEC = {
   // Hold (ecommerce)
   holdDefaultRoas: s('hold', 2.5, 1, 10, 'roas', 'Hold ROAS when margins are missing (else break-even)'),
   holdRecheckDays: s('hold', 7, 1, 28, 'days', 'Re-check a hold after this many days', true),
+  holdBlocksRaises: s('hold', 1, 0, 1, 'flag', 'Hold also blocks raises (1 = the spec as written, 0 = hold only stops cuts, pauses and turn offs)', true),
 
   // Learning
   learningDays: s('learning', 3, 1, 14, 'days', 'No verdict within this many days of launch or a significant edit', true),

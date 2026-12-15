@@ -24,6 +24,7 @@ import { closeOffRecommendationsForAll } from './liveAds'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
 import { runSlackUpdates } from '../jobs/slackUpdates/run'
+import { runRulebookEvaluate } from '../jobs/rulebookEvaluate/run'
 import { resumeStuckIcaRuns, sendDueIcaQuestions } from './ica/pipeline'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 import { runDecisionAttributionRecompute } from './decisionAttribution'
@@ -78,18 +79,17 @@ export interface EtJob {
   name: string
   /** node-cron expression, read as America/New_York wall time. */
   cron: string
-  /** null = a placeholder another branch wires up (see RULEBOOK_EVALUATE). */
+  /** null = a reserved slot with nothing scheduled yet. */
   run: (() => Promise<unknown>) | null
   /** Interval jobs (every N minutes) skip runAndRecord's job_runs row when false. */
   record?: boolean
   note?: string
 }
 
-// TODO(fix/rules-engine): rulebook_evaluate. Agent 1 sets `run` to its
-// evaluate-all-clients function (which refuses to run until today's 4:00 AM
-// ad_cost_sync has finished, retrying every 5 minutes until 5:30 AM). Until
-// then the slot is reserved and nothing is scheduled.
-export const RULEBOOK_EVALUATE: EtJob = { name: 'rulebook_evaluate', cron: '45 4 * * *', run: null, note: 'TODO(fix/rules-engine)' }
+// The one rulebook (fix/rules-engine): judges every client once at 4:45 AM ET
+// and saves the verdicts every card and the brief read. It waits for today's
+// 4:00 AM ad_cost_sync, retrying every 5 minutes until 5:30 AM ET.
+export const RULEBOOK_EVALUATE: EtJob = { name: 'rulebook_evaluate', cron: '45 4 * * *', run: () => runRulebookEvaluate() }
 
 export const ET_JOBS: EtJob[] = [
   // Morning chain
@@ -157,7 +157,7 @@ export function scheduleEt(expr: string, fn: () => void): void {
 export function startScheduledJobs(): void {
   for (const job of ET_JOBS) {
     const run = job.run
-    if (!run) continue // reserved slot (RULEBOOK_EVALUATE until fix/rules-engine wires it)
+    if (!run) continue // reserved slot
     scheduleEt(job.cron, () => {
       if (job.record === false) void run()
       else void runAndRecord(job.name, run)

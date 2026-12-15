@@ -30,6 +30,7 @@ describe('scheduler', () => {
     expect(at('decision_attribution')).toBe(hm(3, 45))
     expect(at('klaviyo_sync')).toBe(hm(3, 55))
     expect(at('ad_cost_sync')).toBe(hm(4, 0))
+    expect(at('ad_fatigue_sync')).toBe(hm(4, 20))
     expect(at('rulebook_evaluate')).toBe(hm(4, 45))
     expect(at('pause_candidates')).toBe(hm(4, 50))
     expect(at('budget_reallocation')).toBe(hm(4, 55))
@@ -45,11 +46,14 @@ describe('scheduler', () => {
 
   it('each morning step runs after the data it reads', () => {
     const order = [
-      'cost_per_purchase_refresh', 'shopify_analytics', 'klaviyo_sync', 'ad_cost_sync', 'rulebook_evaluate',
+      'cost_per_purchase_refresh', 'shopify_analytics', 'klaviyo_sync', 'ad_cost_sync', 'ad_fatigue_sync', 'rulebook_evaluate',
       'pause_candidates', 'budget_reallocation', 'creative_fatigue', 'tracking_health', 'anomaly_detection', 'creative_results',
     ].map(at)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
     expect(new Set(order.slice(3)).size).toBe(order.length - 3)
+    // Fatigue data lands after ad costs and before the rulebook reads it.
+    expect(at('ad_cost_sync')).toBeLessThan(at('ad_fatigue_sync'))
+    expect(at('ad_fatigue_sync')).toBeLessThan(at('rulebook_evaluate'))
     // Cloud tasks: health check 5:30 AM, brief 6:00 AM come after every card job.
     expect(Math.max(...order)).toBeLessThan(hm(5, 30))
   })

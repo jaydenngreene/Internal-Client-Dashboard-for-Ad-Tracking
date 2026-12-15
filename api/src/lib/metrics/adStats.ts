@@ -33,7 +33,7 @@ export interface AdDecisionRow {
   impressions: number
   linkClicks: number
   addToCarts: number
-  /** Meta's 7-day frequency (ad set and campaign); impression-weighted daily frequency over the last 7 days for ads. */
+  /** Meta's 7-day frequency: ad set and campaign from delivery status; ads from ad_fatigue_daily on the window's last day (else impression-weighted daily frequency). */
   frequency7d: number | null
   kadoPurchases: number
   kadoRevenue: number
@@ -118,9 +118,15 @@ export async function getAdDecisionStats(
     ),
     level === 'ad'
       ? db.query<{ platform: string; id: string; freq: string | null }>(
-          `SELECT platform, ad_id AS id, SUM(frequency * impressions) / NULLIF(SUM(impressions) FILTER (WHERE frequency IS NOT NULL), 0) AS freq
-           FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 AND ad_id IS NOT NULL
-           GROUP BY platform, ad_id`,
+          // Meta's real trailing 7-day frequency on the window's last day
+          // (ad_fatigue_daily, 2026-12-14); else the old impression-weighted
+          // average of daily frequency.
+          `SELECT a.platform, a.ad_id AS id,
+                  COALESCE(MAX(f.frequency_7d), SUM(a.frequency * a.impressions) / NULLIF(SUM(a.impressions) FILTER (WHERE a.frequency IS NOT NULL), 0)) AS freq
+           FROM ad_costs a
+           LEFT JOIN ad_fatigue_daily f ON f.client_id = a.client_id AND f.ad_id = a.ad_id AND f.et_date = $3 AND a.platform = 'facebook_ads'
+           WHERE a.client_id = $1 AND a.date BETWEEN $2 AND $3 AND a.ad_id IS NOT NULL
+           GROUP BY a.platform, a.ad_id`,
           [clientId, addDays(w.to, -6), w.to]
         )
       : db.query<{ platform: string; id: string; freq: string | null; status: string | null }>(
@@ -235,6 +241,12 @@ export interface DailyAdRow {
   linkClicks: number
   addToCarts: number
   frequency: number | null
+  /** Meta's trailing 7-day frequency ending this day (ad_fatigue_daily); null without a row. */
+  frequency7d: number | null
+  /** This day's link CTR in percent (link clicks / impressions). */
+  linkCtr: number | null
+  /** Link CTR over the trailing 7 days ending this day, percent (ad_fatigue_daily). */
+  linkCtr7d: number | null
   metaPurchases: number
   metaRevenue: number
   metaWindowKnown: boolean
@@ -265,14 +277,19 @@ export async function getDailyAdRows(clientId: string, from: EtDate, to: EtDate)
       link_clicks: string | null
       add_to_carts: string | null
       frequency: string | null
+      frequency_7d: string | null
+      link_ctr_7d: string | null
       platform_purchases: string | null
       platform_purchase_value: string | null
       platform_attribution: string | null
     }>(
-      `SELECT date::text AS date, platform, campaign_id, campaign_name, adset_id, adset_name, ad_id, ad_name,
-              spend, impressions, link_clicks, add_to_carts, frequency, platform_purchases, platform_purchase_value, platform_attribution
-       FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3
-       ORDER BY date, platform, ad_id`,
+      `SELECT a.date::text AS date, a.platform, a.campaign_id, a.campaign_name, a.adset_id, a.adset_name, a.ad_id, a.ad_name,
+              a.spend, a.impressions, a.link_clicks, a.add_to_carts, a.frequency, a.platform_purchases, a.platform_purchase_value, a.platform_attribution,
+              f.frequency_7d, f.link_ctr_7d
+       FROM ad_costs a
+       LEFT JOIN ad_fatigue_daily f ON f.client_id = a.client_id AND f.ad_id = a.ad_id AND f.et_date = a.date AND a.platform = 'facebook_ads'
+       WHERE a.client_id = $1 AND a.date BETWEEN $2 AND $3
+       ORDER BY a.date, a.platform, a.ad_id`,
       [clientId, from, to]
     ),
     db.query<{
@@ -308,6 +325,9 @@ export async function getDailyAdRows(clientId: string, from: EtDate, to: EtDate)
       linkClicks: Math.round(num(r.link_clicks)),
       addToCarts: Math.round(num(r.add_to_carts)),
       frequency: r.frequency === null ? null : num(r.frequency),
+      frequency7d: r.frequency_7d === null || r.frequency_7d === undefined ? null : num(r.frequency_7d),
+      linkCtr: num(r.impressions) > 0 ? Math.round((num(r.link_clicks) / num(r.impressions)) * 1e6) / 1e4 : null,
+      linkCtr7d: r.link_ctr_7d === null || r.link_ctr_7d === undefined ? null : num(r.link_ctr_7d),
       metaPurchases: Math.round(num(r.platform_purchases)),
       metaRevenue: num(r.platform_purchase_value),
       metaWindowKnown: r.platform === 'facebook_ads' && r.platform_attribution !== null,
@@ -362,6 +382,9 @@ export function mergeDailyRows(spendRows: DailyAdRow[], kadoRows: DailyKadoRow[]
       linkClicks: 0,
       addToCarts: 0,
       frequency: null,
+      frequency7d: null,
+      linkCtr: null,
+      linkCtr7d: null,
       metaPurchases: 0,
       metaRevenue: 0,
       metaWindowKnown: false,

@@ -56,7 +56,7 @@ describe('learning', () => {
 describe('daily rows for the backtest', () => {
   const row = (over: Partial<DailyAdRow>): DailyAdRow => ({
     date: '2026-12-01', platform: 'facebook_ads', campaignId: 'c', campaignName: 'C', adsetId: 's', adsetName: 'S', adId: 'a',
-    adName: 'A', spend: 10, impressions: 100, linkClicks: 5, addToCarts: 1, frequency: 1.2, metaPurchases: 1, metaRevenue: 40,
+    adName: 'A', spend: 10, impressions: 100, linkClicks: 5, addToCarts: 1, frequency: 1.2, frequency7d: 1.5, linkCtr: 5, linkCtr7d: 4, metaPurchases: 1, metaRevenue: 40,
     metaWindowKnown: true, kadoPurchases: 0, kadoRevenue: 0, ...over,
   })
   it('puts Kado purchases on the ad-day, and unplaced ones on their own row', () => {

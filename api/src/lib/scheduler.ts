@@ -1,4 +1,5 @@
 import cron from 'node-cron'
+import { runFatigueSync } from '../jobs/adCosts/fatigue'
 import { judgeAllClients } from './creativeTesting/results'
 import { runCreativeAlerts } from './creativeTesting/alerts'
 import { buildApproved } from './creativeTesting/metaBuilder'
@@ -63,6 +64,7 @@ export async function runAndRecord(jobName: string, fn: () => Promise<unknown>):
 //   3:45     Shopify analytics; decision attribution (last 10 days)
 //   3:55     Klaviyo
 //   4:00     ad cost sync, through ET yesterday
+//   4:20     ad fatigue sync (7-day frequency, link CTR per ad per day)
 //   4:45     rulebook evaluate (fix/rules-engine): that morning's verdicts
 //   4:50     pause candidates, 4:55 budget reallocation, 5:00 creative fatigue
 //   5:05     tracking health, 5:10 anomaly detection, 5:15 creative results
@@ -97,6 +99,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'decision_attribution', cron: '45 3 * * *', run: runDecisionAttributionRecompute },
   { name: 'klaviyo_sync', cron: '55 3 * * *', run: runKlaviyoSync },
   { name: 'ad_cost_sync', cron: '0 4 * * *', run: () => runAdCostSync() },
+  // Meta's real 7-day frequency and link CTR per ad per day (ad_fatigue_daily), before the 4:45 rulebook.
+  { name: 'ad_fatigue_sync', cron: '20 4 * * *', run: () => runFatigueSync() },
   RULEBOOK_EVALUATE,
   { name: 'pause_candidates', cron: '50 4 * * *', run: detectPauseCandidates },
   { name: 'budget_reallocation', cron: '55 4 * * *', run: detectReallocationOpportunities },

@@ -10,15 +10,22 @@ export interface BackfillArgs {
   clientId: string | null
   /** net-sales only: print coverage and exit (read-only). */
   coverage: boolean
+  /** fatigue only: write the rows as CSV files into this folder. */
+  csvDir: string | null
 }
 
 export function parseBackfillArgs(argv: string[], defaultDays: number): BackfillArgs {
-  const args: BackfillArgs = { write: false, days: defaultDays, clientId: null, coverage: false }
+  const args: BackfillArgs = { write: false, days: defaultDays, clientId: null, coverage: false, csvDir: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--write') args.write = true
     else if (a === '--dry-run') args.write = false
     else if (a === '--coverage') args.coverage = true
+    else if (a === '--csv') {
+      const dir = argv[++i]
+      if (!dir) throw new Error('--csv needs a folder')
+      args.csvDir = dir
+    }
     else if (a === '--days') {
       const n = Number(argv[++i])
       if (!Number.isInteger(n) || n < 1 || n > 400) throw new Error('--days must be a whole number from 1 to 400')

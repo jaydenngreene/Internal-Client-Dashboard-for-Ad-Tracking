@@ -151,6 +151,7 @@ Every cron runs on **America/New_York** (2026-12-14): one table in `scheduler.ts
 | 3:45 AM | Shopify analytics; decision attribution | ShopifyQL sessions; recompute last paid click for the last 10 days |
 | 3:55 AM | Klaviyo sync | Per ET day per campaign message (`basis = 'daily'`), last 30 days |
 | 4:00 AM | Ad cost sync | Trailing 3 ET days ending ET yesterday, Meta on 7-day click + 1-day view |
+| 4:20 AM | Ad fatigue sync | Meta's real trailing 7-day frequency, reach and link CTR per ad per day (`ad_fatigue_daily`), last 3 days |
 | 4:45 AM | Rulebook evaluate (fix/rules-engine) | That morning's verdicts. Reserved slot until that branch wires it |
 | 4:50 / 4:55 / 5:00 AM | Pause candidates, budget reallocation, creative fatigue | Cards |
 | 5:05 / 5:10 AM | Tracking health, anomaly detection | Pipeline and account checks on ET yesterday |
@@ -177,7 +178,8 @@ Every cron runs on **America/New_York** (2026-12-14): one table in `scheduler.ts
   Manual ROAS targets are on the old basis: lower them by each client's net/old ratio at the same time (CPA targets are unaffected).
 - **ROAS names.** Only three: **Kado ROAS** (decision-attributed revenue / ad spend), **Meta ROAS** (Meta's own 7dc+1dv value / ad spend), **MER** (store revenue / ad spend). Ad spend excludes custom costs; profit includes them. Purchases are whole numbers (`formatPurchases`).
 - **Klaviyo.** `email_campaign_stats` rows with `basis = 'daily'` are real per-day numbers. Old `basis = 'window30'` rows (30-day totals stamped on a sync date) are never summed. To retire them: run `npm run backfill --workspace api -- klaviyo` (dry run), compare the reconcile line for one campaign, then `--write`, then delete `basis = 'window30'` rows by hand.
-- **Backfills** (`api/scripts/backfill.ts`, dry run by default, `--write` to save): `meta` (180 days), `decisions` (180), `klaviyo` (90), `net-sales`.
+- **Fatigue data** (`ad_fatigue_daily`, `jobs/adCosts/fatigue.ts`): one row per Meta ad per day (the ad account's day; ET for Eastern accounts). `*_7d` columns are Meta's own numbers for the 7 days ending that day, pulled with `time_ranges` (one range per day, since = day - 6), so `frequency_7d` is real 7-day frequency; reach is never summed. Day columns (impressions, reach, link clicks, spend) let link CTR be worked out for any window. `getDailyAdRows` returns `frequency7d`, `linkCtr`, `linkCtr7d`; `getAdDecisionStats` uses `frequency_7d` on the window's last day.
+- **Backfills** (`api/scripts/backfill.ts`, dry run by default, `--write` to save): `meta` (180 days), `decisions` (180), `klaviyo` (90), `net-sales`, `fatigue` (from the first month with delivery, at most 37 months back, Meta's insights limit; `--csv <dir>` saves files; calls are paced under Meta's usage headers with back-off).
 
 Every job is wrapped in per-client try/catch isolation and recorded in `job_runs` — one client's bad credentials or one platform's outage never blocks the run for anyone else, and `GET /jobs/status` surfaces last-run/last-error per job.
 

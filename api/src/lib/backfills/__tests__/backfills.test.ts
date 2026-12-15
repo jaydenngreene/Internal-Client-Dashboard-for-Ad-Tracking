@@ -8,7 +8,7 @@ import { shopifySalesBreakdown } from '../../metrics/storeRevenue'
 
 describe('backfill args', () => {
   it('dry run is the default; only --write writes, and --dry-run always wins', () => {
-    expect(parseBackfillArgs([], 180)).toEqual({ write: false, days: 180, clientId: null, coverage: false })
+    expect(parseBackfillArgs([], 180)).toEqual({ write: false, days: 180, clientId: null, coverage: false, csvDir: null })
     expect(parseBackfillArgs(['--write'], 90).write).toBe(true)
     expect(parseBackfillArgs(['--write', '--dry-run'], 90).write).toBe(false)
     expect(parseBackfillArgs(['--days', '30', '--client', '11111111-2222-3333-4444-555555555555'], 90)).toMatchObject({ days: 30 })

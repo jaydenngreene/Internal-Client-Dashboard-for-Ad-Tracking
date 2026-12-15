@@ -7,6 +7,7 @@
 //   npm run backfill --workspace api -- klaviyo [--days 90] [--client <id>] [--write]
 //   npm run backfill --workspace api -- net-sales [--days N] [--client <id>] [--write]
 //   npm run backfill --workspace api -- net-sales --coverage   (read-only; target 0)
+//   npm run backfill --workspace api -- fatigue [--client <id>] [--csv <dir>] [--write]
 //
 // meta:      Meta 7-day click + 1-day view re-pull (dry run: account totals, new vs stored).
 // decisions: decision attribution (last paid click within 7 days) per purchase.
@@ -14,8 +15,12 @@
 // net-sales: Shopify net sales per order (Admin GraphQL query only), all history
 //            by default; non-Shopify and demo rows get processor_amount.
 //            --coverage prints purchases still without net sales.
+// fatigue:   Meta 7-day frequency, reach, link CTR per ad per day, as far back
+//            as Meta allows (37 months, from the first month with delivery).
+//            Dry run = GET-only Meta calls, nothing written; --csv saves files.
 import { db } from '../src/db'
 import { enforceReadOnly, parseBackfillArgs, redact } from '../src/lib/backfills/common'
+import { backfillFatigue } from '../src/lib/backfills/fatigue'
 import { backfillKlaviyoDaily } from '../src/lib/backfills/klaviyoDaily'
 import { previewMetaRepull, runMetaRepull } from '../src/lib/backfills/metaAttribution'
 import * as nets from '../src/lib/backfills/shopifyNetSales'
@@ -23,7 +28,7 @@ import { recomputeDecisionAttribution } from '../src/lib/decisionAttribution'
 
 const { coverageReport } = nets
 
-const DEFAULT_DAYS: Record<string, number> = { meta: 180, decisions: 180, klaviyo: 90, 'net-sales': 0 }
+const DEFAULT_DAYS: Record<string, number> = { meta: 180, decisions: 180, klaviyo: 90, 'net-sales': 0, fatigue: 0 }
 
 async function main(): Promise<number> {
   const [kind, ...rest] = process.argv.slice(2)
@@ -40,6 +45,10 @@ async function main(): Promise<number> {
     if (args.write) console.log(`re-pulled ${await runMetaRepull(args.days, args.clientId)} ad-day row(s)`)
   } else if (kind === 'decisions') {
     console.log(await recomputeDecisionAttribution({ days: args.days, dryRun: !args.write, clientId: args.clientId ?? undefined }))
+  } else if (kind === 'fatigue') {
+    const res = await backfillFatigue({ ...args, log: (m) => console.log(m) })
+    console.table(res.map(({ csv, ...r }) => ({ ...r, csv: csv ? 'saved' : '' })))
+    if (res.some((r) => r.error)) return 1
   } else if (kind === 'klaviyo') {
     for (const s of await backfillKlaviyoDaily(args)) console.log(JSON.stringify(s))
   } else {

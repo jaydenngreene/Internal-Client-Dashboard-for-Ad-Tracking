@@ -1,0 +1,220 @@
+import { db } from '../../db'
+import { actualPaymentFee, type FeeTransaction } from './math'
+import { adminGraphql, type FetchLike, type ShopifyAuth } from './shopifyAdmin'
+
+// Order line items (2026-12-14, fix/costs, migration 160). Every line of every
+// Shopify order, from the orders webhook (REST shape) and the backfill and
+// daily catch-up (Admin GraphQL shape). Upserts are keyed on
+// (client_id, shopify_line_id), so a webhook retry or a re-run of the
+// backfill never adds a line twice. purchases.product (the first line's
+// title) is unchanged.
+
+export interface ParsedLine {
+  shopifyLineId: string
+  productId: string | null
+  variantId: string | null
+  sku: string | null
+  title: string | null
+  variantTitle: string | null
+  quantity: number
+  unitPrice: number
+  lineDiscount: number
+  giftCard: boolean
+  /** Shopify unit cost read with the order (GraphQL with read_products + read_inventory). */
+  unitCost: number | null
+}
+
+const num = (v: unknown): number => {
+  const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''))
+  return Number.isFinite(n) ? n : 0
+}
+const numOrNull = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null
+  const n = typeof v === 'number' ? v : parseFloat(String(v))
+  return Number.isFinite(n) ? n : null
+}
+const idStr = (v: unknown): string | null => (v === null || v === undefined || v === '' ? null : String(v).split('/').pop() ?? null)
+const r2 = (n: number) => Math.round(n * 100) / 100
+
+export interface RestLineItem {
+  id: number | string
+  product_id?: number | string | null
+  variant_id?: number | string | null
+  sku?: string | null
+  title?: string | null
+  variant_title?: string | null
+  quantity?: number | null
+  price?: string | number | null
+  gift_card?: boolean | null
+  total_discount?: string | number | null
+  discount_allocations?: Array<{ amount?: string | number | null }> | null
+}
+
+/** Pure: the orders webhook's line_items. */
+export function parseRestLineItems(lines: RestLineItem[] | null | undefined): ParsedLine[] {
+  return (lines ?? [])
+    .filter((l) => l && l.id !== undefined && l.id !== null)
+    .map((l) => {
+      const allocated = (l.discount_allocations ?? []).reduce((s, d) => s + num(d?.amount), 0)
+      return {
+        shopifyLineId: String(l.id),
+        productId: idStr(l.product_id),
+        variantId: idStr(l.variant_id),
+        sku: l.sku || null,
+        title: l.title ?? null,
+        variantTitle: l.variant_title ?? null,
+        quantity: Math.max(0, Math.round(num(l.quantity ?? 1))),
+        unitPrice: r2(num(l.price)),
+        lineDiscount: r2(l.discount_allocations && l.discount_allocations.length ? allocated : num(l.total_discount)),
+        giftCard: l.gift_card === true,
+        unitCost: null,
+      }
+    })
+}
+
+type Money = { shopMoney?: { amount?: string | null } | null } | null | undefined
+const amt = (m: Money) => m?.shopMoney?.amount ?? null
+
+export interface GqlLineItem {
+  id: string
+  sku?: string | null
+  title?: string | null
+  variantTitle?: string | null
+  quantity?: number | null
+  isGiftCard?: boolean | null
+  originalUnitPriceSet?: Money
+  discountAllocations?: Array<{ allocatedAmountSet?: Money }> | null
+  variant?: { id?: string | null; inventoryItem?: { unitCost?: { amount?: string | null } | null } | null } | null
+  product?: { id?: string | null } | null
+}
+
+export interface GqlCostOrder {
+  id: string
+  createdAt?: string
+  lineItems?: { nodes: GqlLineItem[] } | null
+  transactions?: Array<{
+    kind?: string | null
+    status?: string | null
+    gateway?: string | null
+    fees?: Array<{ amount?: { amount?: string | null } | null }> | null
+  }> | null
+}
+
+/** Pure: Admin GraphQL order lines. Product and variant ids and costs only come with read_products. */
+export function parseGraphqlLineItems(o: Pick<GqlCostOrder, 'lineItems'>): ParsedLine[] {
+  return (o.lineItems?.nodes ?? []).map((l) => ({
+    shopifyLineId: idStr(l.id)!,
+    productId: idStr(l.product?.id),
+    variantId: idStr(l.variant?.id),
+    sku: l.sku || null,
+    title: l.title ?? null,
+    variantTitle: l.variantTitle ?? null,
+    quantity: Math.max(0, Math.round(num(l.quantity ?? 1))),
+    unitPrice: r2(num(amt(l.originalUnitPriceSet))),
+    lineDiscount: r2((l.discountAllocations ?? []).reduce((s, d) => s + num(amt(d.allocatedAmountSet)), 0)),
+    giftCard: l.isGiftCard === true,
+    unitCost: numOrNull(l.variant?.inventoryItem?.unitCost?.amount),
+  }))
+}
+
+/** Pure: the order's actual Shopify Payments fee, or null. */
+export function graphqlOrderFee(o: Pick<GqlCostOrder, 'transactions'>): { amount: number; gateways: string[] } | null {
+  return actualPaymentFee((o.transactions ?? []) as FeeTransaction[])
+}
+
+/** The order query. Variant ids and unit costs are asked for only when the scopes allow it. */
+export function costOrderQuery(withProducts: boolean): string {
+  const variant = withProducts ? ' variant { id inventoryItem { unitCost { amount } } } product { id }' : ''
+  return `query($ids: [ID!]!) { nodes(ids: $ids) { ... on Order {
+  id createdAt
+  lineItems(first: 100) { nodes { id sku title variantTitle quantity isGiftCard
+    originalUnitPriceSet { shopMoney { amount } }
+    discountAllocations { allocatedAmountSet { shopMoney { amount } } }${variant} } }
+  transactions(first: 20) { kind status gateway fees { amount { amount } } }
+} } }`
+}
+
+export async function fetchCostOrders(auth: ShopifyAuth, orderIds: string[], withProducts: boolean, f?: FetchLike): Promise<Map<string, GqlCostOrder>> {
+  const d = await adminGraphql<{ nodes: Array<GqlCostOrder | null> }>(
+    auth,
+    costOrderQuery(withProducts),
+    { ids: orderIds.map((id) => `gid://shopify/Order/${id}`) },
+    f
+  )
+  const out = new Map<string, GqlCostOrder>()
+  for (const n of d.nodes ?? []) if (n && n.id) out.set(n.id.split('/').pop()!, n)
+  return out
+}
+
+type Query = (sql: string, params: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
+const defaultQuery: Query = (sql, params) => db.query(sql, params)
+
+export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
+   (purchase_id, client_id, shopify_line_id, product_id, variant_id, sku, title, variant_title, quantity, unit_price, line_discount, gift_card,
+    unit_cost_at_sale, cost_source, purchased_at)
+ SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::int, $10::numeric, $11::numeric, $12::boolean,
+        c.cost, CASE WHEN c.cost IS NULL THEN 'fallback_pct' ELSE 'shopify' END, $14::timestamptz
+ FROM (SELECT COALESCE($13::numeric, (SELECT unit_cost FROM variant_costs vc WHERE vc.client_id = $2::uuid AND vc.variant_id = $5::text)) AS cost) c
+ ON CONFLICT (client_id, shopify_line_id) DO UPDATE SET
+   purchase_id = EXCLUDED.purchase_id,
+   product_id = COALESCE(EXCLUDED.product_id, order_line_items.product_id),
+   variant_id = COALESCE(EXCLUDED.variant_id, order_line_items.variant_id),
+   sku = EXCLUDED.sku, title = EXCLUDED.title, variant_title = EXCLUDED.variant_title,
+   quantity = EXCLUDED.quantity, unit_price = EXCLUDED.unit_price, line_discount = EXCLUDED.line_discount, gift_card = EXCLUDED.gift_card,
+   unit_cost_at_sale = COALESCE(order_line_items.unit_cost_at_sale, EXCLUDED.unit_cost_at_sale),
+   cost_source = CASE WHEN COALESCE(order_line_items.unit_cost_at_sale, EXCLUDED.unit_cost_at_sale) IS NULL THEN 'fallback_pct' ELSE 'shopify' END,
+   updated_at = NOW()`
+
+/** Save an order's lines. Idempotent: re-saving the same order updates in place. A cost already saved is kept. */
+export async function upsertLineItems(clientId: string, purchaseId: string, purchasedAt: Date | string, lines: ParsedLine[], q: Query = defaultQuery): Promise<number> {
+  let n = 0
+  for (const l of lines) {
+    if (!l.shopifyLineId) continue
+    await q(UPSERT_LINE_SQL, [
+      purchaseId,
+      clientId,
+      l.shopifyLineId,
+      l.productId,
+      l.variantId,
+      l.sku,
+      l.title,
+      l.variantTitle,
+      l.quantity,
+      l.unitPrice,
+      l.lineDiscount,
+      l.giftCard,
+      l.unitCost,
+      purchasedAt,
+    ])
+    n++
+  }
+  return n
+}
+
+export const UPSERT_FEE_SQL = `INSERT INTO order_payment_fees (purchase_id, client_id, fee_amount, fee_source, gateways, checked_at)
+ VALUES ($1, $2, $3, $4, $5, NOW())
+ ON CONFLICT (purchase_id) DO UPDATE SET
+   fee_amount = CASE WHEN order_payment_fees.fee_source = 'shopify_payments' AND EXCLUDED.fee_source <> 'shopify_payments' THEN order_payment_fees.fee_amount ELSE EXCLUDED.fee_amount END,
+   fee_source = CASE WHEN order_payment_fees.fee_source = 'shopify_payments' THEN 'shopify_payments' ELSE EXCLUDED.fee_source END,
+   gateways = COALESCE(EXCLUDED.gateways, order_payment_fees.gateways),
+   checked_at = NOW()`
+
+/** Store the order's fee and its source. An actual fee already saved is never replaced by the fallback. */
+export async function upsertOrderFee(clientId: string, purchaseId: string, fee: { amount: number; gateways: string[] } | null, q: Query = defaultQuery): Promise<void> {
+  await q(UPSERT_FEE_SQL, [purchaseId, clientId, fee ? fee.amount : null, fee ? 'shopify_payments' : 'fallback_pct', fee?.gateways.join(',') || null])
+}
+
+/** Orders webhook: save every line of the order just recorded. Never throws. */
+export async function saveWebhookOrderLines(clientId: string, orderId: string, lines: RestLineItem[] | null | undefined, q: Query = defaultQuery): Promise<number> {
+  try {
+    const parsed = parseRestLineItems(lines)
+    if (!parsed.length) return 0
+    const { rows } = (await q(`SELECT id, purchased_at FROM purchases WHERE client_id = $1 AND order_id = $2`, [clientId, orderId])) as { rows: Array<{ id: string; purchased_at: Date }> }
+    const p = rows[0]
+    if (!p) return 0
+    return await upsertLineItems(clientId, p.id, p.purchased_at, parsed, q)
+  } catch (err) {
+    console.error(`[costs] saving order lines failed for client=${clientId}:`, (err as Error).message)
+    return 0
+  }
+}

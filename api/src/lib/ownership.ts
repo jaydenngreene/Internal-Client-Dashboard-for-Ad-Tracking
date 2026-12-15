@@ -132,6 +132,9 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/budget-reallocations': 'client',
   '/clients/:id/recommendation-target': 'client',
   '/clients/:id/rule-settings': 'client',
+  // Real costs per product (fix/costs). PATCH /costs is left off MUTATION_POLICY: admin, like /margin.
+  '/clients/:id/costs': 'client',
+  '/clients/:id/real-profit': 'client',
   '/clients/:id/targets': 'client',
   '/clients/:id/recommendation-outcomes': 'client',
   '/clients/:id/export': 'client',

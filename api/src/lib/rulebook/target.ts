@@ -4,12 +4,17 @@ import { getAccountDecisionTotals, getAdDecisionStats, type AccountDecisionTotal
 import { settledWindow, type DateWindow } from '../metrics/windows'
 import { getRuleSettings } from './settings'
 import { chooseSource, DecisionSource, numbersFor, SOURCE_SHORT } from './source'
+import type { BreakEvenSource, ClientBreakEven } from '../costs/math'
 
 // The target every rule judges against (spec 2026-12-14):
 //   1. the manual target in Settings (target ROAS, else target CPA), else
 //   2. the client's real CPA/ROAS over the last 30 settled days (ending 2 days
 //      ago), on the decision source, TEST_ campaigns left out.
-// Break-even ROAS (1 / contribution margin) is the floor under every target.
+// Break-even ROAS is the floor under every target. Since fix/costs it comes
+// from the last 30 settled ET days of real orders (lib/costs: Shopify unit
+// costs, actual Shopify Payments fees, fulfillment) when there are at least 20
+// of them; else from the margin % settings (1 / contribution margin). The
+// agency fee is never part of it.
 // No "best 30/60-day" history and no revenue floor any more. When margins are
 // missing the break-even is unknown and cards say so.
 
@@ -32,6 +37,19 @@ export interface RulebookTarget {
   label: string
   /** Set by rulebook_evaluate: the real 30-day target fell 15%+ in 60 days. */
   drift?: TargetDrift | null
+  /** Where break-even came from (fix/costs): real orders, the margin % settings, or unknown. */
+  breakEvenSource?: BreakEvenSource
+  breakEvenDetail?: BreakEvenDetail | null
+  /** The target before the break-even floor, so a per-ad break-even can re-floor it (fix/costs). */
+  preFloor?: { roas: number | null; cpa: number | null }
+}
+
+export interface BreakEvenDetail {
+  orders: number
+  unitsCostedPct: number | null
+  ordersWithActualFeePct: number | null
+  /** Why real orders weren't used, when they weren't. */
+  reason: string | null
 }
 
 export interface TargetDrift {
@@ -120,6 +138,8 @@ export interface TargetInputs {
   decisionSource: DecisionSource
   window: { from: string; to: string } | null
   settings: Pick<RuleSettings, 'holdDefaultRoas'>
+  /** Break-even from real orders (lib/costs), used when its source is real_orders. */
+  realBreakEven?: ClientBreakEven | null
 }
 
 const money = (n: number) => `$${n.toFixed(2)}`
@@ -129,7 +149,14 @@ const x = (n: number) => `${n.toFixed(2)}x`
 export function resolveRulebookTarget(i: TargetInputs): RulebookTarget {
   const real = i.real30 && i.real30.spend > 0 && i.real30.purchases > 0 ? i.real30 : null
   const aov = real && real.revenue > 0 ? real.revenue / real.purchases : null
-  const be = breakEvenRoas(i.margins.cogsPercent, i.margins.feePercent, i.margins.fulfillmentFlat, aov)
+  const marginBe = breakEvenRoas(i.margins.cogsPercent, i.margins.feePercent, i.margins.fulfillmentFlat, aov)
+  const fromOrders = i.realBreakEven?.source === 'real_orders' && i.realBreakEven.roas !== null ? i.realBreakEven.roas : null
+  const be = fromOrders ?? marginBe
+  const breakEvenSource: BreakEvenSource = fromOrders !== null ? 'real_orders' : marginBe !== null ? 'margins' : 'unknown'
+  const r = i.realBreakEven
+  const breakEvenDetail: BreakEvenDetail | null = r
+    ? { orders: r.orders, unitsCostedPct: r.unitsCostedPct, ordersWithActualFeePct: r.ordersWithActualFeePct, reason: fromOrders !== null ? null : r.reason }
+    : null
   const src = SOURCE_SHORT[i.decisionSource]
 
   let cpa: number | null = null
@@ -158,9 +185,10 @@ export function resolveRulebookTarget(i: TargetInputs): RulebookTarget {
     roas = be
     cpa = aov ? aov / be : null
     source = 'break_even'
-    label = `break-even ROAS of ${x(be)} (from your margin settings)`
+    label = `break-even ROAS of ${x(be)} (${fromOrders !== null ? `from ${r?.orders ?? 0} real orders` : 'from your margin settings'})`
   }
 
+  const preFloor = { roas, cpa }
   let floored = false
   if (be !== null && roas !== null && roas < be) {
     floored = true
@@ -181,6 +209,9 @@ export function resolveRulebookTarget(i: TargetInputs): RulebookTarget {
     decisionSource: i.decisionSource,
     window: i.window,
     label,
+    breakEvenSource,
+    breakEvenDetail,
+    preFloor,
   }
 }
 
@@ -192,6 +223,8 @@ const num = (v: unknown): number | null => {
 
 export interface TargetDeps {
   totals?: (clientId: string, w: DateWindow) => Promise<AccountDecisionTotals>
+  /** Real-order break-even (lib/costs). Default reads the DB; a failure falls back to the margin %. */
+  breakEven?: (clientId: string, now: Date) => Promise<ClientBreakEven | null>
   settings?: RuleSettings
   now?: Date
 }
@@ -212,6 +245,7 @@ export async function getRulebookTarget(clientId: string, deps: TargetDeps = {})
     totals(clientId, wCheck),
   ])
   const c = clientRes.rows[0]
+  const realBreakEven = await (deps.breakEven ?? defaultBreakEven)(clientId, now).catch(() => null)
   const choice = chooseSource(tCheck, settings)
   const n = numbersFor(t30, choice.source)
   return resolveRulebookTarget({
@@ -226,7 +260,13 @@ export async function getRulebookTarget(clientId: string, deps: TargetDeps = {})
     decisionSource: choice.source,
     window: { from: w30.from, to: w30.to },
     settings,
+    realBreakEven,
   })
+}
+
+async function defaultBreakEven(clientId: string, now: Date): Promise<ClientBreakEven | null> {
+  const { getClientBreakEven } = await import('../costs/breakEven')
+  return getClientBreakEven(clientId, null, { now })
 }
 
 /** The real 30-day target as it stood DRIFT_DAYS ago, against today's. */

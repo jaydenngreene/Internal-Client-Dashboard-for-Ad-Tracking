@@ -4,6 +4,7 @@ import { db } from '../../db'
 import { recordPurchase, recordRefund } from '../../lib/attribution'
 import { normalizePhone, phoneCustomerKey } from '../../lib/customerKey'
 import { ShopifyOrderMoney, ShopifyRefundLine, shopifyRefundNetReduction, shopifySalesBreakdown } from '../../lib/metrics/storeRevenue'
+import { saveWebhookOrderLines } from '../../lib/costs/lineItems'
 
 interface ShopifyOrder extends ShopifyOrderMoney {
   id: number
@@ -39,6 +40,12 @@ interface ShopifyOrder extends ShopifyOrderMoney {
     price: string
     variant_title: string | null
     gift_card?: boolean
+    // Real costs per product (fix/costs): every line is saved to order_line_items.
+    product_id?: number | null
+    variant_id?: number | null
+    sku?: string | null
+    total_discount?: string | null
+    discount_allocations?: Array<{ amount?: string | null }> | null
   }>
   refunds: Array<{
     id: number
@@ -158,6 +165,10 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
         // Revenue stays total_price; net sales sits beside it (METRICS_REVENUE_BASIS).
         sales: shopifySalesBreakdown(order),
       })
+      // Every line of the order (fix/costs), keyed on the Shopify line id, so a
+      // webhook retry updates in place. purchases.product above is unchanged.
+      // Never fails the webhook.
+      await saveWebhookOrderLines(client_id, orderId, order.line_items)
 
       return reply.code(200).send({ received: true })
     }

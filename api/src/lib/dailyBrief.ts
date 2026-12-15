@@ -16,6 +16,7 @@ import { getDecisionSourceState, latestEvaluation } from './rulebook/store'
 import { SOURCE_LABEL, type DecisionSource } from './rulebook/source'
 import { BREAK_EVEN_UNKNOWN } from './rulebook/explain'
 import { getHeadroom, pacingNote } from './budgetAware'
+import { getCostReport } from './costs/report'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
@@ -250,6 +251,16 @@ export async function buildDailyBrief(
   if (rb.lines.length) {
     blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: rb.lines.map(esc).join('\n') }] })
     text.push(...rb.lines, '')
+  }
+  // Real costs (fix/costs): which break-even was used, units with a Shopify
+  // cost, top products with no cost (5 at most, "+N more"), missing scopes.
+  const costLines = (await getCostReport(clientId, evaluation?.target ?? null).catch((err) => {
+    console.error('[brief] cost report failed', err)
+    return null
+  }))?.lines ?? []
+  if (costLines.length) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: costLines.map(esc).join('\n') }] })
+    text.push(...costLines, '')
   }
 
   // 2. The numbers. With no costs saved, "profit" is only sales minus ad spend, so it says that.

@@ -8,6 +8,7 @@ import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
 import { getDecisionSourceState, getVerdicts, latestEvaluation, verdictsAsOf, type SavedVerdict } from '../lib/rulebook/store'
+import { getCostReport, type CostReport } from '../lib/costs/report'
 import { starvedSection, type StarvedSection } from '../lib/starvedAdsets'
 import { verdictRuleLine, verdictSourceLine, factValue } from '../lib/rulebook/cards'
 import { SOURCE_LABEL } from '../lib/rulebook/source'
@@ -335,6 +336,16 @@ export async function agentRoutes(app: FastifyInstance) {
       starvedSetsError = err instanceof Error ? err.message.slice(0, 200) : 'starved ad sets failed'
     }
 
+    // Real costs (fix/costs): which break-even the rulebook used, % of units
+    // with a Shopify cost, top products with no cost, missing Shopify scopes.
+    let costs: CostReport | null = null
+    let costsError: string | null = null
+    try {
+      costs = await getCostReport(id, evaluation?.target ?? null)
+    } catch (err) {
+      costsError = err instanceof Error ? err.message.slice(0, 200) : 'cost report failed'
+    }
+
     let budgets: CampaignBudget[] | null = null
     let budgetsError: string | null = null
     try {
@@ -412,6 +423,19 @@ export async function agentRoutes(app: FastifyInstance) {
         // Every card on the real 30-day target carries this line.
         ...(target.source === 'real_30d' ? { realTargetLine: REAL_TARGET_LINE } : {}),
       },
+      // Real costs (fix/costs). breakEven.source: real_orders (last 30 settled
+      // days, 20+ orders) or margins (the % settings). lines go in the brief as is.
+      costs: costs
+        ? {
+            breakEven: { ...costs.breakEven, roas: nullableRound(costs.breakEven.roas) },
+            unitsCostedPct: costs.breakEven.unitsCostedPct,
+            productsWithoutCost: costs.missingCost.top,
+            productsWithoutCostMore: costs.missingCost.more,
+            missingShopifyScopes: costs.shopifyApp ? costs.missingScopes : [],
+            lines: costs.lines,
+          }
+        : null,
+      ...(costsError ? { costsError } : {}),
       // The real 30-day target fell 15%+ in 60 days (saved by rulebook_evaluate).
       // The brief prints drift.text as is. Null = no warning.
       targetDrift: evaluation?.target?.drift ?? null,

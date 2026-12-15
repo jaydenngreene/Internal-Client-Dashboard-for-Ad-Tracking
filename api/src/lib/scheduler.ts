@@ -28,6 +28,7 @@ import { runRulebookEvaluate } from '../jobs/rulebookEvaluate/run'
 import { resumeStuckIcaRuns, sendDueIcaQuestions } from './ica/pipeline'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 import { runDecisionAttributionRecompute } from './decisionAttribution'
+import { runShopifyCostSync } from './costs/sync'
 import { ET_TZ } from './metrics/etDate'
 import { runBudgetSnapshots } from './budgetSnapshots'
 import { runFollowups } from './recFollowups'
@@ -69,6 +70,7 @@ export async function runAndRecord(jobName: string, fn: () => Promise<unknown>):
 //   2:00 AM  bug-fix (cloud task, not here)
 //   3:30     cost per purchase, LTV
 //   3:45     Shopify analytics; decision attribution (last 10 days)
+//   3:50     Shopify costs (fix/costs): variant unit costs, actual payment fees
 //   3:55     Klaviyo
 //   4:00     ad cost sync, through ET yesterday
 //   4:20     ad fatigue sync (7-day frequency, link CTR per ad per day)
@@ -105,6 +107,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'ltv_refresh', cron: '30 3 * * *', run: refreshCustomerLtv },
   { name: 'shopify_analytics', cron: '45 3 * * *', run: runShopifyAnalyticsSync },
   { name: 'decision_attribution', cron: '45 3 * * *', run: runDecisionAttributionRecompute },
+  // Real costs per product (fix/costs): unit costs and actual fees before the 4:45 rulebook's break-even.
+  { name: 'shopify_costs', cron: '50 3 * * *', run: runShopifyCostSync },
   { name: 'klaviyo_sync', cron: '55 3 * * *', run: runKlaviyoSync },
   { name: 'ad_cost_sync', cron: '0 4 * * *', run: () => runAdCostSync() },
   // Meta's real 7-day frequency and link CTR per ad per day (ad_fatigue_daily), before the 4:45 rulebook.

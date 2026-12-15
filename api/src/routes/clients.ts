@@ -17,12 +17,22 @@ import { defaultAttributionModelForNiche } from '../lib/attributionDefaults'
 const NICHES = ['ecommerce', 'call', 'lead_gen', 'saas', 'info_product', 'other']
 const CLIENT_NAME_MAX_LENGTH = 200
 
-async function upsertIntegration(clientId: string, platform: string, config: Record<string, unknown>) {
+// merge: keep saved keys the caller didn't send (jsonb ||, incoming wins).
+// The alerts row also holds keys Kado writes itself (the Slack channel ids
+// and welcome markers from lib/slackChannels.ts), which the Alerts form never
+// sends; replacing the whole config used to wipe them.
+export async function upsertIntegration(
+  clientId: string,
+  platform: string,
+  config: Record<string, unknown>,
+  opts: { merge?: boolean } = {}
+) {
+  const set = opts.merge ? 'client_integrations.config || EXCLUDED.config' : 'EXCLUDED.config'
   const { rows } = await db.query(
     `INSERT INTO client_integrations (client_id, platform, config)
      VALUES ($1, $2, $3)
      ON CONFLICT (client_id, platform)
-     DO UPDATE SET config = EXCLUDED.config
+     DO UPDATE SET config = ${set}
      RETURNING *`,
     [clientId, platform, JSON.stringify(config)]
   )
@@ -370,6 +380,27 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply.send(rows[0])
   })
 
+  // 2026-12-14: pre-launch switch (lib/prelaunch.ts). On: tracking alerts are
+  // muted while the client has no ad spend in 7 days, and today's active
+  // tracking signals are dismissed (they were about a site nobody visits yet).
+  app.patch<{ Params: { id: string }; Body: { pre_launch: boolean } }>('/clients/:id/pre-launch', async (req, reply) => {
+    const { id } = req.params
+    if (typeof req.body?.pre_launch !== 'boolean') {
+      return reply.code(400).send({ error: 'pre_launch must be true or false' })
+    }
+    const { rows } = await db.query('UPDATE clients SET pre_launch = $1 WHERE id = $2 RETURNING *', [req.body.pre_launch, id])
+    if (rows.length === 0) return reply.code(404).send({ error: 'Not found' })
+    let dismissed = 0
+    if (req.body.pre_launch) {
+      const r = await db.query(
+        `UPDATE tracking_health_signals SET status = 'dismissed', resolved_at = NOW() WHERE client_id = $1 AND status = 'active'`,
+        [id]
+      )
+      dismissed = r.rowCount ?? 0
+    }
+    return reply.send({ ...rows[0], tracking_signals_dismissed: dismissed })
+  })
+
   // Step 58 — white-label branding for the public share link. Both fields are
   // nullable/clearable (send null to remove) so an agency can revert to this
   // app's own default branding at any time.
@@ -669,13 +700,20 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply
       .code(200)
       .send(
-        await upsertIntegration(id, 'alerts', {
-          slack_webhook_url,
-          slack_client_webhook_url,
-          client_auto_send,
-          alert_email,
-          alert_phone,
-        })
+        // All 5 form keys are sent every time ('' when blank), so clearing a
+        // field still clears it under merge; other saved keys are kept.
+        await upsertIntegration(
+          id,
+          'alerts',
+          {
+            slack_webhook_url: slack_webhook_url ?? '',
+            slack_client_webhook_url: slack_client_webhook_url ?? '',
+            client_auto_send,
+            alert_email: alert_email ?? '',
+            alert_phone: alert_phone ?? '',
+          },
+          { merge: true }
+        )
       )
   })
 

@@ -1,6 +1,7 @@
 import { db } from '../db'
 import { shopifyAuth } from '../jobs/shopifyAnalytics/run'
 import { getSlackConfig, postSlack } from './slackUpdates'
+import { isTrackingMuted, PRELAUNCH_SPEND_DAYS } from './prelaunch'
 import { BusinessType, testingProfile } from './creativeTesting/businessType'
 
 // Per-client setup checklist and connection health (2026-12-11).
@@ -85,11 +86,12 @@ export interface CheckResult {
 export async function runChecks(clientId: string): Promise<Record<string, CheckResult>> {
   const [{ rows: integ }, { rows: cl }, { rows: fresh }, slack] = await Promise.all([
     db.query<{ platform: string; config: Record<string, string> }>(`SELECT platform, config FROM client_integrations WHERE client_id = $1`, [clientId]),
-    db.query<{ gcg_start_date: string | null; target_roas: string | null; target_cpa: string | null }>(
-      `SELECT gcg_start_date::text, target_roas, target_cpa FROM clients WHERE id = $1`, [clientId]),
-    db.query<{ last_spend: string | null; any_spend: boolean; last_order: Date | null; any_order: boolean; last_visit: Date | null }>(
+    db.query<{ gcg_start_date: string | null; target_roas: string | null; target_cpa: string | null; pre_launch?: boolean }>(
+      `SELECT gcg_start_date::text, target_roas, target_cpa, pre_launch FROM clients WHERE id = $1`, [clientId]),
+    db.query<{ last_spend: string | null; any_spend: boolean; spend_7d?: boolean; last_order: Date | null; any_order: boolean; last_visit: Date | null }>(
       `SELECT (SELECT MAX(date)::text FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND spend > 0) AS last_spend,
               EXISTS (SELECT 1 FROM ad_costs WHERE client_id = $1 AND spend > 0 AND date >= CURRENT_DATE - 30) AS any_spend,
+              EXISTS (SELECT 1 FROM ad_costs WHERE client_id = $1 AND spend > 0 AND date >= CURRENT_DATE - ${PRELAUNCH_SPEND_DAYS}) AS spend_7d,
               (SELECT MAX(purchased_at) FROM purchases WHERE client_id = $1) AS last_order,
               EXISTS (SELECT 1 FROM purchases WHERE client_id = $1 AND purchased_at >= NOW() - interval '30 days') AS any_order,
               (SELECT MAX(started_at) FROM sessions WHERE client_id = $1 AND NOT COALESCE(from_order, false)) AS last_visit`,
@@ -141,7 +143,9 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
   }
   {
     const h = hoursSince(f.last_visit)
-    set('kado_pixel', h <= 24, f.last_visit ? `Last visit ${h < 1 ? 'under an hour' : `${Math.round(h)}h`} ago` : 'The Kado pixel has never seen a visit', live)
+    // Pre-launch with no spend in 7 days (lib/prelaunch.ts): no visits expected yet.
+    const muted = isTrackingMuted(c.pre_launch === true, f.spend_7d ? 1 : 0)
+    set('kado_pixel', h <= 24, f.last_visit ? `Last visit ${h < 1 ? 'under an hour' : `${Math.round(h)}h`} ago` : 'The Kado pixel has never seen a visit', live && !muted)
   }
   set('klaviyo_connected', !!cfg.get('klaviyo')?.api_key, cfg.get('klaviyo')?.api_key ? 'Connected' : 'Not connected')
   set('slack_team', !!slack.teamUrl, slack.teamUrl ? 'Connected' : 'No team channel (webhook or Kado channel)')

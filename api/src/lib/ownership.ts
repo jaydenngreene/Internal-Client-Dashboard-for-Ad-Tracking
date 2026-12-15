@@ -42,6 +42,8 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/share-link': 'client',
   '/clients/:id/utm-mismatches': 'client',
   '/clients/:id/budget-target': 'client',
+  '/clients/:id/diagnostic-alerts': 'client',
+  '/clients/:id/pre-launch': 'client',
   '/clients/:id/currency': 'client',
   '/clients/:id/report-schedule': 'client',
   '/clients/:id/branding': 'client',

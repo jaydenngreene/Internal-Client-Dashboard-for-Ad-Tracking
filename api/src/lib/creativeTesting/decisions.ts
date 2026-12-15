@@ -1,6 +1,6 @@
 // Creative testing, Step 6 (2026-12-11): kill, watch and graduate. Judged
-// weekly, the day before the new batch launches, once an ad has spent 2x
-// target CPA (1x for the early kill).
+// every day at 5:15 AM ET (lib/scheduler.ts), once an ad has spent 2x target
+// CPA (1x for the early kill).
 
 import { QUALITY_LOW_RATIO, QUALITY_MIN_LEADS } from './businessType'
 

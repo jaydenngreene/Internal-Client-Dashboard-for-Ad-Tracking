@@ -41,6 +41,7 @@ import {
   updateClientCurrency,
   updateReportSchedule,
   updateDiagnosticAlerts,
+  updatePreLaunch,
   updateClientBranding,
   updateBudgetTarget,
   updateRevenueGoal,
@@ -692,6 +693,10 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
     mutationFn: (on: boolean) => updateDiagnosticAlerts(clientId, on),
     onSuccess: invalidateClient,
   });
+  const preLaunchMutation = useMutation({
+    mutationFn: (on: boolean) => updatePreLaunch(clientId, on),
+    onSuccess: invalidateClient,
+  });
 
   return (
     <SettingsCard icon={Mail} title="Reports & updates" description="Scheduled summaries for you and the client.">
@@ -716,7 +721,7 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
         </SettingRow>
         <SettingRow
           label="Slack weekly update"
-          description="Every Monday at 8 AM (client's timezone) in the team channel, plus a client-ready version. A monthly recap goes out on the first Monday. Tests only go to the team channel."
+          description="Every Monday at 8 AM (client's timezone) in the team channel, plus a client-ready version. A monthly recap goes out on the 1st at 8 AM ET. Tests only go to the team channel."
         >
           <Button size="sm" variant="outline" disabled={slackTestMutation.isPending} onClick={() => slackTestMutation.mutate()}>
             <Send />
@@ -742,6 +747,24 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
             </SelectContent>
           </Select>
           <SaveNote error={diagnosticMutation.error} />
+        </SettingRow>
+        <SettingRow
+          label="Pre-launch"
+          description="For a brand that isn't selling yet. Tracking alerts stay off while there's no ad spend in the last 7 days, and come back on their own once ads run. Turning it on also clears the current tracking alerts. Saves right away."
+        >
+          <Select
+            value={client.pre_launch ? "on" : "off"}
+            onValueChange={(v) => preLaunchMutation.mutate(v === "on")}
+          >
+            <SelectTrigger className="w-44">
+              <SelectValue>{(v: string) => (v === "on" ? "Pre-launch" : "Live")}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="off">Live</SelectItem>
+              <SelectItem value="on">Pre-launch</SelectItem>
+            </SelectContent>
+          </Select>
+          <SaveNote error={preLaunchMutation.error} />
         </SettingRow>
       </SettingsRows>
     </SettingsCard>

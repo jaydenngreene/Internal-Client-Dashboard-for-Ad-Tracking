@@ -256,6 +256,9 @@ export interface Client {
   // 2026-12-11: diagnostic alerts + warm campaign monitor in the team Slack
   // channel (fatigue, CPM jumps, Learning Limited, weak hooks). On by default.
   diagnostic_alerts?: boolean;
+  // 2026-12-14: pre-launch brand. Tracking alerts are muted while there's no
+  // ad spend in the last 7 days (api lib/prelaunch.ts).
+  pre_launch?: boolean;
   // Step 58 — white-label branding shown on the public share link (Step 40).
   brand_logo_url: string | null;
   brand_accent_color: string | null;
@@ -434,6 +437,20 @@ export function updateDiagnosticAlerts(clientId: string, diagnostic_alerts: bool
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ diagnostic_alerts }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
+}
+
+export function updatePreLaunch(clientId: string, pre_launch: boolean): Promise<Client> {
+  return apiRequest(`${API_URL}/clients/${clientId}/pre-launch`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pre_launch }),
   }).then(async (res) => {
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));

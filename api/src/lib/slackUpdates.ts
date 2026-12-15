@@ -9,6 +9,8 @@ import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
 import { createClientDraft, type DraftKind, type DraftResult } from './clientDrafts'
 import { buildWeeklySummary } from './clientFacing/weeklySummary'
 import { CLIENT_ROAS_LABEL, getBlendedMer, windowOf, type BlendedMer } from './clientFacing/blendedRoas'
+import { NET_SALES_NOTE, NET_SALES_NOTE_KEY, needsNetSalesNote } from './clientFacing/revenueBasis'
+import type { DraftPayload } from './clientDrafts/store'
 
 // Slack updates (2026-12-08). Every Monday at 8 AM ET:
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
@@ -379,8 +381,8 @@ function clientBlock(p: PacePeriod, prevLabel: string, mer: BlendedMer, prevMer:
 // summary, the monthly recap) becomes a draft in the team channel with
 // Approve & send / Edit / Skip (lib/clientDrafts, 2026-12-14). Nothing here
 // posts to a client channel; only clientDrafts/send.ts does, after a click.
-export async function deliverClientMessage(clientId: string, kind: DraftKind, dedupeKey: string, text: string): Promise<DraftResult> {
-  return createClientDraft(clientId, { kind, dedupeKey, text })
+export async function deliverClientMessage(clientId: string, kind: DraftKind, dedupeKey: string, text: string, payload?: DraftPayload): Promise<DraftResult> {
+  return createClientDraft(clientId, { kind, dedupeKey, text, payload })
 }
 
 const joinSection = (s: SlackSection) => `${s.title}\n\n${s.body}`
@@ -400,7 +402,7 @@ export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean 
     await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${summary.text}`)
     return { team: true, client: 'preview' }
   }
-  return { team: true, client: await deliverClientMessage(clientId, 'weekly_summary', summary.from, summary.text) }
+  return { team: true, client: await deliverClientMessage(clientId, 'weekly_summary', summary.from, summary.text, { notes: summary.notes }) }
 }
 
 /** The monthly recap on the 1st: the team version (teal) and a client draft. */
@@ -411,9 +413,12 @@ export async function sendMonthlyRecap(clientId: string, opts: { test?: boolean 
   const testTag = opts.test ? '🧪 *TEST* (only posted here)  ' : ''
   const ping = opts.test ? '' : '<!channel> '
   await postColored(cfg.teamUrl, { color: SLACK_COLORS.monthly, title: testTag + ping + u.team.title, body: u.team.body })
+  // The net sales switch line, on whichever summary reaches the client first.
+  const netNote = await needsNetSalesNote(clientId)
+  const text = joinSection(u.client) + (netNote ? `\n\n_${NET_SALES_NOTE}_` : '')
   if (opts.test) {
-    await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${joinSection(u.client)}`)
+    await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${text}`)
     return { team: true, client: 'preview' }
   }
-  return { team: true, client: await deliverClientMessage(clientId, 'monthly_recap', u.month.from, joinSection(u.client)) }
+  return { team: true, client: await deliverClientMessage(clientId, 'monthly_recap', u.month.from, text, { notes: netNote ? [NET_SALES_NOTE_KEY] : [] }) }
 }

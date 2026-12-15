@@ -13,6 +13,8 @@ export type DraftStatus = 'pending' | 'sending' | 'sent' | 'skipped' | 'expired'
 export interface DraftPayload {
   images?: SlackImage[]
   icaRunId?: string
+  /** One-time lines this draft carries (e.g. 'net_sales_basis'), so the next draft knows once it's delivered. */
+  notes?: string[]
 }
 
 export interface DraftEdit {

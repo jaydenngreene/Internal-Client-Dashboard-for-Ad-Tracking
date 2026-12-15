@@ -2,6 +2,7 @@ import { db } from '../../db'
 import { addDays, todayIn } from '../recommendations/performance'
 import { CLIENT_ROAS_LABEL, getBlendedMer, windowOf, type BlendedMer } from './blendedRoas'
 import { testingThemes } from './testingThemes'
+import { NET_SALES_NOTE, NET_SALES_NOTE_KEY, needsNetSalesNote } from './revenueBasis'
 
 // Weekly client summary (2026-12-14). Replaces the old client version of the
 // Monday update. Goes through the approval gate (lib/clientDrafts), never
@@ -24,6 +25,8 @@ export interface WeeklySummaryData {
   targetRoas: number | null
   winners: Winner[]
   themes: string[]
+  /** One-time lines (e.g. the net sales switch), shown above the footnote. */
+  notes?: string[]
 }
 
 const money = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`
@@ -71,17 +74,18 @@ export function renderWeeklySummary(d: WeeklySummaryData): string {
     lines.push('', "*What we're testing next*")
     for (const t of d.themes.slice(0, 2)) lines.push(`• ${t}`)
   }
+  if (d.notes?.length) lines.push('', ...d.notes.map((n) => `_${n}_`))
   lines.push('', `_Sales = total store sales (refunds excluded). ${CLIENT_ROAS_LABEL} = sales ÷ ad spend._`)
   return lines.join('\n')
 }
 
-export async function buildWeeklySummary(clientId: string, todayOverride?: string): Promise<{ text: string; from: string; to: string }> {
+export async function buildWeeklySummary(clientId: string, todayOverride?: string): Promise<{ text: string; from: string; to: string; notes: string[] }> {
   const today = todayOverride ?? todayIn('America/New_York')
   const to = addDays(today, -1)
   const from = addDays(to, -6)
   const { rows } = await db.query<{ name: string; target_roas: string | null }>(`SELECT name, target_roas FROM clients WHERE id = $1`, [clientId])
   if (!rows[0]) throw new Error('Client not found')
-  const [mer, winners, themes] = await Promise.all([
+  const [mer, winners, themes, netNote] = await Promise.all([
     getBlendedMer(clientId, windowOf(from, to)),
     db
       .query<Winner>(
@@ -93,11 +97,16 @@ export async function buildWeeklySummary(clientId: string, todayOverride?: strin
       )
       .then((r) => r.rows),
     testingThemes(clientId, today),
+    needsNetSalesNote(clientId),
   ])
   const target = rows[0].target_roas !== null ? Number(rows[0].target_roas) : null
   return {
-    text: renderWeeklySummary({ clientName: rows[0].name, from, to, mer, targetRoas: target && target > 0 ? target : null, winners, themes }),
+    text: renderWeeklySummary({
+      clientName: rows[0].name, from, to, mer, targetRoas: target && target > 0 ? target : null, winners, themes,
+      notes: netNote ? [NET_SALES_NOTE] : [],
+    }),
     from,
     to,
+    notes: netNote ? [NET_SALES_NOTE_KEY] : [],
   }
 }

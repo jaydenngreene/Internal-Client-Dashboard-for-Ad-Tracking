@@ -1,16 +1,19 @@
 import { db } from '../../db'
+import { revenueBasis } from '../metrics/storeRevenue'
 
-// Net sales switch (2027-01-01, Agent 3's METRICS_REVENUE_BASIS flag). The
-// first client summary each client gets after the switch carries one line
-// explaining it. "Gets" = a draft that was approved (sending or sent): a
+// Net sales switch (METRICS_REVENUE_BASIS, lib/metrics/storeRevenue). Keyed
+// off the EFFECTIVE basis: net sales only counts once the coverage guard has
+// let it take effect, so the line never shows while reports are still on
+// total price. The first client summary each client gets after the switch
+// carries one line explaining it. "Gets" = a draft that was approved (sending or sent): a
 // skipped or expired draft doesn't count, so the line moves to the next one.
 
 export const NET_SALES_NOTE = 'Sales now shown excluding tax and shipping.'
 export const NET_SALES_NOTE_KEY = 'net_sales_basis'
 
-/** Same read as Agent 3's lib/metrics; swap for its helper on rebase. */
-export function isNetSalesBasis(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.METRICS_REVENUE_BASIS === 'net_sales'
+/** True when reports are on net sales right now (the effective basis). */
+export function isNetSalesBasis(): boolean {
+  return revenueBasis() === 'net_sales'
 }
 
 /** True when this client's next summary should carry the net sales line. */

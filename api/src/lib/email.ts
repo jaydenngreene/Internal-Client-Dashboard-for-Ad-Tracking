@@ -49,7 +49,7 @@ export function sendVerificationEmail(to: string, verifyUrl: string): Promise<vo
 
 // 2026-12-14: Sales, Ad spend, Return on ad spend and Orders only. No profit
 // or ROI. Return on ad spend is the one client number (store sales / ad
-// spend without custom costs, lib/clientFacing/blendedRoas.ts).
+// spend without custom costs, lib/metrics getBlendedMer).
 export interface ScheduledReportSummary {
   clientName: string
   from: string
@@ -69,7 +69,7 @@ const money = (n: number, currency: string) =>
 
 // Step 57 — the periodic (weekly/monthly) account summary a client owner opts
 // into via clients.report_schedule_frequency. Numbers come from the one
-// client ROAS (lib/clientFacing/blendedRoas.ts), never profit or ROI.
+// client ROAS (lib/metrics getBlendedMer), never profit or ROI.
 export function sendScheduledReportEmail(to: string, s: ScheduledReportSummary): Promise<void> {
   return sendEmail(to, `${s.clientName} performance summary: ${s.from} to ${s.to}`, scheduledReportHtml(s))
 }

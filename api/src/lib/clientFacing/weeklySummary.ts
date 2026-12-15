@@ -1,6 +1,8 @@
 import { db } from '../../db'
 import { addDays, todayIn } from '../recommendations/performance'
-import { CLIENT_ROAS_LABEL, getBlendedMer, windowOf, type BlendedMer } from './blendedRoas'
+import { CLIENT_ROAS_LABEL } from './clientRoas'
+import { getBlendedMer, type BlendedMer } from '../metrics/roas'
+import { makeWindow } from '../metrics/windows'
 import { testingThemes } from './testingThemes'
 import { NET_SALES_NOTE, NET_SALES_NOTE_KEY, needsNetSalesNote } from './revenueBasis'
 
@@ -86,7 +88,7 @@ export async function buildWeeklySummary(clientId: string, todayOverride?: strin
   const { rows } = await db.query<{ name: string; target_roas: string | null }>(`SELECT name, target_roas FROM clients WHERE id = $1`, [clientId])
   if (!rows[0]) throw new Error('Client not found')
   const [mer, winners, themes, netNote] = await Promise.all([
-    getBlendedMer(clientId, windowOf(from, to)),
+    getBlendedMer(clientId, makeWindow(from, to)),
     db
       .query<Winner>(
         `SELECT DISTINCT a.name AS angle, c.format

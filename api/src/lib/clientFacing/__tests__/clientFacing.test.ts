@@ -3,26 +3,49 @@ import Fastify from 'fastify'
 
 const query = vi.fn()
 vi.mock('../../../db', () => ({ db: { query: (...a: unknown[]) => query(...a) } }))
+const verdicts = vi.fn()
+vi.mock('../../rulebook/store', () => ({ getVerdicts: (...a: unknown[]) => verdicts(...a) }))
+vi.mock('../../rulebook/cards', async (orig) => ({ ...(await orig<typeof import('../../rulebook/cards')>()), verdictRuleLine: () => 'Rule line.', verdictSourceLine: () => 'Source line.' }))
 
 import { renderWeeklySummary, roasVsTarget, winnerLine, buildWeeklySummary } from '../weeklySummary'
 import { testingThemes } from '../testingThemes'
-import { getBlendedMer, merOf, windowOf } from '../blendedRoas'
-import { draftKindOf, isNewWinningAd, winningAdClientText } from '../../../jobs/slackUpdates/run'
+import { readFileSync, existsSync } from 'fs'
+import { join } from 'path'
+import { roas } from '../../metrics/roas'
+import { makeWindow } from '../../metrics/windows'
+import { draftKindOf, evaluateTeamAlerts, winningAdClientText } from '../../../jobs/slackUpdates/run'
 import { scheduledReportHtml } from '../../email'
 import { publicShareRoutes } from '../../../routes/publicShare'
 
 const mer = { netSales: 12_480, orders: 140, newCustomers: 96, adSpend: 3_900, customCosts: 500, mer: 3.2 }
 
 describe('one client ROAS', () => {
-  it('is store sales / ad spend, custom costs never in it', async () => {
-    query.mockResolvedValueOnce({ rows: [{ sales: '1000', orders: '10', nc: '4', ad_spend: '250', custom: '400' }] })
-    const r = await getBlendedMer('c1', windowOf('2026-12-07', '2026-12-13'))
-    expect(r).toEqual({ netSales: 1000, orders: 10, newCustomers: 4, adSpend: 250, customCosts: 400, mer: 4 })
-    const sql = String(query.mock.calls[0][0])
-    expect(sql).toContain("AT TIME ZONE 'America/New_York'")
-    expect(sql).not.toMatch(/attributions|attributed_revenue/)
-    expect(merOf(100, 0)).toBeNull()
-    expect(windowOf('2026-12-07', '2026-12-13').days).toBe(7)
+  it('comes from lib/metrics getBlendedMer (no local copy, no click-attributed revenue)', () => {
+    const src = (f: string) => readFileSync(join(__dirname, '..', '..', '..', f), 'utf8')
+    expect(existsSync(join(__dirname, '..', 'blendedRoas.ts'))).toBe(false)
+    for (const f of ['lib/clientFacing/weeklySummary.ts', 'lib/slackUpdates.ts', 'routes/publicShare.ts', 'jobs/scheduledReports/run.ts']) {
+      expect(src(f)).toMatch(/import \{ getBlendedMer[^}]*\} from '[./]*(lib\/)?metrics\/roas'/)
+      expect(src(f)).not.toMatch(/attributions|attributed_revenue/)
+    }
+    // The team weekly update keeps its profit lines; the client paths never do.
+    for (const f of ['lib/clientFacing/weeklySummary.ts', 'routes/publicShare.ts', 'jobs/scheduledReports/run.ts']) {
+      expect(src(f)).not.toMatch(/trueProfit|computeTrueProfit/)
+    }
+    expect(roas(100, 0)).toBeNull()
+    expect(makeWindow('2026-12-07', '2026-12-13').days).toBe(7)
+  })
+})
+
+describe('team-only sections stay out of client text', () => {
+  it('the funnel table is in the team weekly update only; client code never builds profit, fees or funnel', () => {
+    const src = (f: string) => readFileSync(join(__dirname, '..', '..', '..', f), 'utf8')
+    expect(src('lib/slackUpdates.ts')).toMatch(/funnelWeeklySection\(clientId, today\)/)
+    const clientFiles = ['weeklySummary.ts', 'testingThemes.ts', 'revenueBasis.ts', 'clientRoas.ts'].map((f) => `lib/clientFacing/${f}`)
+      .concat(['blocks.ts', 'index.ts', 'send.ts', 'store.ts', 'sweep.ts', 'interactions.ts'].map((f) => `lib/clientDrafts/${f}`))
+    for (const f of clientFiles) {
+      const code = src(f).replace(/^\s*\/\/.*$/gm, '')
+      expect(code, f).not.toMatch(/funnel|profit|agency_fee|agencyFee|fee_percent|\broi\b/i)
+    }
   })
 })
 
@@ -99,12 +122,21 @@ describe('winning ad alert', () => {
     expect(draftKindOf('spend_runaway')).toBeNull()
   })
 
-  it('stub winner rule keeps the old thresholds until Agent 1 swaps it', () => {
-    const base = { daysLive: 10, spend: 300, sales: 6, roas: 3, accountRoas: 2, accountCpa: 40 }
-    expect(isNewWinningAd(base)).toBe(true)
-    expect(isNewWinningAd({ ...base, daysLive: 22 })).toBe(false)
-    expect(isNewWinningAd({ ...base, sales: 4 })).toBe(false)
-    expect(isNewWinningAd({ ...base, roas: 2.4 })).toBe(false)
+  it("uses the rulebook's new_winner verdict; team copy names the ad, client draft is facts only", async () => {
+    query.mockResolvedValue({ rows: [] })
+    verdicts.mockResolvedValueOnce([
+      {
+        level: 'ad', newWinner: true, entityId: 'ad1', entityName: 'Hook A', campaignName: 'Prospecting',
+        numbers: [{ key: 'spend14day', value: 640 }, { key: 'purchases14day', value: 12.4 }, { key: 'roas14day', value: 3.1 }, { key: 'daysLive', value: 9 }],
+      },
+      { level: 'ad', newWinner: false, entityId: 'ad2', entityName: 'Old', numbers: [] },
+    ])
+    const alerts = await evaluateTeamAlerts({ id: 'c1', name: 'Acme', monthly_revenue_goal: null, monthly_budget_target: null }, '2026-12-14')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].kind).toBe('winning_ad:facebook_ads::ad1')
+    expect(alerts[0].message).toContain('"Hook A"')
+    expect(alerts[0].clientMessage).toBe(winningAdClientText(9, 12.4, 640))
+    expect(alerts[0].clientMessage).not.toMatch(/Hook A|budget|roas|3\.1/i)
   })
 })
 
@@ -115,6 +147,7 @@ describe('winning ad client text', () => {
     expect(t).not.toMatch(/budget|roas|\$\d+\.\d+ back|for every/i)
     expect(winningAdClientText(18, 5, 300)).toMatch(/^.*Over the last 14 days it has brought in 5 purchases/)
     expect(winningAdClientText(1, 1, 50)).toContain('first 1 day it has brought in 1 purchase from')
+    expect(winningAdClientText(null, 5, 300)).toContain('Over the last 14 days')
   })
 })
 
@@ -133,7 +166,9 @@ describe('public share link', () => {
     query.mockImplementation(async (q: unknown) => {
       const sql = String(q)
       if (sql.includes('public_share_token')) return { rows: [{ id: 'c1', name: 'Acme', brand_logo_url: null, brand_accent_color: null }] }
-      if (sql.includes('WITH firsts')) return { rows: [{ sales: '1000', orders: '10', nc: '4', ad_spend: '250', custom: '400' }] }
+      if (sql.includes('AS new_customers')) return { rows: [{ revenue: '1000', orders: '10', new_customers: '4' }] }
+      if (sql.includes('FROM ad_costs') && sql.includes('AS spend')) return { rows: [{ spend: '250' }] }
+      if (sql.includes('FROM custom_costs')) return { rows: [{ spend: '400' }] }
       return { rows: [] }
     })
     const app = Fastify()

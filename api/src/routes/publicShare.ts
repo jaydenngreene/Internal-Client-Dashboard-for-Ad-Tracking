@@ -1,7 +1,9 @@
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { defaultRange } from './reports'
-import { getBlendedMer, windowOf } from '../lib/clientFacing/blendedRoas'
+import { getBlendedMer } from '../lib/metrics/roas'
+import { makeWindow } from '../lib/metrics/windows'
+import { revenueSql } from '../lib/metrics/storeRevenue'
 
 // Client-facing white-label report (Step 40) — deliberately unauthenticated, the
 // public_share_token itself IS the credential (same trust model as any
@@ -14,7 +16,7 @@ import { getBlendedMer, windowOf } from '../lib/clientFacing/blendedRoas'
 //
 // 2026-12-14: Sales, Ad spend, Return on ad spend and Orders only. No profit
 // or ROI, and no click-attributed revenue: sales are store sales and return
-// on ad spend is the one client number (lib/clientFacing/blendedRoas.ts).
+// on ad spend is the one client number (lib/metrics getBlendedMer).
 export async function publicShareRoutes(app: FastifyInstance) {
   app.get<{ Params: { token: string }; Querystring: { from?: string; to?: string } }>(
     '/public/share/:token/overview',
@@ -34,15 +36,15 @@ export async function publicShareRoutes(app: FastifyInstance) {
       const { from, to } = defaultRange(req.query.from, req.query.to)
 
       const [totals, costByDay, salesByDay] = await Promise.all([
-        getBlendedMer(client.id, windowOf(from, to)),
+        getBlendedMer(client.id, makeWindow(from, to)),
         db.query<{ date: string; total: string }>(
           `SELECT date::text, SUM(spend) AS total FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 GROUP BY date`,
           [client.id, from, to]
         ),
         db.query<{ date: string; total: string }>(
-          `SELECT (purchased_at AT TIME ZONE 'America/New_York')::date::text AS date, SUM(revenue) AS total
-           FROM purchases
-           WHERE client_id = $1 AND NOT refunded AND (purchased_at AT TIME ZONE 'America/New_York')::date BETWEEN $2::date AND $3::date
+          `SELECT (p.purchased_at AT TIME ZONE 'America/New_York')::date::text AS date, SUM(${revenueSql('p')}) AS total
+           FROM purchases p
+           WHERE p.client_id = $1 AND NOT p.refunded AND (p.purchased_at AT TIME ZONE 'America/New_York')::date BETWEEN $2::date AND $3::date
            GROUP BY 1`,
           [client.id, from, to]
         ),

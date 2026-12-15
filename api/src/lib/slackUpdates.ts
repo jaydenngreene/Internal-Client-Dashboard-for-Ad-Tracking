@@ -8,7 +8,10 @@ import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCha
 import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
 import { createClientDraft, type DraftKind, type DraftResult } from './clientDrafts'
 import { buildWeeklySummary } from './clientFacing/weeklySummary'
-import { CLIENT_ROAS_LABEL, getBlendedMer, windowOf, type BlendedMer } from './clientFacing/blendedRoas'
+import { CLIENT_ROAS_LABEL } from './clientFacing/clientRoas'
+import { getBlendedMer, type BlendedMer } from './metrics/roas'
+import { makeWindow } from './metrics/windows'
+import { funnelWeeklySection } from './funnel'
 import { NET_SALES_NOTE, NET_SALES_NOTE_KEY, needsNetSalesNote } from './clientFacing/revenueBasis'
 import type { DraftPayload } from './clientDrafts/store'
 
@@ -25,7 +28,7 @@ import type { DraftPayload } from './clientDrafts/store'
 // Mar 1; it used to ride along with the first Monday's weekly update).
 // Team ROAS is blended (store revenue / ad spend). Client ROAS is the one
 // client number: store sales / ad spend without custom costs
-// (clientFacing/blendedRoas.ts), labeled "Return on ad spend".
+// (lib/metrics getBlendedMer), labeled "Return on ad spend".
 
 export interface SlackConfig {
   teamUrl: string | null
@@ -220,6 +223,16 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     }
   }
 
+  // Funnel table (lib/funnel.ts, fix/sop-gaps): TEAM only, never in a client draft.
+  const funnel = await funnelWeeklySection(clientId, today).catch((err) => {
+    console.error(`[slackUpdates] funnel section failed for ${clientId}:`, (err as Error).message)
+    return null
+  })
+  if (funnel) {
+    t.push('')
+    t.push(funnel)
+  }
+
   if (ads.top.length > 0 || ads.losing.length > 0) {
     t.push('')
     if (ads.top.length > 0) {
@@ -336,8 +349,8 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
   const prevTo = addDays(from, -1)
   const [recap, mer, prevMer] = await Promise.all([
     getPaceReport(clientId, from, to, 'months'),
-    getBlendedMer(clientId, windowOf(from, to)),
-    getBlendedMer(clientId, windowOf(`${prevTo.slice(0, 7)}-01`, prevTo)),
+    getBlendedMer(clientId, makeWindow(from, to)),
+    getBlendedMer(clientId, makeWindow(`${prevTo.slice(0, 7)}-01`, prevTo)),
   ])
   const dashboard = process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}/clients/${clientId}` : null
   const r = recap.current
@@ -362,7 +375,7 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
 // Client comparisons use plain totals (what a client would check by hand),
 // not the per-day rates the team view uses.
 // Sales, orders, spend and return on ad spend are the one client number
-// (clientFacing/blendedRoas.ts: ad spend without custom costs).
+// (lib/metrics getBlendedMer: ad spend without custom costs).
 function clientBlock(p: PacePeriod, prevLabel: string, mer: BlendedMer, prevMer: BlendedMer): string {
   const avg = mer.orders > 0 ? mer.netSales / mer.orders : null
   const lines = [

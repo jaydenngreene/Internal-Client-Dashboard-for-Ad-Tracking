@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // The net sales switch line (2027-01-01): on the first client summary each
-// client gets after METRICS_REVENUE_BASIS=net_sales, and only that one.
+// client gets once net sales is the effective basis, and only that one.
 // Skipped or expired drafts don't count as delivered.
 
 type Row = { client_id: string; status: string; payload: { notes?: string[] } }
@@ -16,6 +16,8 @@ const query = vi.fn(async (q: unknown, params: unknown[] = []) => {
   return { rows: [] }
 })
 vi.mock('../../../db', () => ({ db: { query: (q: unknown, p: unknown[]) => query(q, p) } }))
+let basis: 'total_price' | 'net_sales' = 'total_price'
+vi.mock('../../metrics/storeRevenue', () => ({ revenueBasis: () => basis }))
 
 import { isNetSalesBasis, needsNetSalesNote, NET_SALES_NOTE, NET_SALES_NOTE_KEY } from '../revenueBasis'
 import { renderWeeklySummary } from '../weeklySummary'
@@ -39,13 +41,15 @@ describe('net sales note', () => {
     query.mockClear()
   })
   afterEach(() => {
-    delete process.env.METRICS_REVENUE_BASIS
+    basis = 'total_price'
   })
 
-  it('reads the flag the same way Agent 3 does', () => {
-    expect(isNetSalesBasis({ METRICS_REVENUE_BASIS: 'net_sales' })).toBe(true)
-    expect(isNetSalesBasis({ METRICS_REVENUE_BASIS: 'gross' })).toBe(false)
-    expect(isNetSalesBasis({})).toBe(false)
+  it('keys off the effective basis (lib/metrics), not the env flag alone', () => {
+    process.env.METRICS_REVENUE_BASIS = 'net_sales' // requested, but coverage not complete yet
+    expect(isNetSalesBasis()).toBe(false)
+    delete process.env.METRICS_REVENUE_BASIS
+    basis = 'net_sales'
+    expect(isNetSalesBasis()).toBe(true)
   })
 
   it('is not shown on the old basis', async () => {
@@ -55,7 +59,7 @@ describe('net sales note', () => {
   })
 
   it('is shown once: on the first summary that reaches the client, not after', async () => {
-    process.env.METRICS_REVENUE_BASIS = 'net_sales'
+    basis = 'net_sales'
     const first = await nextSummary('c1')
     expect(first.text).toContain(`_${NET_SALES_NOTE}_`)
     first.row.status = 'sent'
@@ -66,7 +70,7 @@ describe('net sales note', () => {
   })
 
   it('carries to the next draft after a skip or an expiry', async () => {
-    process.env.METRICS_REVENUE_BASIS = 'net_sales'
+    basis = 'net_sales'
     const first = await nextSummary('c1')
     first.row.status = 'skipped'
     const second = await nextSummary('c1')

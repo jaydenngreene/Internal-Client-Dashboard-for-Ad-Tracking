@@ -104,7 +104,7 @@ describe('Step 4: uniqueness', () => {
 
 describe('Step 6: kill, watch, graduate', () => {
   const bar = { targetCpa: 30, targetRoas: null, medianLinkCtr: 1.5, today: '2026-12-20' }
-  const r = (o: Partial<Parameters<typeof judge>[0]>) => ({ spend: 0, purchases: 0, revenue: 0, impressions: 10000, linkClicks: 150, addToCarts: 0, watchSince: null, ...o })
+  const r = (o: Partial<Parameters<typeof judge>[0]>) => ({ spend: 0, purchases: 0, revenue: 0, impressions: 10000, linkClicks: 150, addToCarts: 0, watchSince: null, launchDate: '2026-12-10', ...o })
 
   it('waits until the spend threshold', () => {
     expect(judge(r({ spend: 20 }), bar).verdict).toBe('pending')
@@ -233,8 +233,9 @@ describe('business type rules (lead gen, local service, info)', () => {
     expect(d.reason).toContain('Earliest kill 2026-12-21')
     expect(judge(r({ spend: 60, launchDate: '2026-12-16' }), lead).verdict).toBe('kill')
   })
-  it('ecommerce is unchanged (no wait)', () => {
-    expect(judge(r({ spend: 60, launchDate: '2026-12-19' }), base).verdict).toBe('kill')
+  it('ecommerce: no kill in the first 72 hours (one rulebook), then the kill', () => {
+    expect(judge(r({ spend: 60, launchDate: '2026-12-19' }), base).verdict).toBe('pending')
+    expect(judge(r({ spend: 60, launchDate: '2026-12-17' }), base).verdict).toBe('kill')
   })
   it('names the real conversion in the reason', () => {
     expect(judge(r({ spend: 60, launchDate: '2026-12-01' }), lead).reason).toContain('0 leads')

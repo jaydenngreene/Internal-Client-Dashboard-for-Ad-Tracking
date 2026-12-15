@@ -24,6 +24,8 @@ import * as path from 'path'
 
 const OUT = process.argv[2] ?? path.join(process.cwd(), 'backtest-out')
 const DAYS = Number(process.argv[3] ?? 60)
+/** Optional last ET day (YYYY-MM-DD), to rerun the same window later. */
+const LAST_DAY = process.argv[4] ?? null
 
 function loadDatabaseUrl(): void {
   if (!process.env.DATABASE_URL) {
@@ -62,6 +64,7 @@ async function main() {
   const { chooseSource, numbersFor } = (require('../src/lib/rulebook/source') as typeof import('../src/lib/rulebook/source'))
   const { resolveRulebookTarget } = (require('../src/lib/rulebook/target') as typeof import('../src/lib/rulebook/target'))
   const { addDays, etToday } = (require('../src/lib/rulebook/metricsPort') as typeof import('../src/lib/rulebook/metricsPort'))
+  const { groupStarved, pickStarved } = (require('../src/lib/starvedAdsets') as typeof import('../src/lib/starvedAdsets'))
   const legacy = (require('./backtest/legacy/rules') as typeof import('./backtest/legacy/rules'))
 
   let dataLabel = 'Kado tracked = last-paid-click SQL fallback (lib/rulebook/fallback.ts): lib/metrics getDailyAdRows not in this checkout'
@@ -79,8 +82,8 @@ async function main() {
 
   fs.mkdirSync(OUT, { recursive: true })
   const today = etToday()
-  const lastDay = addDays(today, -1)
-  const firstDay = addDays(today, -DAYS)
+  const lastDay = LAST_DAY ?? addDays(today, -1)
+  const firstDay = addDays(lastDay, -(DAYS - 1))
   const loadFrom = addDays(firstDay, -45)
 
   const { rows: clients } = await db.query<{ id: string; name: string; niche: string | null; target_roas: string | null; target_cpa: string | null; cogs_percent: string | null; payment_fee_percent: string | null; fulfillment_cost_flat: string | null; overrides: unknown }>(
@@ -104,6 +107,13 @@ async function main() {
   const summary: Record<string, unknown>[] = []
   const totals = { newCounts: {} as Tally, oldCounts: {} as Tally, newUnique: {} as Tally, oldUnique: {} as Tally, next: {} as Record<string, { n: number; good: number }>, oldNext: {} as Record<string, { n: number; good: number }> }
   const variants = { raisesB1: 0, raisesB0: 0, holdsBlockingRaise: 0, sourceDaysMeta0: 0, sourceDaysMeta3: 0, sourceFlips0: 0, sourceFlips3: 0, clientDays: 0 }
+  // v2 (2026-12-14 decisions): raises follow-up, pause 20% vs 50% (cuts simulated), held label, starved grouping.
+  const v2 = {
+    raises: { n: 0, judged: 0, hit: 0, laterCutOrPaused: 0 },
+    pause: { p20: { n: 0, judged: 0, hit: 0, cutsSimulated: 0 }, p50: { n: 0, judged: 0, hit: 0, cutsSimulated: 0 } },
+    held: { n: 0, atOrAboveTarget: 0, protectedAboveTargetUnlabeled: 0 },
+    starved: { rows: 0, groups: 0, lines: 0, more: 0, clientDays: 0 },
+  }
   const bump = (t: Tally, k: string, n = 1) => (t[k] = (t[k] ?? 0) + n)
 
   for (const c of clients) {
@@ -143,6 +153,12 @@ async function main() {
     }
 
     const perClient: Record<string, unknown>[] = []
+    const history = new Map<string, { date: string; action: string }[]>()
+    const newSim = () => ({ changes: new Map<string, { at: string; before: number | null; after: number | null }[]>(), budget: new Map<string, number>(), paused: new Set<string>() })
+    const sim20 = newSim()
+    const sim50 = newSim()
+    const starvedShown = new Map<string, { starvedCount: number; shownOn: string }>()
+    const raiseDays: { date: string; level: string; id: string; hit: boolean | null }[] = []
     let prevSource0: string | null = null
     let prevSource3: string | null = null
     const uniqNew = new Map<string, Set<string>>()
@@ -163,7 +179,7 @@ async function main() {
       if (prevSource3 !== null && prevSource3 !== s3.source) variants.sourceFlips3++
       prevSource0 = s0.source
       prevSource3 = s3.source
-      const source = s0.source
+      const source = chooseSource(counts, settings).source
       const t30 = sumWin(addDays(settledEnd, -29), settledEnd)
       const n30 = numbersFor(t30, source)
       const target = resolveRulebookTarget({
@@ -184,11 +200,68 @@ async function main() {
         budgetChanges.set(ch.object_id, l)
       }
       const input = { today: D, now, settings, fullSettings: settings, rows: dayRows, meta: { liveAds: null, liveAdsets: null, learning: new Map(), campaignBudgets: new Map() }, budgetChanges, target, source, ecommerce }
+      // Main run: the settings as decided (B=0, C=3, pause at 20%, held only under target).
       const run1 = evaluateDay(input)
-      const run0 = evaluateDay({ ...input, fullSettings: { ...settings, holdBlocksRaises: 0 } })
-      variants.raisesB1 += run1.verdicts.filter((v) => v.action === 'raise').length
-      variants.raisesB0 += run0.verdicts.filter((v) => v.action === 'raise').length
-      variants.holdsBlockingRaise += run1.verdicts.filter((v) => v.action === 'hold' && v.blocked === 'raise').length
+      const runB1 = evaluateDay({ ...input, fullSettings: { ...settings, holdBlocksRaises: 1 } })
+      variants.raisesB1 += runB1.verdicts.filter((v) => v.action === 'raise').length
+      variants.raisesB0 += run1.verdicts.filter((v) => v.action === 'raise').length
+      variants.holdsBlockingRaise += runB1.verdicts.filter((v) => v.action === 'hold' && v.blocked === 'raise').length
+      for (const v of run1.verdicts) (history.get(v.entityId) ?? history.set(v.entityId, []).get(v.entityId)!).push({ date: D, action: v.action })
+
+      // Pause 20% vs 50%: the same day with earlier cuts applied as if accepted.
+      for (const [key, sim] of [['p20', sim20], ['p50', sim50]] as const) {
+        const merged = new Map(budgetChanges)
+        for (const [id, l] of sim.changes) merged.set(id, [...(merged.get(id) ?? []), ...l])
+        const r = evaluateDay({ ...input, budgetChanges: merged, fullSettings: { ...settings, pauseOverPct: key === 'p20' ? 0.2 : 0.5 } })
+        for (const v of r.verdicts) {
+          if (v.level === 'ad' || sim.paused.has(v.entityId)) continue
+          if (v.action === 'cut' || v.action === 'rollback') {
+            const base = sim.budget.get(v.entityId) ?? 100
+            const after = base * (1 - (v.step ?? 0.2))
+            sim.changes.set(v.entityId, [...(sim.changes.get(v.entityId) ?? []), { at: `${D}T14:00:00.000Z`, before: base, after }])
+            sim.budget.set(v.entityId, after)
+            v2.pause[key].cutsSimulated++
+          } else if (v.action === 'pause') {
+            sim.paused.add(v.entityId)
+            v2.pause[key].n++
+            if (addDays(D, 6) <= lastDay && target.roas !== null) {
+              const n = nextOf(v.level, v.entityId, D, source)
+              v2.pause[key].judged++
+              if ((n.roas ?? 0) < target.roas) v2.pause[key].hit++
+            }
+          }
+        }
+      }
+
+      // Held label: only under target. Count holds at or above target (should be 0), and
+      // protected-above-target entities that got no label (the would-be negative, from a non-ecommerce run).
+      for (const v of run1.verdicts) {
+        if (v.action !== 'hold') continue
+        v2.held.n++
+        const roas = v.numbers.find((f) => f.key.startsWith('roas'))?.value ?? null
+        if (roas !== null && target.roas !== null && roas >= target.roas - 1e-9) v2.held.atOrAboveTarget++
+      }
+      if (ecommerce && target.roas !== null) {
+        const bare = evaluateDay({ ...input, ecommerce: false })
+        const ents = new Map([...run1.entities.ads, ...run1.entities.adsets, ...run1.entities.campaigns].map((e) => [`${e.level}:${e.id}`, e]))
+        for (const v of bare.verdicts) {
+          if (!['turn_off', 'cut', 'pause', 'rollback', 'watch'].includes(v.action)) continue
+          const e = ents.get(`${v.level}:${v.entityId}`)
+          const n = e ? numbersFor(e.windows.settled7, source) : null
+          if (n?.roas != null && n.roas >= target.roas - 1e-9) v2.held.protectedAboveTargetUnlabeled++
+        }
+      }
+
+      // Starved: rows before grouping vs ad set lines after grouping, the cap and the weekly mute.
+      const starvedRows = run1.verdicts.filter((v) => v.action === 'starved' && v.level === 'ad')
+      const groups = groupStarved(starvedRows as unknown as Parameters<typeof groupStarved>[0], settings)
+      const pick = pickStarved(groups, starvedShown, D)
+      for (const g of pick.show) starvedShown.set(g.adsetId, { starvedCount: g.count, shownOn: D })
+      v2.starved.clientDays++
+      v2.starved.rows += starvedRows.length
+      v2.starved.groups += groups.length
+      v2.starved.lines += pick.show.length
+      if (pick.more > 0) v2.starved.more++
 
       const hasNext = addDays(D, 6) <= lastDay
       const judgeNext = (kind: string, level: string, id: string, into: Record<string, { n: number; good: number }>) => {
@@ -215,6 +288,14 @@ async function main() {
       for (const v of run1.verdicts) {
         const k = kindOf(v.action, v.level)
         if (!k) continue
+        if (v.action === 'raise') {
+          let hit: boolean | null = null
+          if (addDays(D, 6) <= lastDay && target.roas !== null) {
+            const n = nextOf(v.level, v.entityId, D, source)
+            hit = n.roas !== null && n.roas >= target.roas
+          }
+          raiseDays.push({ date: D, level: v.level, id: v.entityId, hit })
+        }
         bump(dayNew, k)
         bump(totals.newCounts, k)
         addU(uniqNew, k, v.entityId)
@@ -261,16 +342,28 @@ async function main() {
 
       perClient.push({
         date: D,
-        source: s0.source,
-        sourceIfMin3: s3.source,
+        source: chooseSource(counts, settings).source,
+        sourceIfMin0: s0.source,
         trackingRatio: s0.ratio === null ? '' : s0.ratio.toFixed(3),
         targetRoas: target.roas?.toFixed(2) ?? '',
         targetCpa: target.cpa?.toFixed(2) ?? '',
         targetSource: target.source,
         holdRoas: target.holdRoas.toFixed(2),
         ...Object.fromEntries(['flagged', 'cut', 'raised', 'winners', 'fatigue', 'starved', 'holds'].flatMap((k) => [[`new_${k}`, dayNew[k] ?? 0], [`old_${k}`, dayOld[k] ?? 0]])),
-        raisesIfHoldAllowsRaises: run0.verdicts.filter((v) => v.action === 'raise').length,
+        raisesIfHoldBlocksRaises: runB1.verdicts.filter((v) => v.action === 'raise').length,
+        starvedRows: starvedRows.length,
+        starvedLines: pick.show.length,
+        starvedMore: pick.more,
       })
+    }
+    for (const r of raiseDays) {
+      v2.raises.n++
+      if (r.hit !== null) {
+        v2.raises.judged++
+        if (r.hit) v2.raises.hit++
+      }
+      const until = addDays(r.date, 14)
+      if ((history.get(r.id) ?? []).some((h) => h.date > r.date && h.date <= until && ['cut', 'rollback', 'pause'].includes(h.action))) v2.raises.laterCutOrPaused++
     }
     for (const [k, s] of uniqNew) bump(totals.newUnique, k, s.size)
     for (const [k, s] of uniqOld) bump(totals.oldUnique, k, s.size)
@@ -284,8 +377,8 @@ async function main() {
 
   const kinds = ['flagged', 'cut', 'raised', 'winners', 'fatigue', 'starved', 'holds']
   const pct = (x?: { n: number; good: number }) => (x && x.n ? `${Math.round((x.good / x.n) * 100)}% of ${x.n}` : 'n/a')
-  const outJson = { dataLabel, firstDay, lastDay, clients: summary, totals, variants, kinds, pct: Object.fromEntries(kinds.map((k) => [k, { new: pct(totals.next[k]), old: pct(totals.oldNext[k]) }])) }
-  fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(outJson, null, 2))
+  const outJson = { dataLabel, firstDay, lastDay, clients: summary, totals, variants, v2, kinds, pct: Object.fromEntries(kinds.map((k) => [k, { new: pct(totals.next[k]), old: pct(totals.oldNext[k]) }])) }
+  fs.writeFileSync(path.join(OUT, 'results_v2.json'), JSON.stringify(outJson, null, 2))
   console.log(JSON.stringify(outJson, null, 2))
   await db.end()
 }

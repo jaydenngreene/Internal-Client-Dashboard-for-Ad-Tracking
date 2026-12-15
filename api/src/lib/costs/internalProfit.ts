@@ -1,6 +1,6 @@
 import { db } from '../../db'
 import type { EtDate } from '../metrics/etDate'
-import { retainerForRange, revShareForOrder, type AgencyFeeSettings } from './agencyFee'
+import { NO_AGENCY_FEE, retainerForRange, revShareForOrder, type AgencyFeeSettings } from './agencyFee'
 import { loadCostSettings, loadOrderCostRows } from './breakEven'
 import { fulfillmentCost, orderCogs, orderFee, pct, round2, type CostSettings, type OrderCostRow } from './math'
 import { getAgencyFeeSettings } from './settings'
@@ -33,14 +33,20 @@ export interface InternalProfit {
   coverage: {
     ordersWithLines: number
     unitsCostedPct: number | null
+    /** % of units whose cost is "estimated from current cost". */
+    unitsEstimatedPct: number | null
+    unitsManualPct: number | null
     ordersWithActualFeePct: number | null
   }
+  /** The user's own company: no agency fee at all. */
+  internalBrand: boolean
 }
 
 /** Pure. */
-export function computeInternalProfit(rows: OrderCostRow[], s: CostSettings, agency: AgencyFeeSettings, adSpend: number, from: EtDate, to: EtDate): InternalProfit {
+export function computeInternalProfit(rows: OrderCostRow[], s: CostSettings, agencyIn: AgencyFeeSettings, adSpend: number, from: EtDate, to: EtDate, internalBrand = false): InternalProfit {
+  const agency: AgencyFeeSettings = internalBrand ? { ...NO_AGENCY_FEE } : agencyIn
   let sales = 0, cogs = 0, fees = 0, fulfillment = 0, rev = 0
-  let ordersWithLines = 0, units = 0, unitsCosted = 0, actualFees = 0
+  let ordersWithLines = 0, units = 0, unitsCosted = 0, unitsEstimated = 0, unitsManual = 0, actualFees = 0
   for (const r of rows) {
     sales += r.sales
     if (r.lines.length) {
@@ -49,6 +55,8 @@ export function computeInternalProfit(rows: OrderCostRow[], s: CostSettings, age
       cogs += c.cogs
       units += c.units
       unitsCosted += c.unitsCosted
+      unitsEstimated += c.unitsEstimated
+      unitsManual += c.unitsManual
       fulfillment += fulfillmentCost(s, c.units)
     } else {
       cogs += Math.max(0, r.sales) * ((s.cogsPercent ?? 0) > 0 ? (s.cogsPercent as number) / 100 : 0)
@@ -75,12 +83,19 @@ export function computeInternalProfit(rows: OrderCostRow[], s: CostSettings, age
     agencyRetainer: round2(retainer),
     profitBeforeAgencyFee: round2(before),
     profit: round2(before - rev - retainer),
-    coverage: { ordersWithLines, unitsCostedPct: pct(unitsCosted, units), ordersWithActualFeePct: pct(actualFees, rows.length) },
+    coverage: {
+      ordersWithLines,
+      unitsCostedPct: pct(unitsCosted, units),
+      unitsEstimatedPct: pct(unitsEstimated, units),
+      unitsManualPct: pct(unitsManual, units),
+      ordersWithActualFeePct: pct(actualFees, rows.length),
+    },
+    internalBrand,
   }
 }
 
 export async function getInternalProfit(clientId: string, from: EtDate, to: EtDate): Promise<InternalProfit> {
-  const [rows, settings, agency, spend] = await Promise.all([
+  const [rows, settings, agency, spend, flag] = await Promise.all([
     loadOrderCostRows(clientId, { from, to }),
     loadCostSettings(clientId),
     getAgencyFeeSettings(clientId),
@@ -92,6 +107,7 @@ export async function getInternalProfit(clientId: string, from: EtDate, to: EtDa
        ) x`,
       [clientId, from, to]
     ),
+    db.query<{ internal_brand: boolean }>(`SELECT internal_brand FROM clients WHERE id = $1`, [clientId]),
   ])
-  return computeInternalProfit(rows, settings, agency, Number(spend.rows[0]?.total ?? 0) || 0, from, to)
+  return computeInternalProfit(rows, settings, agency, Number(spend.rows[0]?.total ?? 0) || 0, from, to, flag.rows[0]?.internal_brand === true)
 }

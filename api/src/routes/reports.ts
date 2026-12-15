@@ -2108,14 +2108,15 @@ export async function reportRoutes(app: FastifyInstance) {
     // client counts only from their GCG start date, so sales from before they
     // signed never inflate the number. Stays on gross (Shopify gross_sales, or
     // Kado's total_price revenue as the fallback) whatever METRICS_REVENUE_BASIS
-    // says (2026-12-14, decided with Jayden).
+    // says (2026-12-14, decided with Jayden). Internal brands (the user's own
+    // company, clients.internal_brand) are never GCG revenue (fix/costs-2).
     const { rows: sinceRows } = await db.query<{ id: string; name: string; gcg_start_date: string | null; revenue: string; orders: string }>(
       `SELECT c.id, c.name, to_char(c.gcg_start_date, 'YYYY-MM-DD') AS gcg_start_date,
               COALESCE(SUM(p.revenue), 0) AS revenue, COUNT(p.id) AS orders
        FROM clients c
        LEFT JOIN purchases p ON p.client_id = c.id AND NOT p.refunded
          AND c.gcg_start_date IS NOT NULL AND p.purchased_at::date >= c.gcg_start_date
-       WHERE ${accessibleClientsWhere('$1')}
+       WHERE ${accessibleClientsWhere('$1')} AND NOT c.internal_brand
        GROUP BY c.id, c.name, c.gcg_start_date
        ORDER BY c.name`,
       [req.userId]

@@ -429,6 +429,12 @@ export async function agentRoutes(app: FastifyInstance) {
         ? {
             breakEven: { ...costs.breakEven, roas: nullableRound(costs.breakEven.roas) },
             unitsCostedPct: costs.breakEven.unitsCostedPct,
+            // fix/costs-2: where unit costs came from. "estimated from current
+            // cost" = the variant's current Shopify cost (no cost at sale).
+            unitsAtSalePct: costs.coverage.unitsAtSalePct,
+            unitsEstimatedPct: costs.coverage.unitsEstimatedPct,
+            unitsManualPct: costs.coverage.unitsManualPct,
+            costCoverage: costs.coverage.text,
             productsWithoutCost: costs.missingCost.top,
             productsWithoutCostMore: costs.missingCost.more,
             missingShopifyScopes: costs.shopifyApp ? costs.missingScopes : [],

@@ -79,7 +79,12 @@ export function describeAgencyFee(s: AgencyFeeSettings): string {
   return parts.length ? parts.join(' plus ') : 'none'
 }
 
-export function parseAgencyFee(row: { agency_fee_type?: string | null; agency_rev_share_pct?: string | number | null; agency_rev_share_base?: string | null; agency_retainer_monthly?: string | number | null } | null | undefined): AgencyFeeSettings {
+/**
+ * The client's agency fee. An internal brand (clients.internal_brand, the
+ * user's own company: oko) has none, whatever the fee columns say.
+ */
+export function parseAgencyFee(row: { agency_fee_type?: string | null; agency_rev_share_pct?: string | number | null; agency_rev_share_base?: string | null; agency_retainer_monthly?: string | number | null; internal_brand?: boolean | null } | null | undefined): AgencyFeeSettings {
+  if (row?.internal_brand === true) return { ...NO_AGENCY_FEE }
   const n = (v: unknown) => {
     if (v === null || v === undefined || v === '') return null
     const x = parseFloat(String(v))

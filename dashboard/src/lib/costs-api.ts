@@ -24,6 +24,8 @@ export type AgencyFeeType = "none" | "rev_share" | "retainer" | "both";
 export type BreakEvenSource = "real_orders" | "margins" | "unknown";
 
 export interface CostSettingsView {
+  // The user's own company (fix/costs-2): no agency fee, left out of agency and GCG revenue reports.
+  internalBrand: boolean;
   fulfillmentCostFlat: number | null;
   fulfillmentCostPerItem: number | null;
   fulfillmentMode: "none" | "per_order" | "per_item" | "both";
@@ -40,6 +42,9 @@ export interface ClientCosts {
     agencyFee: string;
     orders: number;
     unitsCostedPct: number | null;
+    unitsEstimatedPct: number | null;
+    unitsManualPct: number | null;
+    internalBrand: boolean;
     text: string;
     note: string;
   };
@@ -52,6 +57,7 @@ export interface CostPatch {
   agency_rev_share_pct?: number | null;
   agency_rev_share_base?: "gross" | "net";
   agency_retainer_monthly?: number | null;
+  internal_brand?: boolean;
 }
 
 export interface InternalProfit {
@@ -68,7 +74,38 @@ export interface InternalProfit {
   agencyRetainer: number;
   profitBeforeAgencyFee: number;
   profit: number;
-  coverage: { ordersWithLines: number; unitsCostedPct: number | null; ordersWithActualFeePct: number | null };
+  coverage: {
+    ordersWithLines: number;
+    unitsCostedPct: number | null;
+    unitsEstimatedPct: number | null;
+    unitsManualPct: number | null;
+    ordersWithActualFeePct: number | null;
+  };
+  internalBrand: boolean;
+}
+
+// Manual cost by product title (fix/costs-2): titles sold with no Shopify
+// product id (deleted or remade products).
+export interface TitleCostRow {
+  title: string;
+  units: number;
+  sales: number;
+  firstSold: string | null;
+  lastSold: string | null;
+  unitCost: number | null;
+  updatedAt: string | null;
+  variants: { variantTitle: string | null; units: number; sales: number; unitCost: number | null }[];
+}
+
+export function getTitleCosts(clientId: string): Promise<{ titles: TitleCostRow[] }> {
+  return request(`/clients/${clientId}/title-costs`);
+}
+
+export function saveTitleCost(
+  clientId: string,
+  body: { title: string; variantTitle: string | null; unitCost: number | null },
+): Promise<{ linesUpdated: number; titles: TitleCostRow[] }> {
+  return request(`/clients/${clientId}/title-costs`, { method: "PUT", body: JSON.stringify(body) });
 }
 
 export function getClientCosts(clientId: string): Promise<ClientCosts> {

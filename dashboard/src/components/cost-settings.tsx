@@ -2,15 +2,27 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Coins } from "lucide-react";
+import { Coins, Tags } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SaveNote, SettingRow, SettingsCard, SettingsRows } from "@/components/settings-ui";
-import { getClientCosts, getInternalProfit, updateClientCosts, type AgencyFeeType } from "@/lib/costs-api";
+import { getClientCosts, getInternalProfit, getTitleCosts, saveTitleCost, updateClientCosts, type AgencyFeeType, type TitleCostRow } from "@/lib/costs-api";
 
 // Real costs per product (fix/costs). Team-only: the break-even guide next to
 // the target, fulfillment per item, the agency fee, and the internal profit
 // card. The agency fee is never used in any rule and never shown to a client.
+// fix/costs-2: unit costs carry their source. "estimated from current cost" =
+// the variant's current Shopify cost, used when there is no cost at sale. An
+// internal brand (our own company) has no agency fee: the fields are hidden.
+
+/** "; 62.5% of units sold have a unit cost (10% estimated from current cost, 2% manual cost by title)" */
+export function coverageText(c: { unitsCostedPct: number | null; unitsEstimatedPct?: number | null; unitsManualPct?: number | null }): string {
+  if (c.unitsCostedPct == null) return "";
+  const parts: string[] = [];
+  if (c.unitsEstimatedPct) parts.push(`${c.unitsEstimatedPct}% estimated from current cost`);
+  if (c.unitsManualPct) parts.push(`${c.unitsManualPct}% manual cost by title`);
+  return `${c.unitsCostedPct}% of units sold have a unit cost${parts.length ? ` (${parts.join(", ")})` : ""}`;
+}
 
 const SOURCE_LABEL = {
   real_orders: "from real orders (last 30 settled days)",
@@ -28,7 +40,7 @@ export function BreakEvenGuide({ clientId }: { clientId: string }) {
       <span className="font-medium text-foreground">{g.text}</span>
       <span>
         Break-even {SOURCE_LABEL[g.breakEvenSource]}
-        {g.unitsCostedPct != null ? `; ${g.unitsCostedPct}% of units sold have a Shopify cost` : ""}.
+        {g.unitsCostedPct != null ? `; ${coverageText(g)}` : ""}.
       </span>
       <span>{g.note}</span>
     </div>
@@ -72,6 +84,7 @@ export function RealCostsSection({ clientId }: { clientId: string }) {
   const [pct, setPct] = useState("");
   const [base, setBase] = useState<"gross" | "net">("net");
   const [retainer, setRetainer] = useState("");
+  const [internal, setInternal] = useState(false);
   useEffect(() => {
     if (!s) return;
     setPerItem(str(s.fulfillmentCostPerItem));
@@ -79,23 +92,32 @@ export function RealCostsSection({ clientId }: { clientId: string }) {
     setPct(str(s.agencyFee.revSharePct));
     setBase(s.agencyFee.revShareBase);
     setRetainer(str(s.agencyFee.retainerMonthly));
+    setInternal(s.internalBrand);
   }, [s]);
   const save = useMutation({
     mutationFn: () =>
-      updateClientCosts(clientId, {
-        fulfillment_cost_per_item: numOrNull(perItem),
-        agency_fee_type: type,
-        agency_rev_share_pct: numOrNull(pct),
-        agency_rev_share_base: base,
-        agency_retainer_monthly: numOrNull(retainer),
-      }),
+      updateClientCosts(
+        clientId,
+        internal
+          ? { fulfillment_cost_per_item: numOrNull(perItem), internal_brand: true }
+          : {
+              fulfillment_cost_per_item: numOrNull(perItem),
+              internal_brand: false,
+              agency_fee_type: type,
+              agency_rev_share_pct: numOrNull(pct),
+              agency_rev_share_base: base,
+              agency_retainer_monthly: numOrNull(retainer),
+            },
+      ),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["client-costs", clientId] });
       queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["real-profit", clientId] });
     },
   });
   if (!s) return null;
   const dirty =
+    internal !== s.internalBrand ||
     perItem !== str(s.fulfillmentCostPerItem) ||
     type !== s.agencyFee.type ||
     pct !== str(s.agencyFee.revSharePct) ||
@@ -108,7 +130,7 @@ export function RealCostsSection({ clientId }: { clientId: string }) {
     <SettingsCard
       icon={Coins}
       title="Real costs and agency fee"
-      description="Kado reads each product's Shopify Cost per item and the actual Shopify Payments fee per order. Products without a cost use the COGS % above. Team only."
+      description="Kado reads each product's Shopify Cost per item and the actual Shopify Payments fee per order. Orders placed before a cost was entered use the product's current Shopify cost (estimated from current cost), then a manual cost by title, then the COGS % above. Team only."
       footer={
         <>
           <SaveNote ok={!dirty && save.isSuccess} error={save.error} />
@@ -125,6 +147,16 @@ export function RealCostsSection({ clientId }: { clientId: string }) {
         >
           <Num prefix="$" suffix="/ item" value={perItem} onChange={setPerItem} />
         </SettingRow>
+        <SettingRow
+          label="Internal brand"
+          description="Our own company (no agency fee). Left out of every agency fee and GCG revenue report or total."
+        >
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} className="size-4 accent-primary" />
+            Internal brand
+          </label>
+        </SettingRow>
+        {!internal && (
         <SettingRow
           label="Agency fee"
           description="Internal profit only. The agency fee is not used in any rule, break-even or ad decision, and is never shown to the client. A retainer is prorated by ET days for part of a month."
@@ -158,6 +190,7 @@ export function RealCostsSection({ clientId }: { clientId: string }) {
           )}
           {showRet && <Num prefix="$" suffix="/ mo" value={retainer} onChange={setRetainer} />}
         </SettingRow>
+        )}
         <SettingRow label="Shopify app access" description="Product costs need read_products and read_inventory. Orders older than about 60 days need read_all_orders.">
           <span className="text-xs text-muted-foreground">
             {!data.shopifyScopes.checked
@@ -182,8 +215,12 @@ export function RealProfitCard({ clientId, from, to }: { clientId: string; from?
     ["Payment fees", -data.fees],
     ["Fulfillment", -data.fulfillment],
     ["Ad spend and costs", -data.adSpend],
-    ["Profit before agency fee", data.profitBeforeAgencyFee],
-    ["Agency fee", -data.agencyFee],
+    ...(data.internalBrand
+      ? []
+      : ([
+          ["Profit before agency fee", data.profitBeforeAgencyFee],
+          ["Agency fee", -data.agencyFee],
+        ] as [string, number][])),
   ];
   return (
     <div className="rounded-xl border bg-card p-4 text-sm">
@@ -200,9 +237,67 @@ export function RealProfitCard({ clientId, from, to }: { clientId: string; from?
         ))}
       </dl>
       <p className="mt-2 text-xs text-muted-foreground">
-        {data.orders} Shopify orders. {data.coverage.unitsCostedPct ?? 0}% of units have a Shopify cost (the rest use the COGS %),{" "}
+        {data.orders} Shopify orders. {coverageText({ ...data.coverage, unitsCostedPct: data.coverage.unitsCostedPct ?? 0 })} (the rest use the COGS %),{" "}
         {data.coverage.ordersWithActualFeePct ?? 0}% of orders have the actual Shopify fee. Team only, never shown to the client.
       </p>
     </div>
+  );
+}
+
+const money2 = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+
+function TitleCostInput({ clientId, row }: { clientId: string; row: TitleCostRow }) {
+  const queryClient = useQueryClient();
+  // Keyed on the saved cost by the parent, so a new saved value resets the input.
+  const [value, setValue] = useState(str(row.unitCost));
+  const save = useMutation({
+    mutationFn: () => saveTitleCost(clientId, { title: row.title, variantTitle: null, unitCost: numOrNull(value) }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(["title-costs", clientId], { titles: res.titles });
+      queryClient.invalidateQueries({ queryKey: ["client-costs", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["real-profit", clientId] });
+    },
+  });
+  const dirty = value !== str(row.unitCost);
+  return (
+    <div className="flex items-center gap-2">
+      <Num prefix="$" suffix="/ unit" value={value} onChange={setValue} />
+      <Button size="sm" variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+        {save.isPending ? "Saving..." : "Save"}
+      </Button>
+      {save.error && <span className="text-xs text-destructive">{(save.error as Error).message}</span>}
+    </div>
+  );
+}
+
+/**
+ * Settings: every product title sold with no Shopify product id (the product
+ * was deleted or remade, so Shopify has no current cost for it), with units,
+ * sales and a cost per unit. Used after the cost at sale and the current
+ * Shopify cost, before the COGS %. Team only.
+ */
+export function TitleCostsSection({ clientId }: { clientId: string }) {
+  const { data } = useQuery({ queryKey: ["title-costs", clientId], queryFn: () => getTitleCosts(clientId) });
+  if (!data || data.titles.length === 0) return null;
+  return (
+    <SettingsCard
+      icon={Tags}
+      title="Costs for deleted products"
+      description="Products sold that no longer exist in Shopify (deleted or remade), so Kado can't read their cost. A cost here applies to every size and color of the title (matched ignoring case and spacing). Empty uses the COGS %. Team only."
+    >
+      <SettingsRows>
+        {data.titles.map((t) => (
+          <SettingRow
+            key={t.title}
+            label={t.title}
+            description={`${t.units} unit${t.units === 1 ? "" : "s"}, ${money2(t.sales)} gross sales${t.firstSold ? `, sold ${t.firstSold} to ${t.lastSold}` : ""}${
+              t.variants.some((v) => v.variantTitle) ? `. Variants: ${t.variants.map((v) => `${v.variantTitle ?? "default"} (${v.units})`).join(", ")}` : ""
+            }.`}
+          >
+            <TitleCostInput key={`${t.title}:${t.unitCost ?? ""}`} clientId={clientId} row={t} />
+          </SettingRow>
+        ))}
+      </SettingsRows>
+    </SettingsCard>
   );
 }

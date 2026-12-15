@@ -2,7 +2,7 @@
 
 import { ClientPeopleSection } from "@/components/client-people-section";
 import { WebhookStatusSection } from "@/components/webhook-status-section";
-import { BreakEvenGuide, RealCostsSection } from "@/components/cost-settings";
+import { BreakEvenGuide, RealCostsSection, TitleCostsSection } from "@/components/cost-settings";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -2080,6 +2080,7 @@ export function SettingsClient({ clientId }: { clientId: string }) {
                 <GoalsSection clientId={clientId} client={client} />
                 <ProfitSection clientId={clientId} client={client} />
                 <RealCostsSection clientId={clientId} />
+                <TitleCostsSection clientId={clientId} />
                 <ReportsSection clientId={clientId} client={client} />
               </>
             )}

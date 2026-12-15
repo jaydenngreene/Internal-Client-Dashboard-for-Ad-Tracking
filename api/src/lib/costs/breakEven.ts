@@ -51,7 +51,7 @@ interface OrderRow {
   revenue: string | null
   fee_amount: string | null
   ad_id: string | null
-  lines: Array<{ q: number; p: string | number; d: string | number; c: string | number | null; g: boolean; t: string | null; v: string | null }>
+  lines: Array<{ q: number; p: string | number; d: string | number; c: string | number | null; s?: string | null; g: boolean; t: string | null; v: string | null }>
 }
 
 /** Pure: a SQL row to the math's order shape. */
@@ -61,6 +61,7 @@ export function toOrderCostRow(r: OrderRow): OrderCostRow {
     unitPrice: num(l.p) ?? 0,
     lineDiscount: num(l.d) ?? 0,
     unitCost: num(l.c),
+    costSource: (l.s as CostLine['costSource']) ?? null,
     giftCard: l.g === true,
     title: l.t,
     variantTitle: l.v,
@@ -83,7 +84,7 @@ export async function loadOrderCostRows(clientId: string, w: Pick<DateWindow, 'f
   const { rows } = await db.query<OrderRow>(
     `SELECT p.id, ${revenueSql('p')} AS sales, p.gross_sales, p.net_sales, p.revenue,
             f.fee_amount, da.ad_id,
-            COALESCE(json_agg(json_build_object('q', l.quantity, 'p', l.unit_price, 'd', l.line_discount, 'c', l.unit_cost_at_sale,
+            COALESCE(json_agg(json_build_object('q', l.quantity, 'p', l.unit_price, 'd', l.line_discount, 'c', l.unit_cost_at_sale, 's', l.cost_source,
                                                 'g', l.gift_card, 't', l.title, 'v', l.variant_title))
                      FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines
      FROM purchases p

@@ -82,7 +82,7 @@ describe('the agency fee is excluded from break-even (user correction 2026-12-14
     }
     walk(join(__dirname, '..', '..', 'rulebook'))
     walk(join(__dirname, '..', '..', 'recommendations'))
-    for (const f of ['math.ts', 'breakEven.ts', 'report.ts', 'lineItems.ts', 'sync.ts']) files.push(join(__dirname, '..', f))
+    for (const f of ['math.ts', 'breakEven.ts', 'report.ts', 'lineItems.ts', 'sync.ts', 'lineCost.ts', 'titleCosts.ts']) files.push(join(__dirname, '..', f))
     files.push(join(__dirname, '..', '..', '..', 'jobs', 'rulebookEvaluate', 'run.ts'))
     const hits = files.filter((f) => USES_AGENCY_FEE.test(readFileSync(f, 'utf8')))
     expect(hits).toEqual([])
@@ -125,6 +125,9 @@ describe('guard: the agency fee is never client-facing', () => {
     join(root, 'dashboard', 'src', 'app', 'share'),
   ]
   const FORBIDDEN = /agencyFee|agency_fee|agency_rev_share|agency_retainer|internalProfit|real-profit|getInternalProfit|breakEvenIncludingAgencyFee|costs\/guide/
+  // fix/costs-2: no product cost text either: unit cost sources, manual title
+  // costs, the internal brand flag, the team cost report and cost settings UI.
+  const COST_TEXT = /costs\/report|costs\/lineCost|costs\/titleCosts|title-costs|client_title_costs|unit_cost_at_sale|cost_source|estimated from current cost|manual cost by title|internal_brand|internalBrand|cost-settings|costs-api|getCostReport/
   it('publicShare, the report email, client drafts and the share page never mention it', () => {
     const files: string[] = []
     const walk = (p: string) => {
@@ -139,5 +142,13 @@ describe('guard: the agency fee is never client-facing', () => {
     expect(files.some((f) => /clientFacing[\\/]/.test(f))).toBe(true)
     const hits = files.filter((f) => FORBIDDEN.test(readFileSync(f, 'utf8')))
     expect(hits).toEqual([])
+    const costHits = files.filter((f) => COST_TEXT.test(readFileSync(f, 'utf8')))
+    expect(costHits).toEqual([])
+  })
+  it('the guard patterns catch what they should', () => {
+    expect(COST_TEXT.test("import { getCostReport } from '../lib/costs/report'")).toBe(true)
+    expect(COST_TEXT.test('Unit costs: 10% estimated from current cost.')).toBe(true)
+    expect(COST_TEXT.test('SELECT internal_brand FROM clients')).toBe(true)
+    expect(FORBIDDEN.test('agency_rev_share_pct')).toBe(true)
   })
 })

@@ -47,6 +47,9 @@ export interface RulebookTarget {
 export interface BreakEvenDetail {
   orders: number
   unitsCostedPct: number | null
+  /** fix/costs-2: % of units estimated from the current Shopify cost, and with a manual title cost. */
+  unitsEstimatedPct?: number | null
+  unitsManualPct?: number | null
   ordersWithActualFeePct: number | null
   /** Why real orders weren't used, when they weren't. */
   reason: string | null
@@ -155,7 +158,7 @@ export function resolveRulebookTarget(i: TargetInputs): RulebookTarget {
   const breakEvenSource: BreakEvenSource = fromOrders !== null ? 'real_orders' : marginBe !== null ? 'margins' : 'unknown'
   const r = i.realBreakEven
   const breakEvenDetail: BreakEvenDetail | null = r
-    ? { orders: r.orders, unitsCostedPct: r.unitsCostedPct, ordersWithActualFeePct: r.ordersWithActualFeePct, reason: fromOrders !== null ? null : r.reason }
+    ? { orders: r.orders, unitsCostedPct: r.unitsCostedPct, unitsEstimatedPct: r.unitsEstimatedPct ?? null, unitsManualPct: r.unitsManualPct ?? null, ordersWithActualFeePct: r.ordersWithActualFeePct, reason: fromOrders !== null ? null : r.reason }
     : null
   const src = SOURCE_SHORT[i.decisionSource]
 

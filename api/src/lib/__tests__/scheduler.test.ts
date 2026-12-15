@@ -28,6 +28,7 @@ describe('scheduler', () => {
     expect(at('ltv_refresh')).toBe(hm(3, 30))
     expect(at('shopify_analytics')).toBe(hm(3, 45))
     expect(at('decision_attribution')).toBe(hm(3, 45))
+    expect(at('shopify_costs')).toBe(hm(3, 50))
     expect(at('klaviyo_sync')).toBe(hm(3, 55))
     expect(at('ad_cost_sync')).toBe(hm(4, 0))
     expect(at('ad_fatigue_sync')).toBe(hm(4, 20))
@@ -49,12 +50,15 @@ describe('scheduler', () => {
 
   it('each morning step runs after the data it reads', () => {
     const order = [
-      'cost_per_purchase_refresh', 'shopify_analytics', 'klaviyo_sync', 'ad_cost_sync', 'ad_fatigue_sync', 'rulebook_evaluate',
+      'cost_per_purchase_refresh', 'shopify_analytics', 'shopify_costs', 'klaviyo_sync', 'ad_cost_sync', 'ad_fatigue_sync', 'rulebook_evaluate',
       'pause_candidates', 'budget_reallocation', 'creative_fatigue', 'tracking_health', 'anomaly_detection', 'creative_results',
       'rec_followups', 'breakouts',
     ].map(at)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
-    expect(new Set(order.slice(3)).size).toBe(order.length - 3)
+    expect(new Set(order.slice(4)).size).toBe(order.length - 4)
+    // Real costs (unit costs, actual fees) land after Shopify analytics and before the rulebook's break-even.
+    expect(at('shopify_analytics')).toBeLessThan(at('shopify_costs'))
+    expect(at('shopify_costs')).toBeLessThan(at('rulebook_evaluate'))
     // Fatigue data lands after ad costs and before the rulebook reads it.
     expect(at('ad_cost_sync')).toBeLessThan(at('ad_fatigue_sync'))
     expect(at('ad_fatigue_sync')).toBeLessThan(at('rulebook_evaluate'))

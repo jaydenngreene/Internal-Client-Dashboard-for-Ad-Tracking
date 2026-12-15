@@ -2,6 +2,7 @@
 
 import { ClientPeopleSection } from "@/components/client-people-section";
 import { WebhookStatusSection } from "@/components/webhook-status-section";
+import { BreakEvenGuide, RealCostsSection } from "@/components/cost-settings";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -622,6 +623,7 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
               Now using: {recTarget.label}
             </Badge>
           )}
+          <BreakEvenGuide clientId={clientId} />
         </SettingRow>
       </SettingsRows>
     </SettingsCard>
@@ -649,6 +651,7 @@ function ProfitSection({ clientId, client }: { clientId: string; client: Client 
     onSuccess: () => {
       invalidateClient();
       queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["client-costs", clientId] });
     },
   });
   const dirty = cogsPercent !== saved.cogs || paymentFeePercent !== saved.fee || fulfillmentCostFlat !== saved.ful;
@@ -2076,6 +2079,7 @@ export function SettingsClient({ clientId }: { clientId: string }) {
                 <ProfileSection clientId={clientId} client={client} />
                 <GoalsSection clientId={clientId} client={client} />
                 <ProfitSection clientId={clientId} client={client} />
+                <RealCostsSection clientId={clientId} />
                 <ReportsSection clientId={clientId} client={client} />
               </>
             )}

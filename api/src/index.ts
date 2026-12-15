@@ -64,6 +64,8 @@ import { requireOwnership } from './lib/ownership'
 import { startScheduledJobs } from './lib/scheduler'
 import { assertDbTimezone } from './db'
 import { revenueBasisStatus, startRevenueBasisGuard } from './lib/metrics/storeRevenue'
+import { costScopeHealth } from './lib/costs/sync'
+import { costRoutes } from './routes/costs'
 import { logAction } from './lib/auditLog'
 
 dotenv.config({ path: path.join(__dirname, '../../../.env') })
@@ -162,7 +164,9 @@ process.on('uncaughtException', (err) => Sentry.captureException(err))
 
 app.get('/health', async () => {
   const tz = await assertDbTimezone()
-  return { status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null, dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus() }
+  // Real costs (fix/costs): how many stores' Kado app is missing each cost scope (counts only, no names).
+  const shopifyCostScopes = await costScopeHealth()
+  return { status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null, dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus(), shopifyCostScopes }
 })
 
 // Pixel-facing routes — called via fetch/sendBeacon from arbitrary client
@@ -261,6 +265,8 @@ app.register(
     instance.register(jobRoutes)
     instance.register(auditLogRoutes)
     instance.register(uploadRoutes)
+    // Real costs per product (fix/costs): team-only settings, break-even guide, internal profit.
+    instance.register(costRoutes)
   }
 )
 

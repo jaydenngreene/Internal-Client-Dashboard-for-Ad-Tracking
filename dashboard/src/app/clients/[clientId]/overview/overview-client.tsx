@@ -18,6 +18,7 @@ import {
   Niche,
 } from "@/lib/api";
 import { useDateRangeState } from "@/lib/date-range";
+import { RealProfitCard } from "@/components/cost-settings";
 import { formatCurrency, formatNumber, formatPercent, formatRoas } from "@/lib/format";
 import { KpiTile } from "@/components/kpi-tile";
 import { StatLabel } from "@/components/stat-label";
@@ -833,6 +834,9 @@ export function OverviewClient({ clientId }: { clientId: string }) {
               <ConversionCard leads={data.leads} sales={data.sales} />
             )}
           </div>
+
+          {/* Real costs (fix/costs): actual COGS, fees, fulfillment and the agency fee. Team only. */}
+          {isEcomLike(niche) && <RealProfitCard clientId={clientId} from={range.from} to={range.to} />}
 
           <NicheSnapshotRow
             clientId={clientId}

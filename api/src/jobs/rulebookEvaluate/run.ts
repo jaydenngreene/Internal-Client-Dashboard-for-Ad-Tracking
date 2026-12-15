@@ -13,6 +13,7 @@ import { markEvaluationFailed, markSourceWarned, saveEvaluation, updateDecisionS
 import type { BudgetChange } from '../../lib/rulebook/types'
 import { getSlackConfig } from '../../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../../lib/slackPost'
+import { getAdBreakEvens } from '../../lib/costs/breakEven'
 
 // rulebook_evaluate (step 3, 2026-12-14): 4:45 AM ET, after the 4:00 AM ET
 // ad cost sync. Judges every client once and saves the verdicts; every card,
@@ -164,6 +165,12 @@ export async function loadEvaluationInput(clientId: string, now: Date = new Date
     db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [clientId]),
   ])
   const choice = chooseSource(check, settings)
+  // Per-ad break-even (fix/costs): ads with 5+ attributed orders in 30 settled days. A failure keeps the
+  // client's. In the input, so the SOP jobs that reuse loadEvaluationInput get it too.
+  const adBreakEven = await getAdBreakEvens(clientId, target.breakEvenRoas, { now }).catch((err) => {
+    console.error(`[rulebook] per-ad break-even failed for client=${clientId}:`, (err as Error).message)
+    return null
+  })
   const input: EvaluationInput = {
     today,
     now,
@@ -176,6 +183,7 @@ export async function loadEvaluationInput(clientId: string, now: Date = new Date
     target,
     source: choice.source,
     ecommerce: niche.rows[0]?.niche === 'ecommerce',
+    adBreakEven,
   }
   return { input, check, choice }
 }

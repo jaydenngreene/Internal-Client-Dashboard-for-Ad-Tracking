@@ -1,4 +1,5 @@
 import { ruleName, RuleId } from '../explain'
+import { breakEvenFactLabel } from '../adBreakEven'
 import { addDays, daysBetween as inclusiveDays, type EtDate } from '../../metrics/etDate'
 import { DecisionNumbers, numbersFor, otherSource } from '../source'
 import type { RuleAction, RuleContext, RuleEntity, RuleFact, Verdict, WindowStats } from '../types'
@@ -64,6 +65,10 @@ export function verdict(
   const targetFacts: RuleFact[] = []
   if (ctx.target.cpa !== null) targetFacts.push({ key: 'targetCpa', label: 'target CPA', value: ctx.target.cpa, unit: 'usd' })
   if (ctx.target.roas !== null) targetFacts.push({ key: 'targetRoas', label: 'target ROAS', value: ctx.target.roas, unit: 'roas' })
+  // Per-ad break-even (fix/costs): every ad verdict says which break-even it used.
+  if (ctx.breakEvenUsed && !extra.some((f) => f.key === 'holdRoas')) {
+    targetFacts.push({ key: 'breakEvenRoas', label: breakEvenFactLabel(ctx.breakEvenUsed), value: ctx.breakEvenUsed.roas, unit: 'roas' })
+  }
   return {
     ruleId: id,
     ruleName: ruleName(id, ctx.settings),

@@ -3,6 +3,7 @@ import { shopifyAuth } from '../jobs/shopifyAnalytics/run'
 import { getSlackConfig, postSlack } from './slackUpdates'
 import { isTrackingMuted, PRELAUNCH_SPEND_DAYS } from './prelaunch'
 import { BusinessType, testingProfile } from './creativeTesting/businessType'
+import { missingCostScopes } from './costs/shopifyAdmin'
 
 // Per-client setup checklist and connection health (2026-12-11).
 //
@@ -61,6 +62,8 @@ export const SETUP_ITEMS: SetupItemDef[] = [
   { key: 'meta_spend', group: 'Kado', label: 'Meta spend syncing', kind: 'auto', health: true, fix: 'Check the ad account is still assigned to the Kado system user and the token works (Kado Settings, Facebook Ads).', owner: 'Jayden (system user)' },
   { key: 'shopify_connected', group: 'Kado', label: 'Shopify orders reaching Kado', kind: 'auto', health: true, fix: 'Check the Shopify order webhooks in Kado Settings, Shopify.', types: STORE_TYPES },
   { key: 'shopify_app', group: 'Kado', label: 'Kado Shopify app installed (read orders + read reports)', kind: 'auto', health: true, fix: 'Install the Kado app on the store with read_orders and read_reports, release the new version, and approve it on the store.', owner: 'Jayden or the store owner', types: STORE_TYPES },
+  // Real costs per product (fix/costs). Not a health alert: Kado works without it, on the COGS %.
+  { key: 'shopify_cost_scopes', group: 'Kado', label: 'Kado Shopify app can read product costs (read_products, read_inventory, read_all_orders)', kind: 'auto', fix: 'Add read_products, read_inventory and read_all_orders to the Kado app, release the new version, and approve it on the store. Until then the COGS % is used and only about 60 days of orders can be backfilled.', owner: 'Jayden or the store owner', types: STORE_TYPES },
   { key: 'kado_pixel', group: 'Kado', label: 'Kado pixel seeing visits', kind: 'auto', health: true, fix: 'Add the Kado pixel (Shopify Customer Events snippet) from Kado Settings.' },
   { key: 'klaviyo_connected', group: 'Kado', label: 'Klaviyo connected to Kado', kind: 'auto', fix: 'Add the Klaviyo private API key in Kado Settings.' },
   { key: 'slack_team', group: 'Kado', label: 'Team Slack channel hooked up (gcg-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
@@ -123,6 +126,7 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
   }
   {
     let ok = false, detail = 'No Kado Shopify app (no app credentials in Kado)'
+    let costOk = false, costDetail = detail
     const sh = cfg.get('shopify')
     if (sh?.admin_api_token || (sh?.app_client_id && sh?.app_client_secret)) {
       try {
@@ -134,12 +138,17 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
           const missing = ['read_orders', 'read_reports'].filter((s) => !scopes.includes(s))
           ok = r.ok && missing.length === 0
           detail = !r.ok ? `Shopify refused the app (${r.status})` : missing.length ? `App is missing ${missing.join(' and ')}` : 'App can read orders and reports'
+          const costMissing = missingCostScopes(scopes)
+          costOk = r.ok && costMissing.length === 0
+          costDetail = !r.ok ? detail : costMissing.length ? `App is missing ${costMissing.join(', ')}: COGS % used for products` : 'App can read product costs and all orders'
         }
       } catch (err) {
         detail = err instanceof Error ? err.message.slice(0, 200) : String(err)
+        costDetail = detail
       }
     }
     set('shopify_app', ok, detail, !!sh)
+    set('shopify_cost_scopes', costOk, costDetail, !!sh)
   }
   {
     const h = hoursSince(f.last_visit)

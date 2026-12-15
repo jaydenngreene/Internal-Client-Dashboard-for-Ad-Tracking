@@ -12,6 +12,8 @@ import { judgePair } from './rules/pair'
 import { judgeStarved } from './rules/starved'
 import { judgeRaise, judgeWinner } from './rules/winner'
 import { verdict } from './rules/common'
+import { adContext } from './adBreakEven'
+import type { AdBreakEven } from '../costs/math'
 
 // The one evaluation (step 3, 2026-12-14). Pure: daily ad rows, Meta's live
 // state and the budget history in, verdicts out. The rulebook_evaluate job
@@ -266,7 +268,7 @@ const withPlace = (v: Verdict, e: RuleEntity): StoredVerdict => ({ ...v, campaig
 export const NEGATIVE_ACTIONS = new Set(['turn_off', 'cut', 'pause', 'rollback'])
 
 /** Pure: run every rule on every live entity. */
-export function judgeEntities(ents: Entities, ctx: RuleContext): StoredVerdict[] {
+export function judgeEntities(ents: Entities, ctx: RuleContext, adBreakEven?: Map<string, AdBreakEven> | null): StoredVerdict[] {
   const out: StoredVerdict[] = []
   if (ctx.target.cpa === null && ctx.target.roas === null) {
     out.push({
@@ -281,7 +283,9 @@ export function judgeEntities(ents: Entities, ctx: RuleContext): StoredVerdict[]
   const adsetSpend7 = new Map(ents.adsets.map((s) => [s.id, s.windows.fresh7.spend]))
   for (const ad of ents.ads) {
     if (!ad.live) continue
-    for (const v of [judgeAd(ad, ctx), judgeWinner(ad, ctx), judgeFatigue(ad, ctx), judgeStarved(ad, ad.adsetId ? adsetSpend7.get(ad.adsetId) ?? 0 : 0, ctx)]) {
+    // Per-ad break-even (fix/costs): ad rules only; budget rules below keep the client's.
+    const actx = adContext(ctx, ad.id, adBreakEven)
+    for (const v of [judgeAd(ad, actx), judgeWinner(ad, actx), judgeFatigue(ad, actx), judgeStarved(ad, ad.adsetId ? adsetSpend7.get(ad.adsetId) ?? 0 : 0, actx)]) {
       if (v) out.push(withPlace(v, ad))
     }
   }
@@ -343,12 +347,14 @@ export interface EvaluationInput extends BuildInput {
   target: RulebookTarget
   source: DecisionSource
   ecommerce: boolean
+  /** Per-ad break-evens (fix/costs). Unset = every ad uses the client's, with no extra fact. */
+  adBreakEven?: Map<string, AdBreakEven> | null
 }
 
 /** Pure: build and judge in one go. */
 export function evaluateDay(i: EvaluationInput): { entities: Entities; verdicts: StoredVerdict[]; ctx: RuleContext } {
   const entities = buildEntities(i)
   const ctx: RuleContext = { today: i.today, now: i.now, settings: i.fullSettings, target: i.target, source: i.source, ecommerce: i.ecommerce }
-  return { entities, verdicts: judgeEntities(entities, ctx), ctx }
+  return { entities, verdicts: judgeEntities(entities, ctx, i.adBreakEven), ctx }
 }
 

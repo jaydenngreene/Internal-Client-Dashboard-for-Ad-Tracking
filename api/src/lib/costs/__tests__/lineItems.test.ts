@@ -59,8 +59,9 @@ function fakeTable() {
 describe('upsert idempotence', () => {
   it('the SQL upserts on (client_id, shopify_line_id) and never replaces a cost at sale', () => {
     expect(UPSERT_LINE_SQL).toMatch(/ON CONFLICT \(client_id, shopify_line_id\) DO UPDATE/)
-    expect(UPSERT_LINE_SQL).toMatch(/unit_cost_at_sale = CASE WHEN order_line_items\.cost_source = 'shopify' THEN order_line_items\.unit_cost_at_sale ELSE EXCLUDED\.unit_cost_at_sale END/)
-    expect(UPSERT_LINE_SQL).toMatch(/cost_source = CASE WHEN order_line_items\.cost_source = 'shopify' THEN 'shopify' ELSE EXCLUDED\.cost_source END/)
+    expect(UPSERT_LINE_SQL).toMatch(/unit_cost_at_sale = CASE WHEN order_line_items\.cost_source = 'shopify'\s+OR/)
+    expect(UPSERT_LINE_SQL).toMatch(/cost_source = CASE WHEN order_line_items\.cost_source = 'shopify'\s+OR/)
+    expect(UPSERT_LINE_SQL).toMatch(/order_line_items\.cost_source = 'estimated_current' AND EXCLUDED\.cost_source IN \('estimated_product', 'manual_title', 'fallback_pct'\)/)
     // Cost at sale only within 48 hours of the order; later it is an estimate from the current cost.
     expect(UPSERT_LINE_SQL).toMatch(/interval '48 hours'\) AS at_sale/)
     expect(UPSERT_LINE_SQL).toMatch(/WHEN COALESCE\(x\.vc, \$13::numeric\) IS NOT NULL THEN 'estimated_current'/)

@@ -6,11 +6,14 @@
 //                         SALE_WINDOW_HOURS of the order. Kept for good.
 //   2. estimated_current  the variant's current Shopify cost (lines sold
 //                         before a cost was entered). Refreshed daily.
+//   2b. estimated_product the variant is gone (variant_id NULL or no cost for
+//                         it) but the product still has current variant
+//                         costs: their median. Same label as 2. Refreshed daily.
 //   3. manual_title       the cost typed in Settings for the product title
 //                         (lines with no Shopify product id only).
 //   4. fallback_pct       the client's COGS % of the line's net price.
 
-export type CostSource = 'shopify' | 'estimated_current' | 'manual_title' | 'fallback_pct'
+export type CostSource = 'shopify' | 'estimated_current' | 'estimated_product' | 'manual_title' | 'fallback_pct'
 
 /** A Shopify cost read this close to the order counts as the cost at sale. */
 export const SALE_WINDOW_HOURS = 48
@@ -19,6 +22,7 @@ export const SALE_WINDOW_HOURS = 48
 export const COST_SOURCE_LABEL: Record<CostSource, string> = {
   shopify: 'cost at sale',
   estimated_current: 'estimated from current cost',
+  estimated_product: 'estimated from current cost',
   manual_title: 'manual cost by title',
   fallback_pct: 'COGS %',
 }
@@ -32,6 +36,18 @@ export interface LineCostInputs {
   hoursSinceSale: number
   /** The variant's current Shopify cost (variant_costs), if any. */
   currentVariantCost?: number | null
+  /**
+   * Median of the product's current variant costs (variant_costs), else of
+   * the product's other lines with a cost at sale or a variant estimate.
+   * Used when the line's variant has none.
+   */
+  productMedianCost?: number | null
+  /**
+   * variant_costs has no row for the line's variant (deleted, variant_id NULL,
+   * or no read_products). Only then is the product estimate used, and a saved
+   * estimate is kept instead of being wiped.
+   */
+  noVariantData?: boolean
   /** The line has a Shopify product id. Manual title costs are only for lines without one. */
   hasProductId: boolean
   /** The manual cost for the line's title (exact variant first, then the whole title), if any. */
@@ -40,7 +56,11 @@ export interface LineCostInputs {
 
 const ok = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v) && v >= 0
 
-/** The line's unit cost and its source, in precedence order. A saved cost at sale is never replaced. */
+/**
+ * The line's unit cost and its source, in precedence order. A saved cost at
+ * sale is never replaced; a saved estimate is not wiped when no variant data
+ * is available now.
+ */
 export function resolveLineCost(i: LineCostInputs): { unitCost: number | null; source: CostSource } {
   if (i.saved?.source === 'shopify' && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'shopify' }
   const atSale = i.hoursSinceSale <= SALE_WINDOW_HOURS
@@ -48,8 +68,20 @@ export function resolveLineCost(i: LineCostInputs): { unitCost: number | null; s
   if (atSale && ok(i.currentVariantCost)) return { unitCost: i.currentVariantCost, source: 'shopify' }
   if (ok(i.currentVariantCost)) return { unitCost: i.currentVariantCost, source: 'estimated_current' }
   if (ok(i.readNow)) return { unitCost: i.readNow, source: 'estimated_current' }
+  if (i.saved?.source === 'estimated_current' && i.noVariantData && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'estimated_current' }
+  if (i.hasProductId && i.noVariantData && ok(i.productMedianCost)) return { unitCost: i.productMedianCost, source: 'estimated_product' }
+  if (i.saved?.source === 'estimated_product' && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'estimated_product' }
   if (!i.hasProductId && ok(i.manualTitleCost)) return { unitCost: i.manualTitleCost, source: 'manual_title' }
   return { unitCost: null, source: 'fallback_pct' }
+}
+
+/** Median, as SQL percentile_cont(0.5): the mean of the two middle values for an even count. Null when empty. */
+export function medianCost(costs: Array<number | null | undefined>): number | null {
+  const v = costs.filter(ok).sort((a, b) => a - b)
+  if (!v.length) return null
+  const m = Math.floor(v.length / 2)
+  const med = v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2
+  return Math.round(med * 10000) / 10000
 }
 
 /** Same as the SQL kado_title_key(): lower case, whitespace runs to one space, trimmed. */
@@ -79,6 +111,7 @@ export function matchTitleCost(
   return whole ? whole.unitCost : null
 }
 
+/** Coverage counts: estimated_product units are counted under estimated_current (same label). */
 export interface UnitsBySource {
   shopify: number
   estimated_current: number

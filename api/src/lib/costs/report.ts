@@ -73,7 +73,9 @@ export function unitsCoverage(rows: Array<{ units: number; source: CostSource | 
   const units: UnitsBySource = { shopify: 0, estimated_current: 0, manual_title: 0, fallback_pct: 0 }
   for (const r of rows) {
     if (r.units <= 0) continue
-    const s: CostSource = r.source && r.source in units ? r.source : 'fallback_pct'
+    // estimated_product reads the same as estimated_current: "estimated from current cost".
+    const src: CostSource | null = r.source === 'estimated_product' ? 'estimated_current' : r.source
+    const s = (src && src in units ? src : 'fallback_pct') as keyof UnitsBySource
     units[s] += r.units
   }
   return { units, ...coveragePcts(units), text: costCoverageText(units) }

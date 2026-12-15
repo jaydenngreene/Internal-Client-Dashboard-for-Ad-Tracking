@@ -40,7 +40,7 @@ describe('POST /clients/:id/integrations/alerts', () => {
       slack_team_channel_id: 'CTEAM',
       slack_client_channel_id: 'CCLIENT',
       slack_team_welcome: 'CTEAM',
-      alert_email: 'old@example.com',
+      alert_email: 'old@partnerwithgcg.com',
       alert_phone: '+15550000000',
     })
   })
@@ -49,21 +49,27 @@ describe('POST /clients/:id/integrations/alerts', () => {
     const res = await app().inject({
       method: 'POST',
       url: `/clients/${C}/integrations/alerts`,
-      payload: { alert_email: 'team@example.com' },
+      payload: { alert_email: 'team@partnerwithgcg.com' },
     })
     expect(res.statusCode).toBe(200)
     const saved = rows.get(`${C}:alerts`)!
     expect(saved).toMatchObject({ slack_team_channel_id: 'CTEAM', slack_client_channel_id: 'CCLIENT', slack_team_welcome: 'CTEAM' })
-    expect(saved.alert_email).toBe('team@example.com')
+    expect(saved.alert_email).toBe('team@partnerwithgcg.com')
   })
 
-  it('sends all 5 form keys, so a field left blank is cleared', async () => {
-    await app().inject({ method: 'POST', url: `/clients/${C}/integrations/alerts`, payload: { alert_email: 'team@example.com' } })
+  it('sends all 4 form keys, so a field left blank is cleared', async () => {
+    await app().inject({ method: 'POST', url: `/clients/${C}/integrations/alerts`, payload: { alert_email: 'team@partnerwithgcg.com' } })
     const saved = rows.get(`${C}:alerts`)!
     expect(saved.alert_phone).toBe('')
     expect(saved.slack_webhook_url).toBe('')
     expect(saved.slack_client_webhook_url).toBe('')
-    expect(saved.client_auto_send).toBe(false)
+    expect(saved).not.toHaveProperty('client_auto_send') // retired (fix/client-facing)
+  })
+
+  it('refuses an alert email outside the GCG team domains and saves nothing', async () => {
+    const res = await app().inject({ method: 'POST', url: `/clients/${C}/integrations/alerts`, payload: { alert_email: 'owner@gmail.com' } })
+    expect(res.statusCode).toBe(400)
+    expect(rows.get(`${C}:alerts`)!.alert_email).toBe('old@partnerwithgcg.com')
   })
 
   it('creates the row when there is none', async () => {

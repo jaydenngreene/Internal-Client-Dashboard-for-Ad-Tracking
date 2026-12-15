@@ -24,7 +24,7 @@ describe('ICA done: rules file ping for the owner', () => {
     query.mockReset()
     slackCall.mockReset()
     postColored.mockClear()
-    getSlackConfig.mockResolvedValue({ teamUrl: 'slack-channel:C_GCG', clientUrl: null, clientAutoSend: false })
+    getSlackConfig.mockResolvedValue({ teamUrl: 'slack-channel:C_GCG', clientUrl: null })
   })
 
   it('posts once in #gcg- tagging the owner, with both paths', async () => {
@@ -56,7 +56,7 @@ describe('ICA done: rules file ping for the owner', () => {
   })
 
   it('skips when the client has no team channel', async () => {
-    getSlackConfig.mockResolvedValue({ teamUrl: null, clientUrl: null, clientAutoSend: false })
+    getSlackConfig.mockResolvedValue({ teamUrl: null, clientUrl: null })
     expect(await pingOwnerForRules('client-1', 'Acme', 'run-3')).toBe(false)
     expect(query).not.toHaveBeenCalled()
   })

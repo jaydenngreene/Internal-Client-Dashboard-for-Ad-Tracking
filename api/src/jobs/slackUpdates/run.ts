@@ -4,7 +4,8 @@ import { sendAlert } from '../../lib/alerts'
 import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
 import { deliverClientMessage, getSlackConfig, sendMonthlyRecap, sendWeeklyUpdate } from '../../lib/slackUpdates'
-import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../../lib/recommendations/performance'
+import { addDays, todayIn } from '../../lib/recommendations/performance'
+import type { DraftKind } from '../../lib/clientDrafts'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 import { hasSpend } from '../../lib/liveAds'
 import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
@@ -16,17 +17,15 @@ import { factValue, verdictRuleLine, verdictSourceLine } from '../../lib/ruleboo
 //   - Mondays: weekly update (team message + client-ready message).
 //   - The 1st: last calendar month recap (team message + client-ready message).
 //   - Every day: alerts. Goal hit, record day / record week and new winning
-//     ad go to the team AND get a plain-language client version (see
-//     deliverClientMessage). Spend runaway (vs the monthly ad budget) is team
-//     only. Each fires once (pace_alerts dedupe). Open decisions and winning
-//     ads are in the 6 AM brief every day, so they aren't posted again here
-//     (2026-12-12); a new winning ad only gets its client version.
+//     ad go to the team AND get a plain-language client draft that waits for
+//     Approve & send in the team channel (deliverClientMessage, lib/clientDrafts).
+//     Spend runaway (vs the monthly ad budget) is team only. Each fires once
+//     (pace_alerts dedupe). 2026-12-14: the new winning ad's team copy is back
+//     and posts first; its client draft has facts only (no ad name, no ROAS,
+//     no budget promise).
 //
-// New winning ad = an ad live 21 days or less (since its first spend) that,
-// over the last 14 days, has spent at least max(3x the account's cost per
-// order, $50), has 5+ sales, and runs at a blended ROAS of at least 2.5x AND
-// 1.25x the account's blended ROAS (whichever is higher)
-// for the same 14 days. Announced once per ad.
+// New winning ad = the rulebook's new_winner verdict (lib/rulebook, isNewWinningAd:
+// a winner live 21 days or less). Announced once per ad.
 //   - Every day: pace alerts (jobs/paceAlerts: below last month / goal,
 //     profit pacing negative).
 
@@ -57,7 +56,24 @@ export interface TeamAlert {
   periodStart: string
   title: string
   message: string
-  clientMessage?: string // set = also client-facing
+  clientMessage?: string // set = also a client draft
+}
+
+/** Which client draft an alert makes (lib/clientDrafts). */
+export function draftKindOf(kind: string): DraftKind | null {
+  if (kind === 'goal_hit' || kind === 'record_day' || kind === 'record_week') return kind
+  if (kind.startsWith('winning_ad:')) return 'winning_ad'
+  return null
+}
+
+/**
+ * The client's version of a new winning ad: facts only. No ad name, no
+ * return on ad spend for one ad, no promise about budget. Whole purchases.
+ */
+export function winningAdClientText(daysLive: number | null, purchases: number, spend: number): string {
+  const n = Math.round(purchases)
+  const span = daysLive !== null && daysLive <= 14 ? `In its first ${daysLive} day${daysLive === 1 ? '' : 's'}` : 'Over the last 14 days'
+  return `🚀 *A new ad is off to a strong start.* ${span} it has brought in ${n} purchase${n === 1 ? '' : 's'} from ${money(spend)} in ad spend.`
 }
 
 interface ClientRow {
@@ -140,21 +156,19 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
 
   // New winning ad (one rulebook, 2026-12-14): today's verdict says so (a
   // winner live 21 days or less, rule new_winner). No second definition here.
+  // The team copy keeps the ad name and the rule; the client draft has facts
+  // only (winningAdClientText).
   const winners = (await getVerdicts(client.id, { actions: ['winner'] })).filter((v) => v.level === 'ad' && v.newWinner)
   for (const v of winners) {
-    const roas = factValue(v, 'roas14day')
     const spend = factValue(v, 'spend14day')
+    const purchases = factValue(v, 'purchases14day')
     const days = factValue(v, 'daysLive')
     alerts.push({
       kind: `winning_ad:facebook_ads::${v.entityId}`,
       periodStart: '2000-01-01',
       title: '🚀 New winning ad',
       message: `${client.name}: "${v.entityName ?? v.entityId}" (${v.campaignName ?? 'ad'}). ${verdictRuleLine(v)}\n${verdictSourceLine(v)} Worth more budget or variations.`,
-      clientMessage:
-        roas !== null && spend !== null
-          ? `🚀 *A new ad is taking off.* "${v.entityName ?? v.entityId}" has brought back $${roas.toFixed(2)} for every $1 from ${money(spend)} in ad spend` +
-            `${days !== null ? ` in its first ${Math.round(days)} days` : ''}. We're looking at giving it more budget.`
-          : `🚀 *A new ad is taking off:* "${v.entityName ?? v.entityId}". We're looking at giving it more budget.`,
+      ...(spend !== null && purchases !== null ? { clientMessage: winningAdClientText(days, purchases, spend) } : {}),
     })
   }
 
@@ -212,15 +226,14 @@ export async function runSlackUpdates(): Promise<number> {
       const alerts = await evaluateTeamAlerts(client)
       for (const a of alerts) {
         if (!(await claim(client.id, a.kind, a.periodStart, a.message))) continue
-        // The brief already lists winning ads with their buttons; the team only
-        // needs the client-ready message here.
-        if (!a.kind.startsWith('winning_ad:')) {
-          await sendAlert(client.id, a.title, a.message, WIN_KINDS.test(a.kind) ? SLACK_COLORS.win : SLACK_COLORS.urgent)
-          sent++
-        }
-        if (a.clientMessage) {
+        // Team copy first (2026-12-14: winning ads included again), then the
+        // client draft that waits for Approve & send.
+        await sendAlert(client.id, a.title, a.message, WIN_KINDS.test(a.kind) ? SLACK_COLORS.win : SLACK_COLORS.urgent)
+        sent++
+        const draftKind = draftKindOf(a.kind)
+        if (a.clientMessage && draftKind) {
           try {
-            await deliverClientMessage(client.id, a.clientMessage)
+            await deliverClientMessage(client.id, draftKind, `${a.kind}:${a.periodStart}`, a.clientMessage)
           } catch (err) {
             console.error(`[slackUpdates] client message failed for ${client.id}:`, (err as Error).message)
           }

@@ -28,14 +28,16 @@ interface TrendChartPoint {
   profit: number;
 }
 
-export function TrendChart({ series }: { series: TrendChartPoint[] }) {
+// hideProfit: the public share report never shows profit (2026-12-14).
+export function TrendChart({ series, hideProfit = false, revenueLabel }: { series: TrendChartPoint[]; hideProfit?: boolean; revenueLabel?: string }) {
+  const config = revenueLabel ? { ...chartConfig, revenue: { ...chartConfig.revenue, label: revenueLabel } } : chartConfig;
   const data = series.map((point) => ({
     ...point,
     label: formatDateShort(point.date),
   }));
 
   return (
-    <ChartContainer config={chartConfig} className="aspect-auto h-72 w-full">
+    <ChartContainer config={config} className="aspect-auto h-72 w-full">
       <AreaChart data={data} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
         <defs>
           <linearGradient id="fill-revenue" x1="0" y1="0" x2="0" y2="1">
@@ -73,14 +75,16 @@ export function TrendChart({ series }: { series: TrendChartPoint[] }) {
           fill="url(#fill-cost)"
           isAnimationActive={false}
         />
-        <Area
-          dataKey="profit"
-          type="monotone"
-          stroke="var(--color-chart-3)"
-          strokeWidth={2}
-          fill="none"
-          isAnimationActive={false}
-        />
+        {!hideProfit && (
+          <Area
+            dataKey="profit"
+            type="monotone"
+            stroke="var(--color-chart-3)"
+            strokeWidth={2}
+            fill="none"
+            isAnimationActive={false}
+          />
+        )}
         <ChartLegend content={<ChartLegendContent />} />
       </AreaChart>
     </ChartContainer>

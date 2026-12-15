@@ -34,6 +34,7 @@ import { runFollowups } from './recFollowups'
 import { runBreakouts } from './breakout'
 import { runFunnelAlerts } from './funnel'
 import { runMetaRulesAudit } from './metaRulesAudit'
+import { runDraftSweep } from './clientDrafts/sweep'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
 // instead of vanishing into a console.error nobody's watching. Recording the run
@@ -155,6 +156,9 @@ export const ET_JOBS: EtJob[] = [
   { name: 'close_off_recommendations', cron: '10,25,40,55 * * * *', run: closeOffRecommendationsForAll },
   { name: 'call_transcription', cron: '*/15 * * * *', run: transcribeAndScoreCalls },
   { name: 'webhook_retry', cron: '*/2 * * * *', run: retryFailedWebhookDeliveries },
+  // Client message drafts (lib/clientDrafts): one reminder at 24 hours on a
+  // draft nobody approved, expired (never sent) at 48 hours.
+  { name: 'client_draft_sweep', cron: '*/15 * * * *', run: () => runDraftSweep() },
   {
     name: 'ica_questions',
     cron: '*/10 * * * *',

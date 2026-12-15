@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { getPublicShareOverview } from "@/lib/api";
-import { formatCurrency, formatDateShort, formatRoas, formatPercent, formatNumber } from "@/lib/format";
+import { formatCurrency, formatDateShort, formatNumber } from "@/lib/format";
 import { TrendChart } from "@/components/trend-chart";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 // The client-facing white-label report (Step 40) — deliberately its own small,
 // self-contained page: no sidebar, no login, no access to anything else in this
 // app. Reached only via a per-client link generated in Settings.
+// 2026-12-14: Sales, Ad spend, Return on ad spend and Orders only (no profit or ROI).
 export function ShareReportClient({ token }: { token: string }) {
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["public-share", token],
@@ -34,7 +35,7 @@ export function ShareReportClient({ token }: { token: string }) {
 
       {isLoading && (
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => (
+          {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-24 w-full" />
           ))}
         </div>
@@ -61,53 +62,40 @@ export function ShareReportClient({ token }: { token: string }) {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
             <Card className="px-4">
               <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">Revenue</p>
+                <p className="text-xs font-medium text-muted-foreground">Sales</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.revenue)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">Profit</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.profit)}</p>
-              </CardContent>
-            </Card>
-            <Card className="px-4">
-              <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">Ad Spend</p>
+                <p className="text-xs font-medium text-muted-foreground">Ad spend</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatCurrency(data.cost)}</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">ROAS</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatRoas(data.roas)}</p>
+                <p className="text-xs font-medium text-muted-foreground">Return on ad spend</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{data.roas === null ? "n/a" : `$${data.roas.toFixed(2)}`}</p>
+                <p className="text-xs text-muted-foreground">in sales for every $1 spent</p>
               </CardContent>
             </Card>
             <Card className="px-4">
               <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">ROI</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatPercent(data.roi)}</p>
-              </CardContent>
-            </Card>
-            <Card className="px-4">
-              <CardContent className="px-0">
-                <p className="text-xs font-medium text-muted-foreground">Sales</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatNumber(data.sales)}</p>
+                <p className="text-xs font-medium text-muted-foreground">Orders</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{formatNumber(data.orders)}</p>
               </CardContent>
             </Card>
           </div>
 
           <Card className="px-4">
             <CardHeader className="px-0">
-              <CardTitle>Ad Spend vs Revenue</CardTitle>
+              <CardTitle>Ad spend vs sales</CardTitle>
             </CardHeader>
             <CardContent className="px-0">
-              <TrendChart
-                series={data.series.map((p) => ({ ...p, profit: p.revenue - p.cost, trueProfit: p.revenue - p.cost }))}
-              />
+              <TrendChart series={data.series.map((p) => ({ ...p, profit: 0 }))} hideProfit revenueLabel="Sales" />
             </CardContent>
           </Card>
 

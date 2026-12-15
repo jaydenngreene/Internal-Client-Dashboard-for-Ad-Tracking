@@ -2,6 +2,7 @@ import { db } from '../db'
 import { generateRandomToken, hashToken } from './auth'
 import { sendEmail } from './email'
 import { Role, ROLE_LABEL } from './access'
+import { assertTeamEmail } from './teamAllowlist'
 
 // Team invites (2026-12-08). The invitee gets an email with a link to set
 // their own password; the inviter also gets the link back to send by hand in
@@ -27,6 +28,9 @@ export interface InviteInput {
 }
 
 export async function createInvite(input: InviteInput): Promise<{ id: string; link: string; expiresAt: Date }> {
+  // GCG team emails only (lib/teamAllowlist.ts). The routes check first with
+  // a friendly message; this throws NotTeamEmailError if one ever doesn't.
+  await assertTeamEmail(input.email)
   const token = generateRandomToken()
   const expiresAt = new Date(Date.now() + INVITE_TTL_MS)
   // A newer invite for the same email replaces any still-open one.

@@ -5,16 +5,18 @@ import Anthropic from '@anthropic-ai/sdk'
 import { db } from '../../db'
 import { getSlackConfig } from '../slackUpdates'
 import { slackSend, SLACK_COLORS, postColored } from '../slackPost'
-import { brandSlug, clientMention, findChannelId, slackCall, uploadFile } from '../slackChannels'
+import { brandSlug, findChannelId, slackCall, uploadFile } from '../slackChannels'
 import { setManualItem } from '../clientSetup'
+import { createClientDraft } from '../clientDrafts'
 import { ICA_QUESTIONS, ICA_SECTIONS } from './questions'
 import { renderIcaPdf } from './pdf'
 
 // ICA Intelligence System, automated (2026-12-11).
 //   1. A client fills in the ICA questionnaire web form (dashboard /ica/<token>).
 //   2. Claude reads it and writes up to 10 clarification questions. They wait
-//      until 10 AM ET the next day (Jayden, 2026-12-11), then go to the
-//      client's client- Slack channel with an "Answer these questions" button
+//      until 10 AM ET the next day (Jayden, 2026-12-11), then wait for a team
+//      click in the gcg- channel (lib/clientDrafts, 2026-12-14) before they
+//      go to the client's client- Slack channel with an "Answer these questions" button
 //      (a Slack form opens; anyone in the channel can answer). The team sees
 //      them in the gcg- channel straight away.
 //   3. Claude writes Parts 1-4 one by one (with web search). No human gates:
@@ -238,19 +240,23 @@ async function runIntake(id: string) {
   )
 }
 
-/** Every 10 minutes: send the follow-up questions whose time has come. */
+/**
+ * Every 10 minutes: follow-up questions whose time has come become a client
+ * message draft (2026-12-14): the team approves, edits or skips them in the
+ * gcg- channel before anything reaches the client (lib/clientDrafts).
+ */
 export async function sendDueIcaQuestions(): Promise<void> {
   const { rows } = await db.query<{ id: string }>(
-    `UPDATE ica_runs SET status = 'awaiting_answers', updated_at = NOW()
+    `UPDATE ica_runs SET status = 'questions_pending_approval', updated_at = NOW()
      WHERE status = 'questions_scheduled' AND questions_send_at <= NOW() RETURNING id`
   )
   for (const r of rows) {
     const run = await loadRun(r.id)
     if (!run) continue
     try {
-      await postQuestions(run)
+      await draftQuestions(run)
     } catch (err) {
-      console.error('[ica] sending questions failed', r.id, err)
+      console.error('[ica] drafting questions failed', r.id, err)
       await db.query(
         `UPDATE ica_runs SET status = 'questions_scheduled', questions_send_at = NOW() + INTERVAL '30 minutes', error = $2, updated_at = NOW() WHERE id = $1`,
         [r.id, String((err as Error)?.message ?? err).slice(0, 1000)]
@@ -259,31 +265,60 @@ export async function sendDueIcaQuestions(): Promise<void> {
   }
 }
 
-function questionBlocks(run: Run): unknown[] {
-  const qs = run.intake?.questions ?? []
+/** The questions as the client will see them, with the "Answer these questions" button. */
+export function icaQuestionBlocks(runId: string, qs: string[]): unknown[] {
   return [
     { type: 'section', text: { type: 'mrkdwn', text: `*Thanks for filling in the ICA questionnaire!* :raised_hands:\nWe read every answer. A few quick questions so we get your customer exactly right:` } },
     { type: 'section', text: { type: 'mrkdwn', text: qs.map((q, i) => `*${i + 1}.* ${q}`).join('\n').slice(0, 2900) } },
     {
       type: 'actions',
-      block_id: `ica:${run.id}`,
-      elements: [{ type: 'button', style: 'primary', action_id: `${ICA_ACTION}:${run.id}`, text: { type: 'plain_text', text: 'Answer these questions' }, value: run.id }],
+      block_id: `ica:${runId}`,
+      elements: [{ type: 'button', style: 'primary', action_id: `${ICA_ACTION}:${runId}`, text: { type: 'plain_text', text: 'Answer these questions' }, value: runId }],
     },
   ]
 }
 
-async function postQuestions(run: Run) {
-  const cfg = await getSlackConfig(run.client_id)
-  const target = cfg.clientUrl ?? cfg.teamUrl
-  if (!target) throw new Error('No Slack channel for this client to send the ICA questions to')
-  // In the client channel the client is @'d so they get the notification.
-  const at = cfg.clientUrl ? `${await clientMention(run.client_id)} ` : ''
-  const blocks = questionBlocks(run) as { type: string; text?: { text: string } }[]
-  if (at && blocks[0]?.text) blocks[0].text.text = at + blocks[0].text.text
-  const res = await slackSend(target, { text: `${at}A few questions about your ICA questionnaire`, blocks })
-  if (!res.ok) throw new Error(`Posting ICA questions failed: ${await res.text().catch(() => res.status)}`)
-  const where = cfg.clientUrl ? 'the client channel' : 'THIS channel (no client channel is set up, so please forward them to the client or answer them yourselves)'
-  await postTeam(run.client_id, `The ICA follow-up questions for ${run.client_name} were just posted in ${where}. Once they're answered, the full ICA is written and lands here as a PDF + Markdown.`)
+async function draftQuestions(run: Run) {
+  const qs = run.intake?.questions ?? []
+  const result = await createClientDraft(run.client_id, {
+    kind: 'ica_questions',
+    dedupeKey: run.id,
+    text: qs.join('\n'),
+    payload: { icaRunId: run.id },
+  })
+  if (result === 'no_team_channel') throw new Error('No Slack channel for this client to send the ICA questions to')
+  if (result === 'manual') {
+    // No client channel (or a webhook team channel): the questions and their
+    // answer button go to the team, who forward them or answer themselves.
+    const cfg = await getSlackConfig(run.client_id)
+    const res = await slackSend(cfg.teamUrl!, { text: 'ICA follow-up questions', blocks: icaQuestionBlocks(run.id, qs) })
+    if (!res.ok) throw new Error(`Posting ICA questions failed: ${await res.text().catch(() => res.status)}`)
+    await db.query(`UPDATE ica_runs SET status = 'awaiting_answers', updated_at = NOW() WHERE id = $1 AND status = 'questions_pending_approval'`, [run.id])
+    return
+  }
+  await postTeam(run.client_id, `The ICA follow-up questions for ${run.client_name} are waiting for approval in this channel. Once someone presses Approve & send they go to the client; once they're answered, the full ICA is written and lands here as a PDF + Markdown.`)
+}
+
+/** After Approve & send (lib/clientDrafts/send.ts): the client has the (maybe edited) questions. */
+export async function icaQuestionsSent(runId: string, questions: string[]): Promise<void> {
+  const { rows } = await db.query<{ client_id: string }>(
+    `UPDATE ica_runs SET intake = jsonb_set(COALESCE(intake, '{}'::jsonb), '{questions}', $2::jsonb), status = 'awaiting_answers', updated_at = NOW()
+     WHERE id = $1 AND status = 'questions_pending_approval' RETURNING client_id`,
+    [runId, JSON.stringify(questions)]
+  )
+  if (rows[0]) await postTeam(rows[0].client_id, `The ICA follow-up questions were sent to the client channel. Once they're answered, the full ICA is written and lands here as a PDF + Markdown.`)
+}
+
+/** The questions draft was skipped or expired: write the ICA from the form alone. */
+export async function icaQuestionsDropped(runId: string, why: 'skipped' | 'expired'): Promise<void> {
+  const { rows } = await db.query<{ client_id: string }>(
+    `UPDATE ica_runs SET clarifications = '[]'::jsonb, answered_at = NOW(), status = 'generating', updated_at = NOW()
+     WHERE id = $1 AND status = 'questions_pending_approval' RETURNING client_id`,
+    [runId]
+  )
+  if (!rows[0]) return
+  await postTeam(rows[0].client_id, `The ICA follow-up questions were ${why}, so the client never got them. Writing the full ICA from the form answers alone now.`)
+  runInBackground(runId, runGeneration)
 }
 
 /** Slack form with one box per question (opened from the button). */

@@ -5,6 +5,7 @@ import { SlackError } from '../lib/slackChannels'
 import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL, roleOrderSql } from '../lib/access'
 import { createInvite } from '../lib/invites'
 import { isValidEmail } from '../lib/validation'
+import { parseAllowlistInput, getTeamAllowlist, saveTeamAllowlist, teamEmailError } from '../lib/teamAllowlist'
 
 // Team page (2026-12-08): the agency's people, their roles, and invites.
 // Everyone on the team can see the list; only the owner and admins can invite,
@@ -92,6 +93,8 @@ export async function teamRoutes(app: FastifyInstance) {
     const lastName = req.body.last_name?.trim() ?? ''
     const role = req.body.role
     if (!isValidEmail(email)) return reply.code(400).send({ error: 'Enter a valid email' })
+    const notTeam = await teamEmailError(email)
+    if (notTeam) return reply.code(400).send({ error: notTeam })
     if (!firstName || !lastName) return reply.code(400).send({ error: 'First and last name are required' })
     if (!isRole(role)) return reply.code(400).send({ error: 'Pick a role' })
     const allClients = role === 'admin' ? true : req.body.all_clients !== false
@@ -131,6 +134,23 @@ export async function teamRoutes(app: FastifyInstance) {
       ctx.ownerUserId,
     ])
     return reply.code(204).send()
+  })
+
+  // Team allowlist (2026-12-14, lib/teamAllowlist.ts): the email domains that
+  // may have a Kado login or get alert emails, and the phones alert SMS may
+  // go to. Admins and the owner only.
+  app.get('/team/allowlist', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    return reply.send(await getTeamAllowlist())
+  })
+
+  app.put<{ Body: { domains?: unknown; phones?: unknown } }>('/team/allowlist', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    const parsed = parseAllowlistInput(req.body ?? {})
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error })
+    return reply.send(await saveTeamAllowlist({ domains: parsed.domains, phones: parsed.phones }, req.userId ?? null))
   })
 
   app.patch<{ Params: { userId: string }; Body: { role?: string; all_clients?: boolean; client_ids?: string[] } }>(

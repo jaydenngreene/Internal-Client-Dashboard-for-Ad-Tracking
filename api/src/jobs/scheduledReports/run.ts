@@ -1,10 +1,10 @@
 import { db } from '../../db'
-import { getOverviewSummary } from '../../lib/overviewSummary'
 import { sendScheduledReportEmail } from '../../lib/email'
-import { getPaceReport, paceSummaryLines } from '../../lib/pace'
+import { getPaceReport } from '../../lib/pace'
+import { getBlendedMer } from '../../lib/metrics/roas'
 import { hasSpend } from '../../lib/liveAds'
 import { todayIn } from '../../lib/recommendations/performance'
-import { previousMonth, windowEndingYesterday } from '../../lib/metrics/windows'
+import { makeWindow, previousMonth, windowEndingYesterday } from '../../lib/metrics/windows'
 
 interface ScheduledClient {
   id: string
@@ -13,31 +13,23 @@ interface ScheduledClient {
   email: string
 }
 
-// Report period vs the periods before it, plus this calendar month's pace
-// (and the monthly revenue goal, if one is set). Monthly reports cover a whole
-// calendar month, so they compare it with the month before instead. Never
-// blocks the email.
-async function paceLinesFor(client: ScheduledClient, from: string, to: string, frequency: 'weekly' | 'monthly'): Promise<string[]> {
+// The monthly revenue goal, if one is set (2026-12-14: the profit pace lines
+// are gone, the report email carries no profit). Never blocks the email.
+async function goalLineFor(client: ScheduledClient, from: string, to: string, frequency: 'weekly' | 'monthly'): Promise<string | null> {
   try {
     const fmt = (n: number) =>
       new Intl.NumberFormat('en-US', { style: 'currency', currency: client.currency || 'USD', maximumFractionDigits: 0 }).format(n)
-    if (frequency === 'monthly') {
-      const m = await getPaceReport(client.id, from, to, 'months')
-      const lines = paceSummaryLines(m, fmt)
-      return [lines[0], ...(m.goal ? [lines[lines.length - 1]] : []), ...lines.slice(1, 3)].map((l) => l.replace(/^This month/, 'Last month').replace(/for this month/, 'for last month'))
-    }
-    const period = await getPaceReport(client.id, from, to, 'days')
-    const lines = paceSummaryLines(period, fmt).slice(1, 3) // change vs previous + trend
     const today = todayIn()
-    const month = await getPaceReport(client.id, `${today.slice(0, 7)}-01`, today, 'months')
-    const monthLines = paceSummaryLines(month, fmt)
-    return [monthLines[0], ...(month.goal ? [monthLines[monthLines.length - 1]] : []), ...lines]
+    const m = frequency === 'monthly' ? await getPaceReport(client.id, from, to, 'months') : await getPaceReport(client.id, `${today.slice(0, 7)}-01`, today, 'months')
+    const g = m.goal
+    if (!g) return null
+    if (g.status === 'hit' || g.status === 'missed') return `Monthly sales goal ${fmt(g.period)}: ${g.status === 'hit' ? 'hit' : 'missed'} (${((g.soFar / g.period) * 100).toFixed(0)}%).`
+    return `Monthly sales goal ${fmt(g.period)}: on pace for ${g.pctOfGoal.toFixed(0)}% of it.`
   } catch (err) {
-    console.error(`[scheduledReports] pace failed for client ${client.id}:`, (err as Error).message)
-    return []
+    console.error(`[scheduledReports] goal failed for client ${client.id}:`, (err as Error).message)
+    return null
   }
 }
-
 
 // Step 57 — sends to the owning user's email (clients has no dedicated contact-
 // email column; users.email is the only structurally-typed address on the
@@ -61,19 +53,18 @@ async function sendReportsFor(frequency: 'weekly' | 'monthly', from: string, to:
   for (const client of clients) {
     try {
       if (!(await hasSpend(client.id, from, to))) continue // not running ads: nothing to report
-      const summary = await getOverviewSummary(client.id, from, to)
+      // The one client ROAS (lib/metrics getBlendedMer): no profit, no ROI.
+      const mer = await getBlendedMer(client.id, makeWindow(from, to))
       await sendScheduledReportEmail(client.email, {
         clientName: client.name,
         from,
         to,
-        cost: summary.cost,
-        revenue: summary.revenue,
-        profit: summary.trueProfit,
-        roas: summary.blendedRoas,
-        leads: summary.leads,
-        sales: summary.sales,
+        adSpend: mer.adSpend,
+        sales: mer.netSales,
+        roas: mer.mer,
+        orders: mer.orders,
         currency: client.currency,
-        paceLines: await paceLinesFor(client, from, to, frequency),
+        goalLine: await goalLineFor(client, from, to, frequency),
       })
       sent++
     } catch (err) {

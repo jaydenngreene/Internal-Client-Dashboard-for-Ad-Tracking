@@ -14,6 +14,7 @@ import { isValidEmail, isValidUrl } from '../lib/validation'
 import { sendPasswordResetEmail, sendVerificationEmail } from '../lib/email'
 import { logAction } from '../lib/auditLog'
 import { applyInvite, findOpenInvite } from '../lib/invites'
+import { teamEmailError } from '../lib/teamAllowlist'
 import { ROLE_LABEL } from '../lib/access'
 import { generateBase32Secret, generateTotp, verifyTotp, buildOtpAuthUri } from '../lib/totp'
 import QRCode from 'qrcode'
@@ -116,6 +117,9 @@ export async function authRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const inv = req.body.token ? await findOpenInvite(req.body.token) : null
       if (!inv) return reply.code(404).send({ error: 'This invite link is invalid, was cancelled, or has expired. Ask for a new one.' })
+      // An invite made before the GCG-only rule (or for a domain taken off the list since) can't be used.
+      const notTeam = await teamEmailError(inv.email)
+      if (notTeam) return reply.code(403).send({ error: notTeam })
       const password = req.body.password ?? ''
       const firstName = (req.body.first_name ?? inv.first_name).trim()
       const lastName = (req.body.last_name ?? inv.last_name).trim()
@@ -330,6 +334,8 @@ export async function authRoutes(app: FastifyInstance) {
         if (!isValidEmail(email)) {
           return reply.code(400).send({ error: 'Enter a valid email address' })
         }
+        const notTeam = await teamEmailError(email)
+        if (notTeam) return reply.code(400).send({ error: notTeam })
         const { rows: existing } = await db.query('SELECT id FROM users WHERE email = $1 AND id != $2', [
           email,
           req.userId,

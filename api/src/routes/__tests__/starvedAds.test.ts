@@ -1,44 +1,57 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../db', () => ({ db: { query: vi.fn().mockResolvedValue({ rows: [{ config: { access_token: 't', ad_account_id: '1' } }] }) } }))
-vi.mock('../../jobs/adCosts/facebook', () => ({
-  fetchFacebookActiveAds: vi.fn().mockResolvedValue([
-    { adId: 'a1', name: 'Winner', adsetId: 's1', adsetName: 'Set 1', createdTime: '2026-11-01T00:00:00Z' },
-    { adId: 'a2', name: 'Starved', adsetId: 's1', adsetName: 'Set 1', createdTime: '2026-11-20T00:00:00Z' },
-    { adId: 'a3', name: 'Too_New', adsetId: 's1', adsetName: 'Set 1', createdTime: '2026-12-08T00:00:00Z' },
-    { adId: 'a4', name: 'Alone', adsetId: 's2', adsetName: 'Set 2', createdTime: '2026-11-01T00:00:00Z' },
-    { adId: 'b1', name: 'Even_A', adsetId: 's3', adsetName: 'Set 3', createdTime: '2026-11-01T00:00:00Z' },
-    { adId: 'b2', name: 'Even_B', adsetId: 's3', adsetName: 'Set 3', createdTime: '2026-11-01T00:00:00Z' },
-  ]),
-}))
+vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
 
-import { starvedAds } from '../agents'
+import { starvedFromVerdicts, verdictGroups } from '../agents'
+import type { SavedVerdict } from '../../lib/rulebook/store'
 
-const perf = (spend: Record<string, number>) =>
-  ({ ads: new Map(Object.entries(spend).map(([adId, s]) => [adId, { adId, adName: adId, spend: s }])) }) as never
-
-describe('starved ads', () => {
-  it('flags a live ad with almost no spend next to one taking it all', async () => {
-    const out = await starvedAds('c1', perf({ a1: 180, a2: 1.5, b1: 40, b2: 35 }), '2026-12-09')
-    expect(out.map((a) => a.name)).toEqual(['Starved'])
-    expect(out[0]).toMatchObject({ adset: 'Set 1', spend7d: 1.5, adsetSpend7d: 181.5, takingSpend: { name: 'Winner', spend: 180 }, liveSince: '2026-11-20' })
-  })
+// Starved ads come from today's rulebook verdicts now (2026-12-14), not the
+// old $5 / $20 bars: live 3+ days, under 10% of the ad set's 7-day spend and
+// under 0.5x target CPA.
+const v = (o: Partial<SavedVerdict>): SavedVerdict => ({
+  asOf: '2026-12-14',
+  level: 'ad',
+  entityId: 'a2',
+  entityName: 'Starved',
+  campaignId: 'c1',
+  campaignName: 'Prospecting',
+  adsetId: 's1',
+  adsetName: 'Prospecting_Broad',
+  ruleId: 'starved',
+  ruleName: 'Starved: under 10% of the ad set spend and under 0.5x target CPA',
+  action: 'starved',
+  source: 'kado',
+  numbers: [
+    { key: 'spend7day', label: '7-day spend', value: 4, unit: 'usd' },
+    { key: 'adsetSpend7', label: 'ad set 7-day spend', value: 200, unit: 'usd' },
+    { key: 'daysLive', label: 'days live', value: 9, unit: 'days' },
+  ],
+  otherNumbers: [],
+  step: null,
+  newDailyBudget: null,
+  recheckOn: null,
+  options: [],
+  blocked: null,
+  newWinner: false,
+  early: false,
+  pairWith: null,
+  dailyBudget: null,
+  ...o,
 })
 
-import { adsetRows } from '../agents'
-
-describe('ad set totals', () => {
-  it('sums ads by ad set and attaches Meta budget and learning', () => {
-    const ad = (adId: string, adsetId: string, spend: number, rev: number, sales: number) =>
-      [adId, { adId, adName: adId, adsetId, adsetName: `Set ${adsetId}`, campaignId: 'c1', campaignName: 'Camp', platform: 'facebook_ads', spend, blendedRevenue: rev, blendedSales: sales }] as [string, unknown]
-    const week = { ads: new Map([ad('a', 's1', 100, 300, 3), ad('b', 's1', 50, 0, 0), ad('c', 's2', 20, 10, 1)]) } as never
-    const rows = adsetRows(
-      week,
-      [{ campaignId: 'c1', campaign: 'Camp', budgetLevel: 'adset', dailyBudget: null }],
-      [{ adsetId: 's1', adset: 'Set s1', campaignId: 'c1', dailyBudget: 24, created: '2026-11-25', lastBigEdit: '2026-12-08', learning: 'limited' }]
-    )
-    expect(rows[0]).toMatchObject({ adsetId: 's1', spend: 150, revenue: 300, purchases: 3, roas: 2, costPerPurchase: 50, ads: ['a', 'b'], live: true, budgetLevel: 'adset', dailyBudget: 24, learning: 'limited', lastBigEdit: '2026-12-08' })
-    expect(rows[1]).toMatchObject({ adsetId: 's2', live: false, learning: null })
-    expect(adsetRows(week, null, null)[0]).toMatchObject({ live: null, budgetLevel: null })
+describe('starved ads from verdicts', () => {
+  it('lists only starved verdicts, with the rule and numbers', () => {
+    const out = starvedFromVerdicts([v({}), v({ entityId: 'a1', action: 'turn_off', ruleId: 'ad_no_sales' })])
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ adId: 'a2', name: 'Starved', spend7d: 4, adsetSpend7d: 200, daysLive: 9 })
+    expect(out[0].line).toContain('Starved')
+    expect(out[0].line).toContain('7-day spend $4.00')
+  })
+  it('groups every verdict for the brief', () => {
+    const g = verdictGroups([v({}), v({ entityId: 'a3', action: 'turn_off', ruleId: 'ad_cpa_over' }), v({ entityId: 's1', level: 'adset', action: 'rollback', ruleId: 'budget_rollback', step: 0.2 })])
+    expect(g.starved.map((x) => x.id)).toEqual(['a2'])
+    expect(g.turnOff.map((x) => x.ruleId)).toEqual(['ad_cpa_over'])
+    expect(g.cut[0]).toMatchObject({ id: 's1', action: 'rollback', step: 0.2 })
+    expect(g.turnOff[0].sourceLine).toContain('Decided on Kado tracked')
   })
 })

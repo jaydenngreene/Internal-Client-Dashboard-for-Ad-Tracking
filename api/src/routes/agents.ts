@@ -7,7 +7,11 @@ import { wholePurchases } from '../lib/metrics/roas'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
-import { RULES } from '../lib/recommendations/rules'
+import { getDecisionSourceState, getVerdicts, latestEvaluation, verdictsAsOf, type SavedVerdict } from '../lib/rulebook/store'
+import { starvedSection, type StarvedSection } from '../lib/starvedAdsets'
+import { verdictRuleLine, verdictSourceLine, factValue } from '../lib/rulebook/cards'
+import { SOURCE_LABEL } from '../lib/rulebook/source'
+import { BREAK_EVEN_UNKNOWN, REAL_TARGET_LINE } from '../lib/rulebook/explain'
 import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudgets, CampaignBudget, FacebookAdset } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
@@ -113,51 +117,65 @@ function topAdsFrom(perf: WindowPerf, limit: number, liveMeta: LiveMeta | null) 
   }
 }
 
-// Starved ads (2026-12-10): live on Meta for 3+ days but under $5 of spend
-// in the last 7, while another ad in the same ad set took the spend. Not
-// losers; the ad set gave them no chance. Null when Meta can't be reached.
-const STARVED_MAX_SPEND = 5
-const STARVED_MIN_DAYS_LIVE = 3
+// Verdicts for /daily (one rulebook, 2026-12-14): every decision the brief
+// makes comes from here, already decided by rulebook_evaluate at 4:45 AM ET.
+// Each item carries the rule's name and numbers, so a to-do can copy them.
+export function verdictItem(v: SavedVerdict) {
+  return {
+    level: v.level,
+    id: v.entityId,
+    name: v.entityName,
+    campaign: v.campaignName,
+    ruleId: v.ruleId,
+    ruleName: v.ruleName,
+    action: v.action,
+    line: verdictRuleLine(v),
+    sourceLine: verdictSourceLine(v),
+    numbers: v.numbers,
+    otherNumbers: v.otherNumbers,
+    ...(v.step !== null ? { step: v.step } : {}),
+    ...(v.newDailyBudget !== null ? { newDailyBudget: v.newDailyBudget } : {}),
+    ...(v.recheckOn ? { recheckOn: v.recheckOn } : {}),
+    ...(v.blocked ? { blocked: v.blocked } : {}),
+    ...(v.options.length ? { options: v.options } : {}),
+    ...(v.newWinner ? { newWinner: true } : {}),
+    ...(v.pairWith ? { pairWith: v.pairWith } : {}),
+  }
+}
 
-export async function starvedAds(clientId: string, weekPerf: WindowPerf, day: string) {
-  const { rows } = await db.query<{ config: Record<string, string> }>(
-    `SELECT config FROM client_integrations WHERE client_id = $1 AND platform = 'facebook_ads'`,
-    [clientId]
-  )
-  const spendByAd = new Map<string, { spend: number; name: string }>()
-  for (const e of weekPerf.ads.values()) {
-    if (e.adId) spendByAd.set(e.adId, { spend: e.spend, name: e.adName ?? e.adId })
+export function verdictGroups(all: SavedVerdict[]) {
+  const by = (...actions: string[]) => all.filter((v) => actions.includes(v.action)).map(verdictItem)
+  return {
+    turnOff: by('turn_off'),
+    watch: by('watch'),
+    cut: by('cut', 'rollback'),
+    pause: by('pause'),
+    raise: by('raise'),
+    shift: by('shift'),
+    winners: by('winner'),
+    hold: by('hold'),
+    fatigue: by('fatigued', 'refresh'),
+    starved: by('starved'),
+    learning: by('learning'),
+    waiting: by('wait', 'cooldown'),
+    noTarget: by('no_target'),
   }
-  const cutoff = addDays(day, -STARVED_MIN_DAYS_LIVE)
-  const out: { name: string; adId: string; adset: string | null; spend7d: number; liveSince: string | null; adsetSpend7d: number; takingSpend: { name: string; spend: number } }[] = []
-  for (const r of rows) {
-    if (!r.config?.access_token || !r.config?.ad_account_id) continue
-    const live = await fetchFacebookActiveAds(r.config.access_token, r.config.ad_account_id)
-    const bySet = new Map<string, typeof live>()
-    for (const a of live) bySet.set(a.adsetId, [...(bySet.get(a.adsetId) ?? []), a])
-    for (const ads of bySet.values()) {
-      if (ads.length < 2) continue
-      const withSpend = ads.map((a) => ({ ...a, spend: spendByAd.get(a.adId)?.spend ?? 0 }))
-      const top = withSpend.reduce((m, a) => (a.spend > m.spend ? a : m))
-      const total = withSpend.reduce((n, a) => n + a.spend, 0)
-      if (top.spend < STARVED_MAX_SPEND * 4) continue
-      for (const a of withSpend) {
-        if (a === top || a.spend >= STARVED_MAX_SPEND) continue
-        const since = a.createdTime ? a.createdTime.slice(0, 10) : null
-        if (since && since > cutoff) continue
-        out.push({
-          name: a.name,
-          adId: a.adId,
-          adset: a.adsetName,
-          spend7d: round(a.spend),
-          liveSince: since,
-          adsetSpend7d: round(total),
-          takingSpend: { name: top.name, spend: round(top.spend) },
-        })
-      }
-    }
-  }
-  return out
+}
+
+/** Starved ads in the old /daily shape plus the rule, from today's verdicts. */
+export function starvedFromVerdicts(all: SavedVerdict[]) {
+  return all
+    .filter((v) => v.action === 'starved')
+    .map((v) => ({
+      name: v.entityName ?? v.entityId,
+      adId: v.entityId,
+      campaign: v.campaignName,
+      spend7d: factValue(v, 'spend7day'),
+      adsetSpend7d: factValue(v, 'adsetSpend7'),
+      daysLive: factValue(v, 'daysLive'),
+      ruleName: v.ruleName,
+      line: verdictRuleLine(v),
+    }))
 }
 
 // Budget level of each active Meta campaign (2026-12-10), so a "shift budget
@@ -304,12 +322,17 @@ export async function agentRoutes(app: FastifyInstance) {
 
     // All ads with spend (not just the top 15) so every losing ad is visible.
     const weekAds = topAdsFrom(weekPerf, 100, liveMeta)
-    let starved: Awaited<ReturnType<typeof starvedAds>> | null = null
-    let starvedError: string | null = null
+    const [verdicts, asOf, sourceState, evaluation] = await Promise.all([getVerdicts(id), verdictsAsOf(id), getDecisionSourceState(id), latestEvaluation(id)])
+    const starved = starvedFromVerdicts(verdicts)
+    const starvedError: string | null = null
+    // Grouped per ad set, at most 5 lines, each ad set at most once a week
+    // unless its starved count changes (lib/starvedAdsets.ts).
+    let starvedSets: StarvedSection | null = null
+    let starvedSetsError: string | null = null
     try {
-      starved = await starvedAds(id, weekPerf, day)
+      starvedSets = asOf && asOf.asOf === todayIn('America/New_York') ? await starvedSection(id, verdicts) : null
     } catch (err) {
-      starvedError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
+      starvedSetsError = err instanceof Error ? err.message.slice(0, 200) : 'starved ad sets failed'
     }
 
     let budgets: CampaignBudget[] | null = null
@@ -363,20 +386,44 @@ export async function agentRoutes(app: FastifyInstance) {
       // phase (null fields when Meta couldn't be reached; see adsetsMetaError).
       adsets7d: adsetRows(weekPerf, budgets, metaSets),
       ...(metaSetsError ? { adsetsMetaError: metaSetsError } : {}),
-      // Live ads the ad set isn't spending on. Null (with starvedAdsError) when
-      // Meta couldn't be reached.
+      // Live ads the ad set isn't spending on (rulebook rule: live 3+ days, under
+      // 10% of the ad set's 7-day spend and under 0.5x target CPA).
       starvedAds: starved,
       ...(starvedError ? { starvedAdsError: starvedError } : {}),
-      // The client's own ROAS bar, same one Kado's pause recommendations use.
+      // The brief's starved section: one line per ad set (max 5), then starvedMore.
+      starvedAdsets: starvedSets ? starvedSets.adsets.map((g) => ({ adsetId: g.adsetId, adset: g.adset, campaign: g.campaign, count: g.count, line: g.line, ads: g.ads.map((x) => x.name), adIds: g.ads.map((x) => x.adId) })) : null,
+      starvedMore: starvedSets && starvedSets.more > 0 ? { count: starvedSets.more, line: starvedSets.moreLine, url: starvedSets.moreUrl } : null,
+      ...(starvedSetsError ? { starvedAdsetsError: starvedSetsError } : {}),
+      // The client's target, the same one every rule uses.
       target: {
         targetRoas: nullableRound(target.targetRoas),
         targetCpa: nullableRound(target.targetCpa),
         breakEvenRoas: nullableRound(target.breakEvenRoas),
-        // At or above this over 7 days: never turn off or cut (unless under break-even).
-        keepRoas: RULES.keepRoas,
+        breakEvenKnown: target.breakEvenKnown,
+        // Settled 7-day ROAS at or above this = making money: never paused, cut
+        // or turned off (break-even, or 2.50 when margins are missing). Only
+        // called "held" (verdicts.hold) while it's still under the target.
+        holdRoas: nullableRound(target.holdRoas),
+        // Old name for holdRoas, kept for briefs that still read it.
+        keepRoas: nullableRound(target.holdRoas),
+        ...(target.breakEvenKnown ? {} : { breakEvenNote: BREAK_EVEN_UNKNOWN }),
         source: target.source,
         label: target.label,
+        // Every card on the real 30-day target carries this line.
+        ...(target.source === 'real_30d' ? { realTargetLine: REAL_TARGET_LINE } : {}),
       },
+      // The real 30-day target fell 15%+ in 60 days (saved by rulebook_evaluate).
+      // The brief prints drift.text as is. Null = no warning.
+      targetDrift: evaluation?.target?.drift ?? null,
+      // Which numbers decide, and the tracking check behind it.
+      decisionSource: sourceState
+        ? { source: sourceState.source, label: SOURCE_LABEL[sourceState.source], trackingOk: sourceState.trackingOk, ratio: sourceState.ratio, reason: sourceState.reason, since: sourceState.changedAt }
+        : { source: target.decisionSource, label: SOURCE_LABEL[target.decisionSource], trackingOk: target.decisionSource === 'kado', ratio: null, reason: null, since: null },
+      // Today's verdicts (rulebook_evaluate, 4:45 AM ET). Null asOf = none yet
+      // today: the brief says so and makes no turn off, cut or raise to-dos.
+      verdictsAsOf: asOf && asOf.asOf === todayIn('America/New_York') ? asOf.asOf : null,
+      lastVerdictsAsOf: asOf?.asOf ?? null,
+      verdicts: verdictGroups(verdicts),
       monthToDate: { current: monthPace.current, goal: monthPace.goal },
       openRecommendations: Object.fromEntries(recs.rows.map((r) => [r.kind, Number(r.n)])),
       trackingProblems: tracking.rows,

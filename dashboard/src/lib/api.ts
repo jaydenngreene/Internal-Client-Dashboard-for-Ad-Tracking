@@ -2497,21 +2497,21 @@ export function addCustomCost(
   });
 }
 
-// 2026-12-04 — recommendation target + outcome scorecard.
-// Default is "historical": the better of the brand's trailing 30/60-day
-// blended ROAS, floored at break-even when margins are set.
-export type TargetSource = "manual_roas" | "manual_cpa" | "historical" | "break_even" | "none";
+// Recommendation target (one rulebook, 2026-12-14): manual ROAS, else manual
+// CPA, else the real last-30-day ROAS on the decision source (settled days),
+// else break-even. Never below break-even when margins are set.
+export type TargetSource = "manual_roas" | "manual_cpa" | "real_30d" | "break_even" | "none";
 
 export interface RecommendationTarget {
   targetRoas: number | null;
   targetCpa: number | null;
   source: TargetSource;
   breakEvenRoas: number | null;
+  breakEvenKnown: boolean;
+  /** Settled 7-day ROAS at or above this is held: never paused, cut or turned off. */
+  holdRoas: number;
   aov: number | null;
-  baselineWindowDays: 30 | 60 | null;
-  baselineRoas: number | null;
-  baselineMonthlyRevenue: number | null;
-  revenuePace30d: number | null;
+  decisionSource: "kado" | "meta";
   label: string;
 }
 

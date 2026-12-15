@@ -10,6 +10,7 @@ import { CMP_PREFIX, decodeCompetitor, requestCompetitorTest, testedMessage } fr
 import { slackActor } from '../lib/budgetChanges'
 import { decodeLL, handleLL, LL_PREFIX, updatedCard } from '../lib/learningLimited'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
+import { handleCtrev } from '../lib/ctrev'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
 import { openVideoAdForm, refreshVideoAdForm, submitVideoAd } from '../lib/videoAds/flow'
@@ -359,6 +360,9 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       })
       return reply.send()
     }
+
+    // Turn back on a killed TEST ad after a late sale (lib/ctrev.ts).
+    if (await handleCtrev(payload, userId, respond, isApprover)) return reply.send()
 
     // Graduate a creative test winner into SCALE (lib/creativeTesting/results.ts).
     if ((payload.actions[0].action_id ?? '').startsWith(`${GRAD_PREFIX}:`)) {

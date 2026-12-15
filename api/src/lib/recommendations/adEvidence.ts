@@ -1,6 +1,5 @@
 import type { CardEvidence } from './budgetCard'
 import { clientWindow, getClientTimezone, getWindowPerformance } from './performance'
-import { RULES } from './rules'
 
 export interface AdEvidence {
   adId: string
@@ -15,7 +14,7 @@ export async function adEvidence(clientId: string): Promise<Map<string, AdEviden
   try {
     const tz = await getClientTimezone(clientId)
     const [long, recent, last3] = await Promise.all(
-      [RULES.longDays, RULES.recentDays, RULES.paceDays].map((d) => {
+      [14, 7, 3].map((d) => {
         const w = clientWindow(d, tz)
         return getWindowPerformance(clientId, w.from, w.to)
       })

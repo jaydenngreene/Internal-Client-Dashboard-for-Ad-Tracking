@@ -363,7 +363,7 @@ Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: America
 | Other (non-ad) costs logged | ${money(otherCosts)} |
 
 Margins: ${marginLine}.
-Recommendation target (what Kado judges ads against): ${target.label}.${target.breakEvenRoas !== null ? ` Break-even ROAS: ${target.breakEvenRoas.toFixed(2)}x.` : ''}${target.baselineMonthlyRevenue !== null ? ` Revenue baseline: ${money(target.baselineMonthlyRevenue)}/month; current pace ${target.revenuePace30d !== null ? money(target.revenuePace30d) : 'n/a'}/month (both as of today, not this range).` : ''}
+Recommendation target (what Kado judges ads against): ${target.label}.${target.breakEvenRoas !== null ? ` Break-even ROAS: ${target.breakEvenRoas.toFixed(2)}x.` : ''}${target.breakEvenKnown ? '' : ' Break-even unknown (margins not set).'}
 
 ## Trend and pace
 

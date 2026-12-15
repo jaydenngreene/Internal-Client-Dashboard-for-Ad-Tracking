@@ -8,9 +8,15 @@ import { BuildContext, buildContext, cleanLandingUrl, MetaError, metaGraph, veri
 import { scaleCampaignName, winnerAdsetName } from './naming'
 import { getPlan, getSettings, judgeAll, listConcepts, testingContext } from './store'
 import { CONVERSION_WORD } from './businessType'
+import { postLateSales, type LateSale } from '../ctrev'
+import { getDecisionSourceState } from '../rulebook/store'
+import { getDailyAdRows } from '../metrics/adStats'
+import { addDays } from '../metrics/etDate'
+import { SOURCE_SHORT, type DecisionSource } from '../rulebook/source'
 
 // Creative test results (2026-12-11). Every morning Kado judges each launched
-// test ad on Meta's own numbers (decisions.ts) and records it:
+// test ad (decisions.ts, on the one rulebook since 2026-12-14: Kado tracked
+// numbers decide unless tracking is broken, Meta's beside them) and records it:
 //   watch  -> result 'watch', watch_since today (3 more days)
 //   kill / early kill -> result 'killed', and the ad is paused in Meta
 //   unread (volume mode, under 2x CPA after its week) -> 'unread', paused
@@ -73,10 +79,24 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     [clientId]
   )
   const recheck = new Map(rc.map((r) => [r.id, Number(r.hours)]))
-  const concepts = (await listConcepts(clientId)).map((c) => {
+  // Decision source (one rulebook): Kado tracked purchases come through the
+  // rulebook adapter, never creativeTesting/store.ts. While tracking is
+  // broken the store's Meta numbers decide as before.
+  const source: DecisionSource = (await getDecisionSourceState(clientId).catch(() => null))?.source ?? 'kado'
+  const listed = await listConcepts(clientId)
+  const kado = source === 'kado' ? await kadoTestNumbers(clientId, listed, today).catch(() => null) : null
+  const metaNums = new Map<string, { purchases: number; revenue: number }>()
+  const concepts = listed.map((c) => {
     const id = (c as { id?: unknown }).id as string
-    return recheck.has(id) ? { ...c, result: null } : c
+    const k = kado && c.meta_ad_id ? kado.get(c.meta_ad_id) : undefined
+    metaNums.set(id, { purchases: c.purchases, revenue: c.revenue })
+    const sourced = k ? { ...c, purchases: k.purchases, revenue: k.revenue } : c
+    return recheck.has(id) ? { ...sourced, result: null } : sourced
   })
+  const sourceNote = (id: string, decidedOnKado: boolean) => {
+    const m = metaNums.get(id)
+    return decidedOnKado && m ? ` Decided on ${SOURCE_SHORT.kado} tracked. ${SOURCE_SHORT.meta}: ${m.purchases} purchase(s), $${m.revenue.toFixed(2)}.` : ''
+  }
   const judged = judgeAll(
     concepts,
     {
@@ -95,38 +115,17 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     return ctx
   }
 
+  const lateSales: LateSale[] = []
   for (const c of judged) {
     const d = c.decision
     if (!d || d.verdict === 'pending') continue
     const id = (c as { id?: unknown }).id as string
     if (recheck.has(id)) {
+      // A late sale on a killed ad: an FYI with a Turn back on button. Kado
+      // never turns it back on by itself (one rulebook, 2026-12-14).
       if (d.verdict === 'winner' || d.verdict === 'watch') {
-        const words = CONVERSION_WORD[tctx.profile.conversion][1]
-        await db.query(
-          `UPDATE creative_concepts SET result = $2, result_reason = $3, watch_since = CASE WHEN $2 = 'watch' THEN $4::date ELSE watch_since END,
-             result_at = NOW(), result_by = 'kado', revived_at = NOW(), rechecked_at = NOW(), paused_at = NULL
-           WHERE id = $1 AND result = 'killed'`,
-          [id, d.verdict, `Back on: late ${words} came in after Kado paused it. ${d.reason}`, today]
-        )
-        if (c.meta_ad_id && (c as { paused_at?: unknown }).paused_at) {
-          try {
-            const m = await meta()
-            await metaGraph('POST', c.meta_ad_id, m.token, { status: 'ACTIVE' })
-            // Its ad set may have ended (every ad was finished): run it again.
-            const { rows: as } = await db.query<{ id: string; meta_adset_id: string | null; status: string }>(
-              `SELECT s.id, s.meta_adset_id, s.status FROM creative_adsets s JOIN creative_concepts c ON c.adset_id = s.id WHERE c.id = $1`,
-              [id]
-            )
-            if (as[0]?.status === 'ended' && as[0].meta_adset_id) {
-              await metaGraph('POST', as[0].meta_adset_id, m.token, { status: 'ACTIVE' })
-              await db.query(`UPDATE creative_adsets SET status = 'live' WHERE id = $1`, [as[0].id])
-            }
-          } catch (e) {
-            out.errors.push(`${c.concept_id}: couldn't turn back on (${(e as Error).message})`)
-          }
-        }
-        out.revived.push(c.concept_id)
-        if (d.verdict === 'winner') out.winners.push(c.concept_id)
+        lateSales.push({ uuid: id, conceptId: c.concept_id, verdict: d.verdict, reason: `${d.reason}${sourceNote(id, !!kado)}` })
+        await db.query(`UPDATE creative_concepts SET rechecked_at = NOW() WHERE id = $1`, [id])
       } else if ((recheck.get(id) ?? 0) >= tctx.profile.recheckHours) {
         await db.query(`UPDATE creative_concepts SET rechecked_at = NOW() WHERE id = $1`, [id])
       }
@@ -136,7 +135,7 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
       if (c.result === 'watch') continue
       await db.query(
         `UPDATE creative_concepts SET result = 'watch', result_reason = $2, watch_since = $3, result_at = NOW(), result_by = 'kado' WHERE id = $1 AND result IS NULL`,
-        [id, d.reason, today]
+        [id, `${d.reason}${sourceNote(id, !!kado)}`, today]
       )
       out.watch.push(c.concept_id)
       continue
@@ -145,7 +144,7 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     const { rowCount } = await db.query(
       `UPDATE creative_concepts SET result = $2, result_reason = $3, result_at = NOW(), result_by = 'kado'
        WHERE id = $1 AND (result IS NULL OR result = 'watch')`,
-      [id, result, `${d.verdict === 'early_kill' ? 'Early kill. ' : ''}${d.reason}`]
+      [id, result, `${d.verdict === 'early_kill' ? 'Early kill. ' : ''}${d.reason}${sourceNote(id, !!kado)}`]
     )
     if (!rowCount) continue
     if (result === 'winner') { out.winners.push(c.concept_id); continue }
@@ -179,7 +178,9 @@ export async function judgeClient(clientId: string, todayOverride?: string): Pro
     out.ended.push(a.name)
   }
 
-  if (out.revived.length) await postRevived(clientId, out.revived).catch((e) => out.errors.push(`revived post: ${(e as Error).message}`))
+  if (lateSales.length) {
+    await postLateSales(clientId, lateSales, CONVERSION_WORD[tctx.profile.conversion][1]).catch((e) => out.errors.push(`late sale post: ${(e as Error).message}`))
+  }
   out.angles = await updateAngleStatuses(clientId, today)
   if (out.winners.length) await postWinners(clientId).catch((e) => out.errors.push(`winner post: ${(e as Error).message}`))
   return out
@@ -443,20 +444,29 @@ export function graduatedMessage(message: { text?: string; blocks?: { block_id?:
 }
 
 /** Tell the team which killed ads came back, and why. */
-async function postRevived(clientId: string, conceptIds: string[]): Promise<void> {
-  const cfg = await getSlackConfig(clientId)
-  if (!cfg.teamUrl) return
-  const { rows } = await db.query<{ concept_id: string; result: string; result_reason: string }>(
-    `SELECT concept_id, result, result_reason FROM creative_concepts WHERE client_id = $1 AND concept_id = ANY($2)`,
-    [clientId, conceptIds]
-  )
-  const lines = rows.map((r) => `• \`${esc(r.concept_id)}\` back on as *${r.result === 'winner' ? 'Winner' : 'Watch'}*. ${esc(r.result_reason)}`)
-  const text = `:arrows_counterclockwise: *Creative tests: ${rows.length} killed ad${rows.length === 1 ? '' : 's'} turned back on*\n${lines.join('\n')}`
-  await slackSend(cfg.teamUrl, {
-    text: `${rows.length} killed test ad(s) turned back on`, unfurl_links: false,
-    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: text.slice(0, 2900) } }],
-    attachments: [{ color: SLACK_COLORS.fyi, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Late conversions came in after the kill' }] }] }],
-  })
+/** Kado tracked purchases per TEST ad since its launch, through the rulebook adapter. */
+async function kadoTestNumbers(
+  clientId: string,
+  concepts: { meta_ad_id: string | null; launch_date?: string | null }[],
+  today: string
+): Promise<Map<string, { purchases: number; revenue: number }>> {
+  const launched = concepts.filter((c) => c.meta_ad_id && c.launch_date).map((c) => c.launch_date as string).sort()
+  const out = new Map<string, { purchases: number; revenue: number }>()
+  if (!launched.length) return out
+  const rows = await getDailyAdRows(clientId, launched[0], addDays(today, -1))
+  const since = new Map(concepts.filter((c) => c.meta_ad_id).map((c) => [c.meta_ad_id as string, c.launch_date ?? null]))
+  for (const r of rows) {
+    if (!r.adId || !since.has(r.adId)) continue
+    const from = since.get(r.adId)
+    if (from && r.date < from) continue
+    const x = out.get(r.adId) ?? { purchases: 0, revenue: 0 }
+    x.purchases += r.kadoPurchases
+    x.revenue += r.kadoRevenue
+    out.set(r.adId, x)
+  }
+  // Ads with no Kado-tracked purchase still decide on Kado (0), not Meta.
+  for (const id of since.keys()) if (!out.has(id)) out.set(id, { purchases: 0, revenue: 0 })
+  return out
 }
 
 /** Scheduler: every enabled client. */

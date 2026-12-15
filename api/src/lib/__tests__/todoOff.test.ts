@@ -4,6 +4,8 @@ const q = vi.hoisted(() => vi.fn())
 const pause = vi.hoisted(() => vi.fn())
 vi.mock('../../db', () => ({ db: { query: q } }))
 vi.mock('../adPause', () => ({ pauseAd: pause }))
+const verdicts = vi.hoisted(() => vi.fn())
+vi.mock('../rulebook/store', () => ({ getTodaysVerdictsFor: verdicts }))
 
 import { addTodos, openTodoBlocks, StoredTodo, turnedOffTodoBlock } from '../briefTodos'
 import { closeOffTodos, todoSubjectAd } from '../handled'
@@ -15,7 +17,11 @@ const ID = '11111111-2222-4333-8444-555555555555'
 const A = { level: 'ad' as const, id: '10001', name: 'Cart_Ad_3' }
 const todo: StoredTodo = { id: ID, who: 'Media buyer', text: 'Turn off Cart_Ad_3: $360 spent.', first_brief_date: '2026-12-10', priority: 'high', off_targets: [A] }
 
-beforeEach(() => { q.mockReset(); pause.mockReset(); q.mockResolvedValue({ rows: [] }) })
+const turnOffVerdict = { action: 'turn_off', ruleName: 'Turn off: CPA 50%+ over target on 7 and 14 days', numbers: [] }
+beforeEach(() => {
+  q.mockReset(); pause.mockReset(); q.mockResolvedValue({ rows: [] })
+  verdicts.mockReset(); verdicts.mockResolvedValue([turnOffVerdict])
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('what the button turns off', () => {
@@ -64,6 +70,16 @@ describe('pressing Turn off', () => {
     expect(r).toMatchObject({ ok: false })
     expect(JSON.stringify(r)).toContain("Cart_Ad_3 is off now. Couldn't turn off B: nope")
     expect(q).toHaveBeenCalledTimes(1)
+  })
+  it("refuses without today's turn off verdict, and says the rule that holds it", async () => {
+    verdicts.mockResolvedValue([{ action: 'hold', ruleName: 'Hold: 7-day ROAS at or above break-even', numbers: [{ key: 'roas7day', label: '7-day ROAS', value: 2.7, unit: 'roas' }] }])
+    q.mockResolvedValueOnce({ rows: [open] })
+    const r = await turnOffTodo(ID, 'U1')
+    expect(JSON.stringify(r)).toContain("today's verdict is Hold")
+    expect(pause).not.toHaveBeenCalled()
+    verdicts.mockResolvedValue([])
+    q.mockResolvedValueOnce({ rows: [{ level: 'ad', id: '10001', name: 'Cart_Ad_3', campaign_name: 'Retargeting' }] })
+    expect(JSON.stringify(await resolveOffTargets('c', ['10001'], todo.text))).toContain('no turn off verdict for it today')
   })
   it('changes nothing once it was decided', async () => {
     q.mockResolvedValueOnce({ rows: [{ ...open, status: 'dismissed' }] })

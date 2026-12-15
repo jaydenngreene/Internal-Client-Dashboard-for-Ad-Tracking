@@ -9,6 +9,8 @@ import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 import { hasSpend } from '../../lib/liveAds'
 import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
 import { etClock } from '../../lib/metrics/etDate'
+import { getVerdicts } from '../../lib/rulebook/store'
+import { factValue, verdictRuleLine, verdictSourceLine } from '../../lib/rulebook/cards'
 
 // 8 AM ET Slack runner, one daily cron (2026-12-14; was hourly per client time zone):
 //   - Mondays: weekly update (team message + client-ready message).
@@ -28,7 +30,6 @@ import { etClock } from '../../lib/metrics/etDate'
 //   - Every day: pace alerts (jobs/paceAlerts: below last month / goal,
 //     profit pacing negative).
 
-const WIN_MIN_ROAS = 2.5 // winning-ad blended ROAS floor
 // Good-news team alerts get the green bar in Slack; everything else is red.
 // (Their client versions are posted plain.)
 const WIN_KINDS = /^(goal_hit|record_day|record_week|winning_ad:)/
@@ -137,31 +138,24 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
     }
   }
 
-  // New winning ad: live 21 days or less, enough spend and sales, blended
-  // ROAS well above the account's over the last 14 days.
-  const from14 = addDays(yesterday, -13)
-  const [perf, live] = await Promise.all([getWindowPerformance(client.id, from14, yesterday), getDaysLiveMaps(client.id)])
-  const totalSpend = [...perf.ads.values()].reduce((s, e) => s + e.spend, 0)
-  const accountRoas = totalSpend > 0 ? perf.storeRevenue / totalSpend : null
-  const accountCpa = perf.storeOrders > 0 ? totalSpend / perf.storeOrders : null
-  if (accountRoas && accountCpa) {
-    for (const e of perf.ads.values()) {
-      const daysLive = live.ads.get(e.key)
-      const roas = roasOf(e)
-      if (daysLive === undefined || daysLive > 21 || roas === null) continue
-      if (e.spend < Math.max(3 * accountCpa, 50) || salesOf(e) < 5 || roas < Math.max(WIN_MIN_ROAS, accountRoas * 1.25)) continue
-      alerts.push({
-        kind: `winning_ad:${e.key}`,
-        periodStart: '2000-01-01',
-        title: '🚀 New winning ad',
-        message:
-          `${client.name}: "${e.adName ?? e.adId}" (${e.adsetName ?? e.campaignName ?? 'ad'}) is ${daysLive} days old and at ${roas.toFixed(2)}x blended ROAS ` +
-          `vs ${accountRoas.toFixed(2)}x for the account (last 14 days: ${money(e.spend)} spend, ${salesOf(e).toFixed(0)} sales). Worth more budget or variations.`,
-        clientMessage:
-          `🚀 *A new ad is taking off.* "${e.adName ?? e.adId}" has brought in about ${money(revenueOf(e))} in sales from ${money(e.spend)} in ad spend ` +
-          `($${roas.toFixed(2)} back for every $1) in its first ${daysLive} days, well ahead of the account average ($${accountRoas.toFixed(2)}). We're looking at giving it more budget.`,
-      })
-    }
+  // New winning ad (one rulebook, 2026-12-14): today's verdict says so (a
+  // winner live 21 days or less, rule new_winner). No second definition here.
+  const winners = (await getVerdicts(client.id, { actions: ['winner'] })).filter((v) => v.level === 'ad' && v.newWinner)
+  for (const v of winners) {
+    const roas = factValue(v, 'roas14day')
+    const spend = factValue(v, 'spend14day')
+    const days = factValue(v, 'daysLive')
+    alerts.push({
+      kind: `winning_ad:facebook_ads::${v.entityId}`,
+      periodStart: '2000-01-01',
+      title: '🚀 New winning ad',
+      message: `${client.name}: "${v.entityName ?? v.entityId}" (${v.campaignName ?? 'ad'}). ${verdictRuleLine(v)}\n${verdictSourceLine(v)} Worth more budget or variations.`,
+      clientMessage:
+        roas !== null && spend !== null
+          ? `🚀 *A new ad is taking off.* "${v.entityName ?? v.entityId}" has brought back $${roas.toFixed(2)} for every $1 from ${money(spend)} in ad spend` +
+            `${days !== null ? ` in its first ${Math.round(days)} days` : ''}. We're looking at giving it more budget.`
+          : `🚀 *A new ad is taking off:* "${v.entityName ?? v.entityId}". We're looking at giving it more budget.`,
+    })
   }
 
   return alerts

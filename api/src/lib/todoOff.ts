@@ -2,6 +2,8 @@ import { db } from '../db'
 import { pauseAd } from './adPause'
 import { setTodoStatus, StoredTodo } from './briefTodos'
 import { recordConfirmation } from './recommendations/outcomes'
+import { getTodaysVerdictsFor } from './rulebook/store'
+import { verdictRuleLine } from './rulebook/cards'
 
 // Turn off from a brief to-do (2026-12-12, Jayden). A to-do that says to turn
 // something off carries the exact Meta ids (off_targets), so its button pauses
@@ -50,7 +52,26 @@ export async function resolveOffTargets(clientId: string, ids: string[], text: s
     if (!namesIt(text, r.name)) return { error: `turnOff: ${id} is ${r.name}, but the to-do doesn't name it` }
     targets.push({ level: r.level, id, name: r.name })
   }
+  const refused = await turnOffRefusal(clientId, targets)
+  if (refused) return { error: `turnOff: ${refused}` }
   return { targets }
+}
+
+/**
+ * The one rulebook decides turn offs (2026-12-14): a Turn off button is only
+ * attached, and only works, when today's verdict for every target says turn
+ * off (an ad) or pause (an ad set). Null = allowed, else why not.
+ */
+export async function turnOffRefusal(clientId: string, targets: Pick<OffTarget, 'id' | 'name' | 'level'>[]): Promise<string | null> {
+  for (const t of targets) {
+    const verdicts = await getTodaysVerdictsFor(clientId, t.id)
+    if (verdicts.some((v) => v.action === (t.level === 'ad' ? 'turn_off' : 'pause'))) continue
+    const other = verdicts.find((v) => ['hold', 'learning', 'watch', 'winner', 'cooldown'].includes(v.action))
+    return other
+      ? `${t.name}: today's verdict is ${verdictRuleLine(other)} Kado won't turn it off.`
+      : `${t.name}: no turn off verdict for it today, so Kado won't turn it off. Check the brief's numbers or do it in Meta.`
+  }
+  return null
 }
 
 export type TodoOffResult = { ok: true; todo: StoredTodo } | { ok: false; message: string }
@@ -70,6 +91,9 @@ export async function turnOffTodo(todoId: string, slackUserId: string): Promise<
     return { ok: false, message: `This to-do was already ${t.status === 'done' ? 'done' : 'dismissed'}${who}. Nothing was changed this time.` }
   }
   if (!t.config?.access_token) return { ok: false, message: 'No Meta ad account connected in Kado for this client.' }
+  // Re-check against today's verdict at the click, not the one the brief was written on.
+  const refused = await turnOffRefusal(t.client_id, t.off_targets)
+  if (refused) return { ok: false, message: `${refused} Nothing was changed.` }
 
   const off: string[] = []
   const failed: string[] = []

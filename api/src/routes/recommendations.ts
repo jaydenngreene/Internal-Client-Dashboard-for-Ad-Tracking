@@ -2,10 +2,14 @@ import { FastifyInstance } from 'fastify'
 import { db } from '../db'
 import { getClientTarget } from '../lib/recommendations/targets'
 import { getOutcomeSummary } from '../lib/recommendations/outcomes'
+import { ruleSettingsRoutes } from './ruleSettings'
 
 // Shared Recommendations-page endpoints (2026-12-04 rebuild): the target every
 // recommendation is judged against, how to set it, and the outcome scorecard.
 export async function recommendationRoutes(app: FastifyInstance) {
+  // The rulebook's thresholds (2026-12-14) sit with the target they judge against.
+  await ruleSettingsRoutes(app)
+
   app.get<{ Params: { id: string } }>('/clients/:id/recommendation-target', async (req, reply) => {
     return reply.send(await getClientTarget(req.params.id))
   })

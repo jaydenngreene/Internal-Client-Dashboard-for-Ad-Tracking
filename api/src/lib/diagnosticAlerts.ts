@@ -15,12 +15,6 @@ import { postColored, SLACK_COLORS } from './slackPost'
 // on its own; loadDiagnosticData does the SQL.
 
 export const DIAG = {
-  // Creative fatigue: 7-day frequency at or over this on an ad set or campaign...
-  fatigueFrequency: 3,
-  // ...AND link CTR over the last 3 days at least 20% under the 7 days before.
-  fatigueCtrDrop: 0.2,
-  fatigueMinRecentImpressions: 1000,
-  fatigueMinPriorImpressions: 2000,
   // CPM up 30%+ this week vs last week.
   cpmJump: 0.3,
   cpmAccountMinSpend: 300, // per week, both weeks
@@ -180,46 +174,8 @@ export function windows(today: string) {
 
 // ---------- rules ----------
 
-/** Frequency 3+ over 7 days on an ad set or campaign AND link CTR falling. */
-export function fatigueIssues(rows: DayRow[], status: StatusRow[], today: string, profile: TestingProfile): DiagIssue[] {
-  const w = windows(today)
-  const meta = rows.filter(isMeta)
-  const ev = profile.conversion
-  const recent = (lvl: 'adset' | 'campaign') =>
-    sumBy(meta.filter((r) => inRange(r.date, w.last3.from, w.last3.to)), (r) => (lvl === 'adset' ? r.adset_id : r.campaign_id), ev)
-  const before = (lvl: 'adset' | 'campaign') =>
-    sumBy(meta.filter((r) => inRange(r.date, w.before3.from, w.before3.to)), (r) => (lvl === 'adset' ? r.adset_id : r.campaign_id), ev)
-  const out: DiagIssue[] = []
-  const flaggedCampaigns = new Set<string>()
-  for (const lvl of ['adset', 'campaign'] as const) {
-    const rec = recent(lvl)
-    const pri = before(lvl)
-    for (const s of status.filter((x) => x.level === lvl)) {
-      if (s.frequency_7d === null || s.frequency_7d < DIAG.fatigueFrequency) continue
-      if (lvl === 'campaign' && flaggedCampaigns.has(s.entity_id)) continue // its ad set already says it
-      const r = rec.get(s.entity_id)
-      const p = pri.get(s.entity_id)
-      if (!r || !p || r.linkImpressions < DIAG.fatigueMinRecentImpressions || p.linkImpressions < DIAG.fatigueMinPriorImpressions) continue
-      const rc = linkCtr(r)
-      const pc = linkCtr(p)
-      if (rc === null || pc === null || pc <= 0 || rc > pc * (1 - DIAG.fatigueCtrDrop)) continue
-      if (lvl === 'adset' && s.campaign_id) flaggedCampaigns.add(s.campaign_id)
-      const what = lvl === 'adset' ? 'Ad set' : 'Campaign'
-      out.push({
-        rule: 'fatigue',
-        key: `${lvl}:${s.entity_id}`,
-        title: `Creative fatigue: ${what.toLowerCase()} ${label(s.name, s.entity_id)}`,
-        detail:
-          `${what} ${label(s.name, s.entity_id)}${lvl === 'adset' && s.campaign_name ? ` in ${label(s.campaign_name, s.campaign_id)}` : ''}: ` +
-          `people saw these ads ${s.frequency_7d.toFixed(1)} times each in the last 7 days, and link CTR fell from ${pct(pc, 2)} to ${pct(rc, 2)} ` +
-          `(last 3 days vs the 7 days before, down ${pct(1 - rc / pc)}).`,
-        means: 'The same people keep seeing the same ads and are clicking less. Costs usually climb next.',
-        todo: `Refresh the creative: add new ads (new angles or hooks) to this ${what.toLowerCase()}, or widen the audience. Don't just raise the budget.`,
-      })
-    }
-  }
-  return out
-}
+// Fatigue moved to the one rulebook (lib/rulebook/rules/fatigue.ts, 2026-12-14):
+// one definition, per-client frequency bars, cards from rulebook_evaluate.
 
 /** CPM up 30%+ week over week, per platform account and per campaign. */
 export function cpmJumpIssues(rows: DayRow[], today: string): DiagIssue[] {
@@ -452,7 +408,6 @@ export function warmNotLockedIssues(status: StatusRow[]): DiagIssue[] {
 
 export function evaluateDiagnostics(rows: DayRow[], status: StatusRow[], today: string, profile: TestingProfile): DiagIssue[] {
   return [
-    ...fatigueIssues(rows, status, today, profile),
     ...cpmJumpIssues(rows, today),
     ...learningLimitedIssues(status, profile),
     ...hookRateIssues(rows, today),

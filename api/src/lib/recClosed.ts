@@ -2,9 +2,8 @@ import { db } from '../db'
 import { getDailyBudgetBase } from './adBudget'
 import { budgetMoved } from './handled'
 import { getLiveMeta, isOff } from './liveAds'
-import { clientWindow, getClientTimezone, getWindowPerformance, roasOf } from './recommendations/performance'
-import { isKeeper, raisePace, RULES } from './recommendations/rules'
-import { getClientTarget } from './recommendations/targets'
+import { verdictRuleLine } from './rulebook/cards'
+import { getTodaysVerdictsFor } from './rulebook/store'
 import type { RecKind } from './recActions'
 
 // Why a Slack button no longer works (2026-12-12, Jayden). An older brief keeps
@@ -62,26 +61,12 @@ export async function explainClosed(kind: RecKind, id: string): Promise<string> 
       }
     }
 
-    if (kind === 'b') {
-      const target = await getClientTarget(r.client_id)
-      const w = clientWindow(RULES.paceDays, await getClientTimezone(r.client_id))
-      const perf = await getWindowPerformance(r.client_id, w.from, w.to)
-      const e = [...(r.level === 'adset' ? perf.adsets : perf.campaigns).values()].find((x) => (r.level === 'adset' ? x.adsetId : x.campaignId) === ids[0])
-      const pace = e ? raisePace(e, target, Infinity) : 'unknown'
-      if (e && pace === 'slow' && /Early winner/.test(r.reasoning ?? '')) {
-        return `${closed}: it was an early winner, and the last 3 days dipped under target to ${(roasOf(e) ?? 0).toFixed(2)}x ROAS, so it's waiting before adding money. Leave it on; the raise comes back if it recovers. Nothing was changed.`
-      }
-      if (e && pace === 'wait') {
-        return `${closed}: the last 3 days dropped to ${(roasOf(e) ?? 0).toFixed(2)}x ROAS, under half of target, so it's waiting before adding money. Leave it on; the raise comes back if it recovers. Nothing was changed.`
-      }
-    }
-
-    const roas = recentRoasOf(r)
-    if ((kind === 'p' || kind === 'd') && isKeeper(roas, await getClientTarget(r.client_id))) {
-      return (
-        `${closed}: it was at ${roas!.toFixed(2)}x ROAS over 7 days, and anything at ${RULES.keepRoas.toFixed(2)}x or better is left alone. ` +
-        `Nothing was changed. If you still want to ${kind === 'p' ? 'turn it off' : 'cut it'}, do it in Meta.`
-      )
+    // Today's verdict for it says why (one rulebook, 2026-12-14).
+    const today = ids[0] ? await getTodaysVerdictsFor(r.client_id, ids[0]) : []
+    const why = today.find((v) => ['hold', 'wait', 'cooldown', 'learning', 'watch'].includes(v.action))
+    if (why) {
+      const act = kind === 'p' ? 'turn it off' : kind === 'b' ? 'raise it' : 'cut it'
+      return `${closed}: today's verdict is ${verdictRuleLine(why)} Nothing was changed. If you still want to ${act}, do it in Meta.`
     }
     return `${closed}: the latest numbers no longer call for it. Nothing was changed.`
   } catch (err) {

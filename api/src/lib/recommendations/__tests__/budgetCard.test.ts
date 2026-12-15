@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { cutReason, fatigueReason, pairReason, pauseReason, raiseReason, CardEvidence } from '../budgetCard'
+import { fatigueReason, CardEvidence } from '../budgetCard'
 import { recentRoasOf } from '../../recClosed'
 
 const t = { targetRoas: 3, targetCpa: 20, breakEvenRoas: null } as any
@@ -11,26 +11,8 @@ const ev = (o: Partial<CardEvidence> = {}): CardEvidence => ({
 })
 
 describe('budget cards', () => {
-  it('a cut card shows every metric, numbers only', () => {
-    const s = cutReason(ev(), { action: 'decrease', step: 0.2, longRoas: 2, recentRoas: 1.8 } as any, t, 50)
-    expect(s).toContain('Set_A: Well under target on 14 and 7 days, and under 2.50x. Cut 20%. Current budget $50.00/day.')
-    expect(s).toContain('ROAS (14 / 7 / 3 days): 2.00x / 1.80x / 1.67x · target 3.00x')
-    expect(s).not.toMatch(/means|early sign|lower is better|how many people/)
-    expect(s).toContain('flagged on Old_Static')
-    expect(s).toContain('Top ad: Big_Ad, 75% of spend')
-    expect(recentRoasOf({ reasoning: s })).toBe(1.8) // the closed-button message reads this back
-  })
-  it('an early winner card says why it is only 10%', () => {
-    const s = raiseReason(ev({ recent: p(200, 800, 12) }), { action: 'increase', step: 0.1, early: true, pace: 'on' } as any, t, 50)
-    expect(s).toContain('Early winner: 7 days well over target')
-    expect(s).toContain('Raise 10%')
-  })
-  it('a pause card says how many sales the spend should have brought', () => {
-    const s = pauseReason(ev({ long: p(400, 400, 5), recent: p(200, 180, 2), ads: [], tired: [], isAd: true }), { recentRoas: 0.9 }, t)
-    expect(s).toContain('$400 spent, 5 purchases vs 20 at target.')
-    expect(s).toContain('under 2.50x')
-    expect(s).not.toContain('fatigue')
-    expect(s).not.toContain('Top ad')
+  it('the closed-button message reads the 7-day ROAS back from old cards', () => {
+    expect(recentRoasOf({ reasoning: 'ROAS (14 / 7 / 3 days): 2.00x / 1.80x / 1.67x' })).toBe(1.8)
   })
   it('a tired-ad card says what got worse', () => {
     const trend = { recentShort: 27.62, priorShort: 19.23, recentLong: 23.25, priorLong: 16.99 }
@@ -39,11 +21,5 @@ describe('budget cards', () => {
     expect(s).toContain('· CPM')
     expect(fatigueReason('Neg', 'roas', trend, 40, 3.47, null, t)).toContain("Still 3.47x over 7 days, so keep it on")
     expect(fatigueReason('Neg', null, null, 35, null, null, null)).toContain('CTR down 35% vs before.')
-  })
-  it('a shift card covers both ad sets and fits in a Slack block', () => {
-    const s = pairReason(ev(), ev({ name: 'Set_B', tired: [] }), { fromStep: 0.2, toStep: 0.15 } as any, t)
-    expect(s).toContain('Set_A (slipping)')
-    expect(s).toContain('Set_B (climbing)')
-    expect(s.length).toBeLessThan(2700)
   })
 })

@@ -3,7 +3,8 @@ import { getLiveMeta, isOff, LiveMeta } from '../liveAds'
 import { adEvidence } from '../recommendations/adEvidence'
 import { statLines } from '../recommendations/budgetCard'
 import { addDays, getClientTimezone, todayIn } from '../recommendations/performance'
-import { isWinningAd } from '../recommendations/rules'
+import { getVerdicts } from '../rulebook/store'
+import { verdictRuleLine, verdictSourceLine } from '../rulebook/cards'
 import { ClientTarget, getClientTarget } from '../recommendations/targets'
 import { TEST_DAYS, WATCH_DAYS } from './decisions'
 import { metaGraph } from './metaBuilder'
@@ -257,16 +258,19 @@ export async function listWinningAds(clientId: string, skip: Set<string> = new S
   const ads = await adEvidence(clientId)
   if (!ads) return []
   const meta = live === undefined ? await getLiveMeta(clientId) : live
+  // Winners come from today's verdicts (one rulebook, 2026-12-14), not a second rule here.
+  const winners = new Map((await getVerdicts(clientId, { actions: ['winner'] })).filter((v) => v.level === 'ad').map((v) => [v.entityId, v]))
   const won = [...ads.values()]
     .filter((a) => !skip.has(a.adId) && !/^TEST_/i.test(a.campaignName ?? '') && !isOff(meta, 'ads', 'facebook_ads', a.adId))
-    .filter((a) => isWinningAd(a.evidence.long, a.evidence.recent, target))
+    .filter((a) => winners.has(a.adId))
     .sort((a, b) => b.spend - a.spend)
     .slice(0, MAX_WINNERS)
   if (!won.length) return []
   const cpa = await testCpa(clientId, target)
   const out: WinningAd[] = []
   for (const a of won) {
-    out.push({ adId: a.adId, name: a.evidence.name, lines: statLines(a.evidence, target), offer: await offerFor(clientId, a.adId, a.evidence.name, cpa, a.spend) })
+    const v = winners.get(a.adId)!
+    out.push({ adId: a.adId, name: a.evidence.name, lines: [verdictRuleLine(v), verdictSourceLine(v)], offer: await offerFor(clientId, a.adId, a.evidence.name, cpa, a.spend) })
   }
   return out
 }

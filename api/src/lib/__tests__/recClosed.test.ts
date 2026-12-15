@@ -11,7 +11,13 @@ const row = {
   from_campaign_id: 'set1', to_campaign_id: null, current_daily_budget: '47.80',
   reasoning: 'Cut its daily budget 20%. Blended ROAS 3.66x over 14 days (2.98x last 7) vs. 7.38x.',
 }
-const given = (r: object | null) => query.mockImplementation(async (sql: string) => ({ rows: /client_integrations/.test(sql) ? [{ config: {} }] : r ? [r] : [] }))
+const hold = {
+  as_of: '2026-12-14', level: 'adset', entity_id: 'set1', entity_name: 'Set 1', rule_id: 'hold', action: 'hold', decision_source: 'kado',
+  rule_name: 'Hold: 7-day ROAS at or above break-even (2.50 when margins are missing)',
+  numbers: [{ key: 'roas7day', label: '7-day ROAS', value: 2.98, unit: 'roas' }], other_numbers: [], details: {},
+}
+const given = (r: object | null, verdicts: object[] = []) =>
+  query.mockImplementation(async (sql: string) => ({ rows: /client_integrations/.test(sql) ? [{ config: {} }] : /rule_verdicts/.test(sql) ? verdicts : r ? [r] : [] }))
 
 describe('explainClosed', () => {
   beforeEach(() => {
@@ -20,16 +26,16 @@ describe('explainClosed', () => {
     budget.mockResolvedValue({ daily: 47.8 })
     target.mockResolvedValue({ breakEvenRoas: null })
   })
-  it('says the 2.50 rule closed a budget cut, when, and that nothing changed', async () => {
-    given(row)
+  it("says today's hold verdict closed a budget cut, when, and that nothing changed", async () => {
+    given(row, [hold])
     const m = await explainClosed('d', 'x')
-    expect(m).toContain('2.98x ROAS over 7 days')
-    expect(m).toContain('2.50x or better')
+    expect(m).toContain("today's verdict is Hold")
+    expect(m).toContain('7-day ROAS 2.98')
     expect(m).toContain('2:40 PM ET')
     expect(m).toContain('Nothing was changed')
   })
   it('says the same for a pause', async () => {
-    given({ ...row, ad_id: 'ad1', recent_roas: '2.9450' })
+    given({ ...row, ad_id: 'ad1', recent_roas: '2.9450' }, [{ ...hold, level: 'ad', entity_id: 'ad1' }])
     expect(await explainClosed('p', 'x')).toContain('turn it off, do it in Meta')
   })
   it("doesn't credit the rule when it doesn't apply", async () => {

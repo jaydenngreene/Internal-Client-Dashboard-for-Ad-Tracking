@@ -8,6 +8,7 @@ import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
 import { getDecisionSourceState, getVerdicts, verdictsAsOf, type SavedVerdict } from '../lib/rulebook/store'
+import { starvedSection, type StarvedSection } from '../lib/starvedAdsets'
 import { verdictRuleLine, verdictSourceLine, factValue } from '../lib/rulebook/cards'
 import { SOURCE_LABEL } from '../lib/rulebook/source'
 import { BREAK_EVEN_UNKNOWN } from '../lib/rulebook/explain'
@@ -324,6 +325,15 @@ export async function agentRoutes(app: FastifyInstance) {
     const [verdicts, asOf, sourceState] = await Promise.all([getVerdicts(id), verdictsAsOf(id), getDecisionSourceState(id)])
     const starved = starvedFromVerdicts(verdicts)
     const starvedError: string | null = null
+    // Grouped per ad set, at most 5 lines, each ad set at most once a week
+    // unless its starved count changes (lib/starvedAdsets.ts).
+    let starvedSets: StarvedSection | null = null
+    let starvedSetsError: string | null = null
+    try {
+      starvedSets = asOf && asOf.asOf === todayIn('America/New_York') ? await starvedSection(id, verdicts) : null
+    } catch (err) {
+      starvedSetsError = err instanceof Error ? err.message.slice(0, 200) : 'starved ad sets failed'
+    }
 
     let budgets: CampaignBudget[] | null = null
     let budgetsError: string | null = null
@@ -380,14 +390,19 @@ export async function agentRoutes(app: FastifyInstance) {
       // 10% of the ad set's 7-day spend and under 0.5x target CPA).
       starvedAds: starved,
       ...(starvedError ? { starvedAdsError: starvedError } : {}),
+      // The brief's starved section: one line per ad set (max 5), then starvedMore.
+      starvedAdsets: starvedSets ? starvedSets.adsets.map((g) => ({ adsetId: g.adsetId, adset: g.adset, campaign: g.campaign, count: g.count, line: g.line, ads: g.ads.map((x) => x.name), adIds: g.ads.map((x) => x.adId) })) : null,
+      starvedMore: starvedSets && starvedSets.more > 0 ? { count: starvedSets.more, line: starvedSets.moreLine, url: starvedSets.moreUrl } : null,
+      ...(starvedSetsError ? { starvedAdsetsError: starvedSetsError } : {}),
       // The client's target, the same one every rule uses.
       target: {
         targetRoas: nullableRound(target.targetRoas),
         targetCpa: nullableRound(target.targetCpa),
         breakEvenRoas: nullableRound(target.breakEvenRoas),
         breakEvenKnown: target.breakEvenKnown,
-        // Hold: settled 7-day ROAS at or above this = making money: never paused,
-        // cut or turned off (break-even, or 2.50 when margins are missing).
+        // Settled 7-day ROAS at or above this = making money: never paused, cut
+        // or turned off (break-even, or 2.50 when margins are missing). Only
+        // called "held" (verdicts.hold) while it's still under the target.
         holdRoas: nullableRound(target.holdRoas),
         // Old name for holdRoas, kept for briefs that still read it.
         keepRoas: nullableRound(target.holdRoas),

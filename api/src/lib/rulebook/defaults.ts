@@ -33,7 +33,7 @@ export const RULE_SETTINGS_SPEC = {
   // Numbers
   trackingMinShare: s('numbers', 0.5, 0.1, 1, 'fraction', 'Use Meta numbers when Kado tracks under this share of Meta purchases (7 days)'),
   trackingCheckDays: s('numbers', 7, 3, 28, 'days', 'Days in the tracking check', true),
-  trackingCheckMinMetaPurchases: s('numbers', 0, 0, 50, 'count', 'Tracking check: skip it until Meta reports at least this many purchases (0 = always check)', true),
+  trackingCheckMinMetaPurchases: s('numbers', 3, 0, 50, 'count', 'Tracking check: only switch to Meta numbers when Meta reports at least this many purchases in the 7 days (0 = always check)', true),
   settledLagDays: s('numbers', 2, 1, 7, 'days', 'Turn off, pause and cut use windows ending this many days ago', true),
 
   // Tested
@@ -50,15 +50,14 @@ export const RULE_SETTINGS_SPEC = {
   cutOverPct: s('budgets', 0.2, 0.05, 1, 'fraction', 'Cut when CPA is at least this far over target on 7 and 14 days'),
   cutStepPct: s('budgets', 0.2, 0.05, 0.5, 'fraction', 'Cut size'),
   cutMinSpendCpaMultiple: s('budgets', 3, 1, 20, 'multiple', '... with 14-day spend of at least this many target CPAs'),
-  pauseOverPct: s('budgets', 0.5, 0.1, 5, 'fraction', 'Pause (after a cut) when CPA is this far over target on 7 and 14 days'),
+  pauseOverPct: s('budgets', 0.2, 0.05, 5, 'fraction', 'Pause or roll back when still this far over target on settled 7 and 14 days, 3 days after a cut'),
   cutFollowupDays: s('budgets', 3, 1, 14, 'days', 'Days after a cut before it is judged again', true),
-  cutStillOverPct: s('budgets', 0.2, 0.05, 1, 'fraction', 'Pause or roll back when still this far over target after a cut'),
   recentDays: s('budgets', 3, 1, 7, 'days', 'The last N days only slow a raise, never cut or pause', true),
 
   // Hold (ecommerce)
   holdDefaultRoas: s('hold', 2.5, 1, 10, 'roas', 'Hold ROAS when margins are missing (else break-even)'),
   holdRecheckDays: s('hold', 7, 1, 28, 'days', 'Re-check a hold after this many days', true),
-  holdBlocksRaises: s('hold', 1, 0, 1, 'flag', 'Hold also blocks raises (1 = the spec as written, 0 = hold only stops cuts, pauses and turn offs)', true),
+  holdBlocksRaises: s('hold', 0, 0, 1, 'flag', 'Hold also blocks raises (0 = the hold only stops pauses, cuts and turn offs; 1 = it blocks raises too)', true),
 
   // Learning
   learningDays: s('learning', 3, 1, 14, 'days', 'No verdict within this many days of launch or a significant edit', true),

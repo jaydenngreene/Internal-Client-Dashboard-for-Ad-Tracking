@@ -2,17 +2,34 @@ import { addDays } from '../metricsPort'
 import type { RuleAction, RuleContext, RuleEntity, Verdict } from '../types'
 import { gte, nums, verdict } from './common'
 
-// Hold (spec 2026-12-14, ecommerce only): anything whose settled 7-day ROAS is
-// at or above break-even (2.50 when margins are missing) is making money. It
-// is not paused, cut, turned off or raised. The card offers "Make new
-// versions" and Kado looks again in 7 days. It always stops a negative
-// verdict. Whether it also blocks raises is the holdBlocksRaises setting
-// (on by default, the spec as written; off = a winner still gets its raise).
+// Hold (spec 2026-12-14, ecommerce only; label decided 2026-12-14): anything
+// whose settled 7-day ROAS is at or above break-even (2.50 when margins are
+// missing) is making money, so it is never paused, cut or turned off.
+// Whether it also blocks raises is the holdBlocksRaises setting (default 0:
+// the hold only stops pauses, cuts and turn offs).
+//
+// The "held" label (verdict, card, /daily, brief) is only for the band
+// between break-even and target. At or above target it is still protected,
+// but it is never called held: the blocked verdict is simply dropped.
 
+/** Protected: settled 7-day ROAS at or above the hold bar (ecommerce only). */
 export function holdApplies(e: RuleEntity, ctx: RuleContext): boolean {
   if (!ctx.ecommerce) return false
   const roas = nums(e.windows.settled7, ctx).roas
   return roas !== null && gte(roas, ctx.target.holdRoas)
+}
+
+/** Held: protected AND under target (no target = under it). */
+export function isHeld(e: RuleEntity, ctx: RuleContext): boolean {
+  if (!holdApplies(e, ctx)) return false
+  const roas = nums(e.windows.settled7, ctx).roas!
+  return ctx.target.roas === null || !gte(roas, ctx.target.roas)
+}
+
+/** What a protected entity gets in place of a blocked verdict: a hold when
+ * it's under target, nothing when it's at or above target. */
+export function holdOutcome(e: RuleEntity, ctx: RuleContext, blocked: RuleAction): Verdict | null {
+  return isHeld(e, ctx) ? holdVerdict(e, ctx, blocked) : null
 }
 
 export function holdVerdict(e: RuleEntity, ctx: RuleContext, blocked: RuleAction): Verdict {

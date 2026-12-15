@@ -15,13 +15,12 @@ export const RULE_NAMES = {
   ad_cpa_over: 'CPA {adOffOverPct}+ over target on 7 and 14 days',
   ad_watch: '7-day CPA {watchOverPct}+ over target',
   // Ad sets and campaigns
-  budget_cut: 'CPA {cutOverPct} to {pauseOverPct} over target on 7 and 14 days: cut {cutStepPct}',
-  budget_cut_first: 'CPA {pauseOverPct}+ over target: cut before pausing',
+  budget_cut: 'CPA {cutOverPct}+ over target on 7 and 14 days: cut {cutStepPct}',
   budget_rollback: 'Over target since a raise: roll the raise back',
-  budget_pause: 'Still {cutStillOverPct}+ over target {cutFollowupDays} days after a cut: pause',
+  budget_pause: 'Still {pauseOverPct}+ over target {cutFollowupDays} days after a cut: pause or roll back',
   budget_cut_settling: 'Cut in the last {cutFollowupDays} days: waiting to judge it',
   // Shared
-  hold: 'At or above break-even: hold, make new versions',
+  hold: 'Between break-even and target: hold, make new versions',
   learning: 'Learning: no verdict yet',
   learning_no_sales: '0 purchases on {learningKillCpaMultiple}x CPA while learning',
   cooldown: 'Budget changed in the last {cooldownHours} hours',

@@ -67,7 +67,7 @@ function TargetAndScorecard({ clientId }: { clientId: string }) {
         )}
         {target && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Held at {target.holdRoas.toFixed(2)}x or better over 7 settled days: never paused, cut or turned off.
+            Protected at {target.holdRoas.toFixed(2)}x or better over 7 settled days: never paused, cut or turned off (called held while under target).
             {!target.breakEvenKnown && " Break-even unknown: add COGS, payment fee and fulfillment in Settings."}
           </p>
         )}

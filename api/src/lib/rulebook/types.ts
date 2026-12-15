@@ -44,6 +44,8 @@ export interface RuleEntity {
   campaignId: string | null
   campaignName: string | null
   adsetId: string | null
+  /** The ad set's name (ads and ad sets), for grouped lines like starved ads. */
+  adsetName?: string | null
   live: boolean
   /** Meta shows Learning for this ad set (or the ad's ad set). */
   learning: boolean

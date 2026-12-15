@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { judgeAd, isTested } from '../rules/ad'
+import { judgeBudget } from '../rules/budget'
 import { ctx, entity, stats } from '../__fixtures__'
 
 // Target CPA $30 throughout. Settled windows end Dec 12 (today Dec 14 minus 2).
@@ -60,6 +61,31 @@ describe('single ad: watch', () => {
   })
   it('not tested yet: nothing', () => {
     expect(judgeAd(ad({ windows: { settled7: stats({ spend: 50, purchases: 1 }), settled14: stats({ spend: 50, purchases: 1 }) } }), ctx())).toBeNull()
+  })
+})
+
+describe('the held label: only between break-even and target', () => {
+  // Break-even 2.0, target 3.0. Each ad is losing on CPA (turn off) except for its 7-day ROAS.
+  const at = (revenue7: number) => ad({ windows: { settled14: stats({ spend: 90, purchases: 2, revenue: 200 }), settled7: stats({ spend: 45, purchases: 1, revenue: revenue7 }) } })
+  it('below break-even: not protected, turned off', () => {
+    expect(judgeAd(at(80), ctx({ ecommerce: true }))?.action).toBe('turn_off') // 1.78
+  })
+  it('between break-even and target: held', () => {
+    expect(judgeAd(at(90), ctx({ ecommerce: true }))).toMatchObject({ action: 'hold', blocked: 'turn_off', ruleId: 'hold' }) // 2.00
+    expect(judgeAd(at(130), ctx({ ecommerce: true }))?.action).toBe('hold') // 2.89
+  })
+  it('at target: protected, but never labeled held', () => {
+    expect(judgeAd(at(135), ctx({ ecommerce: true }))).toBeNull() // 3.00
+  })
+  it('above target: protected, but never labeled held', () => {
+    expect(judgeAd(at(200), ctx({ ecommerce: true }))).toBeNull() // 4.44
+  })
+  it('the same boundary on budgets: held only under target', () => {
+    const w = (revenue7: number) => ({ settled14: stats({ spend: 108, purchases: 3, revenue: 300 }), settled7: stats({ spend: 72, purchases: 2, revenue: revenue7 }) })
+    expect(judgeBudget(entity({ windows: w(143) }), ctx({ ecommerce: true }))?.action).toBe('cut') // 1.99
+    expect(judgeBudget(entity({ windows: w(144) }), ctx({ ecommerce: true }))?.action).toBe('hold') // 2.00
+    expect(judgeBudget(entity({ windows: w(216) }), ctx({ ecommerce: true }))).toBeNull() // 3.00
+    expect(judgeBudget(entity({ windows: w(300) }), ctx({ ecommerce: true }))).toBeNull() // 4.17
   })
 })
 

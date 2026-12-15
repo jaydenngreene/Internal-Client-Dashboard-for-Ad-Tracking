@@ -12,8 +12,8 @@ import type { RulebookTarget } from '../../lib/rulebook/target'
 // turns today's "turn off" verdicts for ads into Recommendations cards. A
 // card says which rule fired (no sales after 7 settled days, or CPA 50%+ over
 // target on 7 and 14 days, or the learning exception), the numbers on the
-// decision source, and the other source's numbers beside them. Held ads
-// (ROAS at or above break-even) never get one. Without today's verdicts the
+// decision source, and the other source's numbers beside them. Protected ads
+// (settled 7-day ROAS at or above break-even) never get one. Without today's verdicts the
 // client is skipped and stale_verdicts is recorded. Pending cards whose
 // verdict is gone expire.
 export const JOB_NAME = 'pause_candidates'

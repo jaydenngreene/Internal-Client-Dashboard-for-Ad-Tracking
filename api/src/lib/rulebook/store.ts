@@ -56,7 +56,7 @@ export async function saveEvaluation(r: EvaluationRecord): Promise<void> {
           v.recheckOn ?? null,
           v.options ?? null,
           v.blocked ?? null,
-          JSON.stringify({ newWinner: v.newWinner ?? false, early: v.early ?? false, pairWith: v.pairWith ?? null, dailyBudget: v.dailyBudget ?? null }),
+          JSON.stringify({ newWinner: v.newWinner ?? false, early: v.early ?? false, pairWith: v.pairWith ?? null, dailyBudget: v.dailyBudget ?? null, adsetName: v.adsetName ?? null }),
         ]
       )
     }
@@ -93,6 +93,7 @@ export interface SavedVerdict {
   campaignId: string | null
   campaignName: string | null
   adsetId: string | null
+  adsetName: string | null
   ruleId: string
   ruleName: string
   action: RuleAction
@@ -129,7 +130,7 @@ interface VerdictRow {
   recheck_on: string | null
   options: string[] | null
   blocked: RuleAction | null
-  details: { newWinner?: boolean; early?: boolean; pairWith?: SavedVerdict['pairWith']; dailyBudget?: number | null } | null
+  details: { newWinner?: boolean; early?: boolean; pairWith?: SavedVerdict['pairWith']; dailyBudget?: number | null; adsetName?: string | null } | null
 }
 
 const numOrNull = (v: string | null) => (v === null ? null : Number(v))
@@ -143,6 +144,7 @@ export function fromRow(r: VerdictRow): SavedVerdict {
     campaignId: r.campaign_id,
     campaignName: r.campaign_name,
     adsetId: r.adset_id,
+    adsetName: r.details?.adsetName ?? null,
     ruleId: r.rule_id,
     ruleName: r.rule_name,
     action: r.action,

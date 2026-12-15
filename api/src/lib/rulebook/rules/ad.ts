@@ -1,7 +1,7 @@
 import { addDays, daysBetween } from '../metricsPort'
 import type { RuleContext, RuleEntity, Verdict } from '../types'
 import { cpaMultiple, cpaOver, nums, overFact, verdict } from './common'
-import { holdApplies, holdVerdict } from './hold'
+import { holdApplies, holdOutcome } from './hold'
 import { learningVerdict } from './learning'
 
 // Single ads, not in TEST_ campaigns (spec 2026-12-14). All on SETTLED
@@ -62,6 +62,6 @@ export function judgeAd(e: RuleEntity, ctx: RuleContext): Verdict | null {
     out = verdict('ad_watch', 'watch', e, ctx, [{ label: '7-day', stats: w7, keys: ['spend', 'purchases', 'cpa'] }], [overFact('over7', '7-day over target', over7)])
   }
 
-  if (out && holdApplies(e, ctx)) return holdVerdict(e, ctx, out.action)
+  if (out && holdApplies(e, ctx)) return holdOutcome(e, ctx, out.action)
   return out
 }

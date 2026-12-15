@@ -1,7 +1,7 @@
 import type { RuleContext, RuleEntity, Verdict } from '../types'
 import { cpaMultiple, daysLive, gte, hoursSinceLastChange, inCooldown, nums, round2, verdict } from './common'
 import { learningState } from './learning'
-import { holdApplies, holdVerdict } from './hold'
+import { holdApplies, holdOutcome } from './hold'
 
 // One winner definition (spec 2026-12-14), on windows through ET yesterday
 // (raises may use them):
@@ -119,8 +119,8 @@ export function judgeRaise(e: RuleEntity, ctx: RuleContext): Verdict | null {
   if (id === 'scale_wait') return verdict(id, 'wait', e, ctx, windows, pace(), { early })
 
   step = Math.min(step, s.maxChangePct)
-  // The spec as written: the hold also means no raise (setting holdBlocksRaises, default on).
-  if (s.holdBlocksRaises === 1 && holdApplies(e, ctx)) return holdVerdict(e, ctx, 'raise')
+  // Only when holdBlocksRaises is on (default off): the hold also means no raise.
+  if (s.holdBlocksRaises === 1 && holdApplies(e, ctx)) return holdOutcome(e, ctx, 'raise')
   if (inCooldown(e, ctx)) {
     return verdict('cooldown', 'cooldown', e, ctx, windows, [...pace(), { key: 'hoursSinceChange', label: 'hours since the last change', value: hoursSinceLastChange(e, ctx.now), unit: 'hours' }], {
       blocked: 'raise',

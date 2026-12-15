@@ -27,9 +27,9 @@ describe('cut 20%', () => {
     const w = { settled14: stats({ spend: 108, purchases: 4 }), settled7: stats({ spend: 72, purchases: 2 }) }
     expect(judgeBudget(entity({ windows: w }), ctx())).toBeNull()
   })
-  it('50%+ over still cuts first (always cut before pausing)', () => {
+  it('50%+ over still cuts first (a cut always comes before a pause)', () => {
     const v = judgeBudget(entity({ windows: over50 }), ctx())
-    expect(v?.ruleId).toBe('budget_cut_first')
+    expect(v?.ruleId).toBe('budget_cut')
     expect(v?.action).toBe('cut')
   })
   it('the last 3 days never trigger a cut or pause on their own', () => {
@@ -49,6 +49,17 @@ describe('after a cut', () => {
     const v = judgeBudget(entity({ dailyBudget: 80, budgetChanges: cut(72), windows: over20 }), ctx())
     expect(v?.ruleId).toBe('budget_pause')
     expect(v?.action).toBe('pause')
+  })
+  it('the pause bar is the pauseOverPct setting (20% by default, was 50%)', () => {
+    const e = entity({ dailyBudget: 80, budgetChanges: cut(72), windows: over20 })
+    expect(judgeBudget(e, ctx({ settings: { pauseOverPct: 0.5 } }))).toBeNull()
+    expect(judgeBudget(e, ctx({ settings: { pauseOverPct: 0.2 } }))?.action).toBe('pause')
+  })
+  it('the hold still protects a pause above break-even', () => {
+    // 7-day ROAS 2.5: above break-even (2.0), under target (3.0): held.
+    const w = { settled14: stats({ spend: 108, purchases: 3, revenue: 300 }), settled7: stats({ spend: 72, purchases: 2, revenue: 180 }) }
+    const v = judgeBudget(entity({ dailyBudget: 80, budgetChanges: cut(72), windows: w }), ctx({ ecommerce: true }))
+    expect(v).toMatchObject({ action: 'hold', blocked: 'pause' })
   })
   it('nothing when the cut worked', () => {
     expect(judgeBudget(entity({ dailyBudget: 80, budgetChanges: cut(80), windows: fine }), ctx())).toBeNull()

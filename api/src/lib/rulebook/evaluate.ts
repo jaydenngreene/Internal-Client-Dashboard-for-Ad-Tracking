@@ -219,6 +219,10 @@ export function buildEntities(i: BuildInput): Entities {
       campaignId: a.campaignId,
       campaignName: a.campaignName,
       adsetId: a.level === 'adset' ? a.id : a.adsetId,
+      adsetName: (() => {
+        const sid = a.level === 'adset' ? a.id : a.adsetId
+        return sid ? names.adset.get(sid) ?? null : null
+      })(),
       live,
       learning,
       warm: l?.warm ?? false,
@@ -242,11 +246,12 @@ export interface StoredVerdict extends Verdict {
   campaignId: string | null
   campaignName: string | null
   adsetId: string | null
+  adsetName?: string | null
   /** The entity's daily budget when the verdict was made (budget owners only). */
   dailyBudget?: number | null
 }
 
-const withPlace = (v: Verdict, e: RuleEntity): StoredVerdict => ({ ...v, campaignId: e.campaignId, campaignName: e.campaignName, adsetId: e.adsetId, dailyBudget: e.dailyBudget })
+const withPlace = (v: Verdict, e: RuleEntity): StoredVerdict => ({ ...v, campaignId: e.campaignId, campaignName: e.campaignName, adsetId: e.adsetId, adsetName: e.adsetName ?? null, dailyBudget: e.dailyBudget })
 
 export const NEGATIVE_ACTIONS = new Set(['turn_off', 'cut', 'pause', 'rollback'])
 

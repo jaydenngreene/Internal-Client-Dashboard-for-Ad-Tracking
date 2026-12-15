@@ -451,7 +451,7 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
      ORDER BY kind = 'pair' DESC, kind = 'increase' DESC, confidence = 'high' DESC NULLS LAST, created_at DESC LIMIT $2`,
     [clientId, limit]
   )
-  // A held ad (today's verdict: ROAS at or above break-even) gets a "make new
+  // A held ad (today's verdict: ROAS between break-even and target) gets a "make new
   // versions" card with no Turn off. Every tired ad is offered new versions.
   const target = f.length ? await getClientTarget(clientId) : null
   const evidence = f.length ? await adEvidence(clientId) : null

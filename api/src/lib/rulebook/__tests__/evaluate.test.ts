@@ -61,10 +61,11 @@ describe('judgeEntities', () => {
     expect(verdicts.find((v) => v.level === 'ad')).toMatchObject({ ruleId: 'ad_no_sales', action: 'turn_off', entityId: 'a1', campaignId: 'c1', adsetId: 's1' })
     expect(verdicts.find((v) => v.level === 'adset')?.action).toBe('cut')
   })
-  it('a winner gets a winner verdict; on ecommerce its ad set is held (decision B default), not raised', () => {
+  it('a winner gets a winner verdict, and its ad set a raise (the hold does not block raises by default)', () => {
     const { verdicts } = run(days(20, { kadoPurchases: 1, kadoRevenue: 60, metaPurchases: 1, metaRevenue: 60 }))
     expect(verdicts.find((v) => v.level === 'ad')?.action).toBe('winner')
-    expect(verdicts.find((v) => v.level === 'adset')).toMatchObject({ action: 'hold', blocked: 'raise' })
+    expect(verdicts.find((v) => v.level === 'adset')?.action).toBe('raise')
+    expect(verdicts.some((v) => v.action === 'hold')).toBe(false)
   })
   it('no target: one account verdict, nothing else', () => {
     const { verdicts } = run(days(20), { ...target(), cpa: null, roas: null })
@@ -80,21 +81,29 @@ describe('judgeEntities', () => {
 
 describe('decision B: holdBlocksRaises', () => {
   const held = entity({ windows: { settled7: stats({ spend: 300, purchases: 10, revenue: 900 }), fresh14: stats({ spend: 600, purchases: 20, revenue: 2400 }), fresh7: stats({ spend: 300, purchases: 10, revenue: 1200 }), fresh3: stats({ spend: 120, purchases: 4, revenue: 480 }) } })
-  it('on (default, the spec as written): a held winner gets a hold, not a raise', () => {
-    expect(judgeRaise(held, ctx({ ecommerce: true }))).toMatchObject({ action: 'hold', blocked: 'raise' })
-    // Not ecommerce: no hold rule, so the raise stands.
-    expect(judgeRaise(held, ctx())?.action).toBe('raise')
+  it('off (default): the hold only stops cuts, so the winner is raised', () => {
+    expect(RULE_DEFAULTS.holdBlocksRaises).toBe(0)
+    expect(judgeRaise(held, ctx({ ecommerce: true }))?.action).toBe('raise')
   })
-  it('off: the hold only stops cuts, so the winner is raised', () => {
-    expect(judgeRaise(held, ctx({ ecommerce: true, settings: { holdBlocksRaises: 0 } }))?.action).toBe('raise')
+  it('on: no raise, and a winner at or above target is never labeled held', () => {
+    // Settled 7-day ROAS 3.0 = target: protected, so no raise, but not "held".
+    expect(judgeRaise(held, ctx({ ecommerce: true, settings: { holdBlocksRaises: 1 } }))).toBeNull()
+    // Not ecommerce: no hold rule, so the raise stands.
+    expect(judgeRaise(held, ctx({ settings: { holdBlocksRaises: 1 } }))?.action).toBe('raise')
   })
 })
 
 describe('decision C: trackingCheckMinMetaPurchases', () => {
-  it('0 (default) always checks; 3 skips the check under 3 Meta purchases', () => {
-    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 2 }, RULE_DEFAULTS).source).toBe('meta')
-    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 2 }, { ...RULE_DEFAULTS, trackingCheckMinMetaPurchases: 3 }).source).toBe('kado')
-    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 3 }, { ...RULE_DEFAULTS, trackingCheckMinMetaPurchases: 3 }).source).toBe('meta')
+  it('3 (default): only switches to Meta when Meta has 3+ purchases in the 7 days', () => {
+    expect(RULE_DEFAULTS.trackingCheckMinMetaPurchases).toBe(3)
+    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 2 }, RULE_DEFAULTS).source).toBe('kado')
+    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 2 }, RULE_DEFAULTS).reason).toContain('under the 3')
+    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 3 }, RULE_DEFAULTS).source).toBe('meta')
+    expect(chooseSource({ kadoPurchases: 1, metaPurchases: 3 }, RULE_DEFAULTS).source).toBe('meta')
+    expect(chooseSource({ kadoPurchases: 2, metaPurchases: 3 }, RULE_DEFAULTS).source).toBe('kado')
+  })
+  it('0: always checks, so one Meta purchase against none in Kado switches', () => {
+    expect(chooseSource({ kadoPurchases: 0, metaPurchases: 1 }, { ...RULE_DEFAULTS, trackingCheckMinMetaPurchases: 0 }).source).toBe('meta')
   })
 })
 

@@ -16,6 +16,7 @@ const v = (o: Partial<SavedVerdict>): SavedVerdict => ({
   campaignId: 'c1',
   campaignName: 'Prospecting',
   adsetId: 's1',
+  adsetName: 'Prospecting_Broad',
   ruleId: 'starved',
   ruleName: 'Starved: under 10% of the ad set spend and under 0.5x target CPA',
   action: 'starved',

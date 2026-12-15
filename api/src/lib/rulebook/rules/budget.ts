@@ -1,16 +1,16 @@
 import type { BudgetChange, RuleContext, RuleEntity, Verdict } from '../types'
 import { cpaMultiple, cpaOver, hoursSinceLastChange, inCooldown, nums, overFact, round2, verdict } from './common'
-import { holdApplies, holdVerdict } from './hold'
+import { holdApplies, holdOutcome } from './hold'
 import { learningVerdict } from './learning'
 
 // Ad sets and campaigns (spec 2026-12-14). Cuts and pauses use SETTLED
 // windows (ending ET today minus 2); the last 3 days never trigger a cut or
 // pause on their own (they aren't read here at all).
-//   - cut 20% when CPA is 20 to 50% over target on both 7 and 14 days, with
-//     14-day spend >= 3x target CPA
-//   - 50%+ over on both: still a cut first ("always cut before pausing")
+//   - cut 20% when CPA is 20%+ over target on both 7 and 14 days, with
+//     14-day spend >= 3x target CPA. A cut always comes first, however far over
 //   - after a raise that went bad, the cut is a roll back of that raise
-//   - pause when still 20%+ over 3 days after a cut (or roll back)
+//   - pause / roll back when still pauseOverPct (20%) over on settled data
+//     3 days after a cut (decided 2026-12-14; was 50%)
 //   - hold (ecommerce) and the 72h cooldown stop all of it
 
 /** Budget changes this far back count as "the earlier cut" or "the raise". */
@@ -61,7 +61,7 @@ export function judgeBudget(e: RuleEntity, ctx: RuleContext): Verdict | null {
     if (hours < s.cutFollowupDays * 24) {
       // Too soon to judge the cut: wait (only worth a line when still over).
       if (bothOver(s.cutOverPct)) out = verdict('budget_cut_settling', 'wait', e, ctx, windows, [...overFacts, ...cutFacts])
-    } else if (bothOver(s.cutStillOverPct)) {
+    } else if (bothOver(s.pauseOverPct)) {
       out = verdict('budget_pause', 'pause', e, ctx, windows, [...overFacts, ...cutFacts])
     }
   }
@@ -80,8 +80,7 @@ export function judgeBudget(e: RuleEntity, ctx: RuleContext): Verdict | null {
       })
     } else {
       const step = Math.min(s.cutStepPct, s.maxChangePct)
-      const severe = bothOver(s.pauseOverPct)
-      out = verdict(severe ? 'budget_cut_first' : 'budget_cut', 'cut', e, ctx, windows, [...overFacts, spendFact], {
+      out = verdict('budget_cut', 'cut', e, ctx, windows, [...overFacts, spendFact], {
         step,
         newDailyBudget: current !== null ? round2(current * (1 - step)) : null,
       })
@@ -90,7 +89,7 @@ export function judgeBudget(e: RuleEntity, ctx: RuleContext): Verdict | null {
 
   if (!out) return null
   if (out.action === 'wait') return out
-  if (holdApplies(e, ctx)) return holdVerdict(e, ctx, out.action)
+  if (holdApplies(e, ctx)) return holdOutcome(e, ctx, out.action)
   if ((out.action === 'cut' || out.action === 'rollback') && inCooldown(e, ctx)) {
     return verdict('cooldown', 'cooldown', e, ctx, windows, [...overFacts, { key: 'hoursSinceChange', label: 'hours since the last change', value: hoursSinceLastChange(e, ctx.now), unit: 'hours' }], {
       blocked: out.action,

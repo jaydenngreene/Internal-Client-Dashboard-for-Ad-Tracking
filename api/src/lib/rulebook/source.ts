@@ -1,9 +1,10 @@
-import type { RuleSettings } from './defaults'
+import { RULE_DEFAULTS, type RuleSettings } from './defaults'
 
 // Which numbers decide (spec 2026-12-14): Kado tracked numbers (last paid
 // click within 7 days, no blend factor). Meta's 7-day click + 1-day view
 // numbers are always shown beside them. When Kado tracks under 50% of Meta's
-// purchases over 7 days, tracking is treated as broken: a warning is posted
+// purchases over 7 days (and Meta has at least 3, setting
+// trackingCheckMinMetaPurchases), tracking is treated as broken: a warning is posted
 // and Meta's numbers decide until Kado is back at 50% or more.
 
 export type DecisionSource = 'kado' | 'meta'
@@ -44,7 +45,7 @@ export function chooseSource(
   if (c.metaPurchases <= 0) {
     return { source: 'kado', trackingOk: true, ratio: null, reason: `Meta reported no purchases in ${days} days, so there is nothing to compare.` }
   }
-  const minMeta = s.trackingCheckMinMetaPurchases ?? 0
+  const minMeta = s.trackingCheckMinMetaPurchases ?? RULE_DEFAULTS.trackingCheckMinMetaPurchases
   if (minMeta > 0 && c.metaPurchases < minMeta) {
     return {
       source: 'kado',

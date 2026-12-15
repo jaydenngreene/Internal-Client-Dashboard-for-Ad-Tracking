@@ -12,8 +12,8 @@ describe('defaults are the spec', () => {
     expect(RULE_DEFAULTS).toMatchObject({
       trackingMinShare: 0.5, settledLagDays: 2, testedCpaMultiple: 2,
       adNoSaleDays: 7, adNoSaleCpaMultiple: 2, adOffOverPct: 0.5, adOffMinSpendCpaMultiple: 3, watchOverPct: 0.2,
-      cutOverPct: 0.2, cutStepPct: 0.2, cutMinSpendCpaMultiple: 3, pauseOverPct: 0.5, cutFollowupDays: 3, cutStillOverPct: 0.2, recentDays: 3,
-      holdDefaultRoas: 2.5, holdRecheckDays: 7, learningDays: 3, learningKillCpaMultiple: 3,
+      cutOverPct: 0.2, cutStepPct: 0.2, cutMinSpendCpaMultiple: 3, pauseOverPct: 0.2, cutFollowupDays: 3, recentDays: 3,
+      holdDefaultRoas: 2.5, holdRecheckDays: 7, holdBlocksRaises: 0, trackingCheckMinMetaPurchases: 3, learningDays: 3, learningKillCpaMultiple: 3,
       winnerMinPurchases: 5, newWinnerMaxDays: 21, scaleLongMultiple: 1.2, scaleRecentMultiple: 1.1, scaleMaxCpaDrift: 0.15,
       raiseOnTargetPct: 0.2, raiseSlowPct: 0.1, raiseWaitBelow: 0.5, raiseWaitMinCpaMultiple: 3, earlyRecentMultiple: 1.2, earlyMinPurchases: 5, earlyRaisePct: 0.1,
       maxChangePct: 0.2, cooldownHours: 72,

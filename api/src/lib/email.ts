@@ -14,18 +14,33 @@ export async function sendEmail(to: string, subject: string, html: string): Prom
   const from = process.env.EMAIL_FROM
   if (!client || !from) {
     console.warn(
-      `[email] RESEND_API_KEY/EMAIL_FROM not configured — would have sent "${subject}" to ${to}, skipping.`
+      `[email] RESEND_API_KEY/EMAIL_FROM not configured — would have sent "${subject}" to ${maskEmail(to)}, skipping.`
     )
     return
   }
   try {
-    await client.emails.send({ from, to, subject, html })
+    // The Resend SDK does not throw when Resend refuses an email (unverified
+    // sending domain, bad key, rate limit): it returns { error }. Log that too,
+    // or a refused email leaves no trace at all.
+    const res = (await client.emails.send({ from, to, subject, html })) as { data?: { id?: string } | null; error?: { name?: string; message?: string } | null }
+    if (res?.error) {
+      console.error(`[email] Resend refused "${subject}" to ${maskEmail(to)}: ${res.error.name ?? 'error'}: ${res.error.message ?? ''}`)
+    } else {
+      console.log(`[email] sent "${subject}" to ${maskEmail(to)} (id ${res?.data?.id ?? 'unknown'})`)
+    }
   } catch (err) {
     // Never let a failed email send break the request that triggered it (e.g.
     // /auth/forgot-password always responds the same way whether or not the
     // email actually goes out, to avoid leaking which emails have accounts).
-    console.error(`[email] failed to send "${subject}" to ${to}:`, (err as Error).message)
+    console.error(`[email] failed to send "${subject}" to ${maskEmail(to)}:`, (err as Error).message)
   }
+}
+
+/** "jo***@example.com": enough to tell attempts apart in logs without the full address. */
+export function maskEmail(to: string): string {
+  const [user, domain] = to.split('@')
+  if (!domain) return '[REDACTED]'
+  return `${user.slice(0, 2)}***@${domain}`
 }
 
 export function sendPasswordResetEmail(to: string, resetUrl: string): Promise<void> {

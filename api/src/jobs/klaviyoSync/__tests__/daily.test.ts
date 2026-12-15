@@ -28,3 +28,14 @@ describe('Klaviyo daily rows', () => {
     expect(rows.reduce((s, r) => s + r.recipients, 0)).toBe(1000)
   })
 })
+
+describe('Klaviyo $message carries the campaign id', () => {
+  it('groups keyed by campaign id are matched (flow message ids are skipped)', async () => {
+    const { withCampaignIds } = await import('../daily')
+    const lookup = withCampaignIds(new Map([['msg1', { campaignId: 'camp1', campaignName: 'BFCM', channel: 'email' as const }]]))
+    const rows = buildDailyRows(lookup, {
+      recipients: { dates: ['2026-12-01T00:00:00-05:00'], groups: [{ messageId: 'camp1', values: [500] }, { messageId: 'flowmsg', values: [9] }] },
+    })
+    expect(rows).toEqual([expect.objectContaining({ campaignId: 'camp1', messageId: 'camp1', recipients: 500 })])
+  })
+})

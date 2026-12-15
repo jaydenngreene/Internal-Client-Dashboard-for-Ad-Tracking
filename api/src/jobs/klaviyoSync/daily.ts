@@ -220,11 +220,23 @@ export async function fetchAggregate(
   }
 }
 
+/**
+ * Klaviyo's $message / $attributed_message dimension carries the CAMPAIGN id
+ * for campaign sends (flow sends carry the flow message id, which we skip).
+ * Checked on a live account 2026-12-15: 0 of 58 groups matched a campaign
+ * message id, 33 matched a campaign id. So look a group up by either.
+ */
+export function withCampaignIds(messages: Map<string, MessageInfo>): Map<string, MessageInfo> {
+  const out = new Map(messages)
+  for (const info of messages.values()) if (!out.has(info.campaignId)) out.set(info.campaignId, info)
+  return out
+}
+
 /** Everything for one account and date range, as daily rows (no writes). */
 export async function fetchDailyRows(apiKey: string, from: EtDate, to: EtDate): Promise<DailyRow[]> {
   // One after the other so the pacing holds.
   const metricIds = await fetchMetricIds(apiKey)
-  const messages = await fetchCampaignMessages(apiKey)
+  const messages = withCampaignIds(await fetchCampaignMessages(apiKey))
   const id = (name: string | null) => (name ? metricIds.get(name) : undefined)
   const rows: DailyRow[] = []
   // Klaviyo caps one aggregate query's range; chunk by 60 days.

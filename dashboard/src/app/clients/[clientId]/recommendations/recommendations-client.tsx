@@ -65,21 +65,14 @@ function TargetAndScorecard({ clientId }: { clientId: string }) {
             Never below break-even from your margins: {target.breakEvenRoas.toFixed(2)}x
           </p>
         )}
-        {target?.baselineMonthlyRevenue != null && target.revenuePace30d != null && (
-          <p
-            className={`mt-1 text-xs ${
-              target.revenuePace30d >= target.baselineMonthlyRevenue ? "text-status-good" : "text-status-warning"
-            }`}
-          >
-            Revenue pace {formatCurrency(target.revenuePace30d)}/mo (last 14 days) vs. baseline{" "}
-            {formatCurrency(target.baselineMonthlyRevenue)}/mo
-            {target.revenuePace30d < target.baselineMonthlyRevenue &&
-              ". Budget cuts on anything still above break-even are held back until it recovers"}
-            .
+        {target && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Held at {target.holdRoas.toFixed(2)}x or better over 7 settled days: never paused, cut or turned off.
+            {!target.breakEvenKnown && " Break-even unknown: add COGS, payment fee and fulfillment in Settings."}
           </p>
         )}
         <p className="mt-1 text-xs text-muted-foreground">
-          All numbers are blended: real store revenue spread across ads by their share of click-traced sales.
+          Decided on {target?.decisionSource === "meta" ? "Meta (7-day click + 1-day view), because Kado is missing sales" : "Kado tracked (last paid click, 7 days)"}, with the other numbers shown beside them.
         </p>
       </div>
       <div className="rounded-lg border px-4 py-3">

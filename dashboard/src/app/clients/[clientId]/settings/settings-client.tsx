@@ -599,8 +599,8 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
           label="Recommendation target"
           description={
             <>
-              The blended ROAS bar every ad is judged against. Leave both blank to use the brand&apos;s own best recent ROAS
-              {recTarget?.baselineRoas != null ? ` (${recTarget.baselineRoas.toFixed(2)}x)` : ""}, never below break-even
+              The ROAS bar every ad is judged against. Leave both blank to use the real ROAS of the last 30 settled days,
+              never below break-even
               {recTarget?.breakEvenRoas != null ? ` (${recTarget.breakEvenRoas.toFixed(2)}x)` : ""}. A CPA is converted using
               the 30-day average order.
             </>

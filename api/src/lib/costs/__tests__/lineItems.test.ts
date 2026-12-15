@@ -57,11 +57,15 @@ function fakeTable() {
 }
 
 describe('upsert idempotence', () => {
-  it('the SQL upserts on (client_id, shopify_line_id) and keeps a cost already saved', () => {
+  it('the SQL upserts on (client_id, shopify_line_id) and never replaces a cost at sale', () => {
     expect(UPSERT_LINE_SQL).toMatch(/ON CONFLICT \(client_id, shopify_line_id\) DO UPDATE/)
-    expect(UPSERT_LINE_SQL).toMatch(/unit_cost_at_sale = COALESCE\(order_line_items\.unit_cost_at_sale, EXCLUDED\.unit_cost_at_sale\)/)
-    // A new line picks up the variant's synced cost when the order didn't bring one.
-    expect(UPSERT_LINE_SQL).toMatch(/COALESCE\(\$13::numeric, \(SELECT unit_cost FROM variant_costs/)
+    expect(UPSERT_LINE_SQL).toMatch(/unit_cost_at_sale = CASE WHEN order_line_items\.cost_source = 'shopify' THEN order_line_items\.unit_cost_at_sale ELSE EXCLUDED\.unit_cost_at_sale END/)
+    expect(UPSERT_LINE_SQL).toMatch(/cost_source = CASE WHEN order_line_items\.cost_source = 'shopify' THEN 'shopify' ELSE EXCLUDED\.cost_source END/)
+    // Cost at sale only within 48 hours of the order; later it is an estimate from the current cost.
+    expect(UPSERT_LINE_SQL).toMatch(/interval '48 hours'\) AS at_sale/)
+    expect(UPSERT_LINE_SQL).toMatch(/WHEN COALESCE\(x\.vc, \$13::numeric\) IS NOT NULL THEN 'estimated_current'/)
+    // The manual title cost only for lines with no product id.
+    expect(UPSERT_LINE_SQL).toMatch(/CASE WHEN \$4::text IS NULL THEN \(SELECT t\.unit_cost FROM client_title_costs/)
   })
   it('saving the same order twice (webhook retry, backfill re-run) leaves one row per line', async () => {
     const t = fakeTable()

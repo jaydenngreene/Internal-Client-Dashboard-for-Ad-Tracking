@@ -135,6 +135,8 @@ export const RESOLVERS: Record<string, Resolver> = {
   // Real costs per product (fix/costs). PATCH /costs is left off MUTATION_POLICY: admin, like /margin.
   '/clients/:id/costs': 'client',
   '/clients/:id/real-profit': 'client',
+  // fix/costs-2: manual cost by title. PUT is left off MUTATION_POLICY: admin, like /costs.
+  '/clients/:id/title-costs': 'client',
   '/clients/:id/targets': 'client',
   '/clients/:id/recommendation-outcomes': 'client',
   '/clients/:id/export': 'client',

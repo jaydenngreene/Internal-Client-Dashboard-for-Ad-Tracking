@@ -1,7 +1,8 @@
 import { db } from '../../db'
 import { etDateOf, formatEtTime } from '../metrics/etDate'
 import { shopifyAuth } from '../../jobs/shopifyAnalytics/run'
-import { fetchCostOrders, graphqlOrderFee, parseGraphqlLineItems, upsertLineItems, upsertOrderFee } from './lineItems'
+import { SALE_WINDOW_HOURS } from './lineCost'
+import { fetchCostOrders, graphqlOrderFee, parseGraphqlLineItems, TITLE_COST_LOOKUP, upsertLineItems, upsertOrderFee } from './lineItems'
 import { adminGraphql, canReadUnitCosts, getAccessScopes, missingCostScopes, type FetchLike, type ShopifyAuth } from './shopifyAdmin'
 
 // shopify_costs (2026-12-14, fix/costs): 3:50 AM ET, after shopify_analytics
@@ -9,8 +10,11 @@ import { adminGraphql, canReadUnitCosts, getAccessScopes, missingCostScopes, typ
 // credentials (stores without them, like IKO today, are skipped):
 //   1. reads the app's scopes and records what's missing
 //   2. with read_products + read_inventory: syncs every variant's Cost per
-//      item into variant_costs, then gives saved lines without a cost the one
-//      Shopify now has. Without them: skipped, the COGS % is used.
+//      item into variant_costs. Without them: skipped.
+//   4. (fix/costs-2) every saved line without a cost at sale is re-resolved:
+//      the variant's current cost (estimated_current, refreshed when it
+//      changes), else the manual title cost, else the COGS %. A cost at sale
+//      (cost_source 'shopify') is never overwritten.
 //   3. with read_orders: the last FEE_RECHECK_DAYS days of orders without an
 //      actual fee are read again (fees appear once a payment is captured), and
 //      orders the webhook missed get their lines.
@@ -56,20 +60,41 @@ export async function syncVariantCosts(clientId: string, auth: ShopifyAuth, f?: 
   return { variants, withCost }
 }
 
-/**
- * Lines saved without a cost get the variant's Shopify cost once there is
- * one: by variant id, else (lines saved before read_products) by product and
- * variant title. Costs already on a line are kept (cost at sale).
- */
-export async function fillLineCosts(clientId: string): Promise<number> {
-  const res = await db.query(
-    `UPDATE order_line_items l SET unit_cost_at_sale = vc.unit_cost, cost_source = 'shopify', updated_at = NOW()
-     FROM variant_costs vc
-     WHERE l.client_id = $1 AND vc.client_id = l.client_id AND l.unit_cost_at_sale IS NULL AND vc.unit_cost IS NOT NULL
-       AND (l.variant_id = vc.variant_id
-            OR (l.variant_id IS NULL AND l.title = vc.product_title AND COALESCE(l.variant_title, 'Default Title') = COALESCE(vc.variant_title, 'Default Title')))`,
-    [clientId]
-  )
+// Every line without a cost at sale, re-resolved (lineCost.ts precedence):
+// the variant's current cost (by variant id; lines with no variant id by
+// product and variant title), else the manual title cost (no product id
+// only), else the COGS %. Lines sold within SALE_WINDOW_HOURS take a cost
+// found now as their cost at sale. cost_source 'shopify' lines are never
+// touched. Only lines whose cost or source changes are written.
+export const REFRESH_LINE_COSTS_SQL = `WITH r AS (
+  SELECT l.id, l.purchased_at,
+         COALESCE(vc.unit_cost, vt.unit_cost) AS cur,
+         CASE WHEN l.product_id IS NULL THEN tc.unit_cost END AS manual
+  FROM order_line_items l
+  LEFT JOIN variant_costs vc ON vc.client_id = l.client_id AND vc.variant_id = l.variant_id
+  LEFT JOIN LATERAL (
+    SELECT v2.unit_cost FROM variant_costs v2
+    WHERE l.variant_id IS NULL AND v2.client_id = l.client_id AND v2.unit_cost IS NOT NULL
+      AND kado_title_key(v2.product_title) = kado_title_key(l.title) AND kado_variant_key(v2.variant_title) = kado_variant_key(l.variant_title)
+    ORDER BY v2.updated_at DESC LIMIT 1) vt ON TRUE
+  LEFT JOIN LATERAL (${TITLE_COST_LOOKUP('l.client_id', 'l.title', 'l.variant_title')}) tc ON TRUE
+  WHERE l.client_id = $1 AND l.cost_source <> 'shopify'
+), n AS (
+  SELECT id, COALESCE(cur, manual) AS cost,
+         CASE WHEN cur IS NOT NULL AND purchased_at >= NOW() - interval '${SALE_WINDOW_HOURS} hours' THEN 'shopify'
+              WHEN cur IS NOT NULL THEN 'estimated_current'
+              WHEN manual IS NOT NULL THEN 'manual_title'
+              ELSE 'fallback_pct' END AS source
+  FROM r
+)
+UPDATE order_line_items l SET unit_cost_at_sale = n.cost, cost_source = n.source, updated_at = NOW()
+FROM n
+WHERE l.id = n.id AND l.cost_source <> 'shopify'
+  AND (l.unit_cost_at_sale IS DISTINCT FROM n.cost OR l.cost_source IS DISTINCT FROM n.source)`
+
+/** Re-resolves every line without a cost at sale. Returns the lines changed. */
+export async function refreshLineCosts(clientId: string, q: { query: (sql: string, params: unknown[]) => Promise<{ rowCount?: number | null }> } = db): Promise<number> {
+  const res = await q.query(REFRESH_LINE_COSTS_SQL, [clientId])
   return res.rowCount ?? 0
 }
 
@@ -124,11 +149,17 @@ export async function syncClientCosts(clientId: string, f?: FetchLike): Promise<
       const v = await syncVariantCosts(clientId, auth, f)
       out.variants = v.variants
       out.withCost = v.withCost
-      out.linesCosted = await fillLineCosts(clientId)
     }
     if (scopes.includes('read_orders')) out.feesChecked = (await syncRecentOrders(clientId, auth, costs, f)).checked
   } catch (err) {
     out.error = (err as Error).message.slice(0, 300)
+  }
+  // After the variant costs and the order catch-up. DB only: manual title
+  // costs apply even without the cost scopes or when Shopify can't be reached.
+  try {
+    out.linesCosted = await refreshLineCosts(clientId)
+  } catch (err) {
+    out.error = [out.error, `line cost refresh: ${(err as Error).message.slice(0, 200)}`].filter(Boolean).join(' | ')
   }
   await db.query(
     `INSERT INTO shopify_cost_sync_state (client_id, scopes, missing_scopes, variants_synced, variants_with_cost, fees_checked, last_cost_sync_at, last_fee_sync_at, error, checked_at)

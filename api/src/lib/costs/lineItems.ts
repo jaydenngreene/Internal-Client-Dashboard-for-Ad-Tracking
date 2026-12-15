@@ -1,5 +1,6 @@
 import { db } from '../../db'
 import { actualPaymentFee, type FeeTransaction } from './math'
+import { SALE_WINDOW_HOURS } from './lineCost'
 import { adminGraphql, type FetchLike, type ShopifyAuth } from './shopifyAdmin'
 
 // Order line items (2026-12-14, fix/costs, migration 160). Every line of every
@@ -20,7 +21,7 @@ export interface ParsedLine {
   unitPrice: number
   lineDiscount: number
   giftCard: boolean
-  /** Shopify unit cost read with the order (GraphQL with read_products + read_inventory). */
+  /** The variant's Shopify unit cost read with the order (GraphQL with read_products + read_inventory). Cost at sale only when read within SALE_WINDOW_HOURS. */
   unitCost: number | null
 }
 
@@ -149,23 +150,41 @@ export async function fetchCostOrders(auth: ShopifyAuth, orderIds: string[], wit
 type Query = (sql: string, params: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 const defaultQuery: Query = (sql, params) => db.query(sql, params)
 
+/** Manual cost for a title: the exact variant first, then the whole title. $client, $title, $variant_title. */
+export const TITLE_COST_LOOKUP = (client: string, title: string, variant: string) =>
+  `SELECT t.unit_cost FROM client_title_costs t WHERE t.client_id = ${client} AND t.title_key = kado_title_key(${title})
+     AND t.variant_key IN (kado_variant_key(${variant}), '') ORDER BY (t.variant_key = '') LIMIT 1`
+
+// Precedence (lineCost.ts resolveLineCost): cost at sale (a Shopify cost read
+// within SALE_WINDOW_HOURS of the order) > the variant's current cost
+// (estimated_current) > the manual title cost (lines with no product id) >
+// the COGS % (fallback_pct). A saved cost at sale is never replaced.
 export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
    (purchase_id, client_id, shopify_line_id, product_id, variant_id, sku, title, variant_title, quantity, unit_price, line_discount, gift_card,
     unit_cost_at_sale, cost_source, purchased_at)
  SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::int, $10::numeric, $11::numeric, $12::boolean,
-        c.cost, CASE WHEN c.cost IS NULL THEN 'fallback_pct' ELSE 'shopify' END, $14::timestamptz
- FROM (SELECT COALESCE($13::numeric, (SELECT unit_cost FROM variant_costs vc WHERE vc.client_id = $2::uuid AND vc.variant_id = $5::text)) AS cost) c
+        CASE WHEN x.at_sale AND COALESCE($13::numeric, x.vc) IS NOT NULL THEN COALESCE($13::numeric, x.vc)
+             WHEN COALESCE(x.vc, $13::numeric) IS NOT NULL THEN COALESCE(x.vc, $13::numeric)
+             ELSE x.manual END,
+        CASE WHEN x.at_sale AND COALESCE($13::numeric, x.vc) IS NOT NULL THEN 'shopify'
+             WHEN COALESCE(x.vc, $13::numeric) IS NOT NULL THEN 'estimated_current'
+             WHEN x.manual IS NOT NULL THEN 'manual_title'
+             ELSE 'fallback_pct' END,
+        $14::timestamptz
+ FROM (SELECT ($14::timestamptz >= NOW() - interval '${SALE_WINDOW_HOURS} hours') AS at_sale,
+              (SELECT unit_cost FROM variant_costs vc WHERE vc.client_id = $2::uuid AND vc.variant_id = $5::text) AS vc,
+              CASE WHEN $4::text IS NULL THEN (${TITLE_COST_LOOKUP('$2::uuid', '$7::text', '$8::text')}) END AS manual) x
  ON CONFLICT (client_id, shopify_line_id) DO UPDATE SET
    purchase_id = EXCLUDED.purchase_id,
    product_id = COALESCE(EXCLUDED.product_id, order_line_items.product_id),
    variant_id = COALESCE(EXCLUDED.variant_id, order_line_items.variant_id),
    sku = EXCLUDED.sku, title = EXCLUDED.title, variant_title = EXCLUDED.variant_title,
    quantity = EXCLUDED.quantity, unit_price = EXCLUDED.unit_price, line_discount = EXCLUDED.line_discount, gift_card = EXCLUDED.gift_card,
-   unit_cost_at_sale = COALESCE(order_line_items.unit_cost_at_sale, EXCLUDED.unit_cost_at_sale),
-   cost_source = CASE WHEN COALESCE(order_line_items.unit_cost_at_sale, EXCLUDED.unit_cost_at_sale) IS NULL THEN 'fallback_pct' ELSE 'shopify' END,
+   unit_cost_at_sale = CASE WHEN order_line_items.cost_source = 'shopify' THEN order_line_items.unit_cost_at_sale ELSE EXCLUDED.unit_cost_at_sale END,
+   cost_source = CASE WHEN order_line_items.cost_source = 'shopify' THEN 'shopify' ELSE EXCLUDED.cost_source END,
    updated_at = NOW()`
 
-/** Save an order's lines. Idempotent: re-saving the same order updates in place. A cost already saved is kept. */
+/** Save an order's lines. Idempotent: re-saving the same order updates in place. A saved cost at sale is kept. */
 export async function upsertLineItems(clientId: string, purchaseId: string, purchasedAt: Date | string, lines: ParsedLine[], q: Query = defaultQuery): Promise<number> {
   let n = 0
   for (const l of lines) {

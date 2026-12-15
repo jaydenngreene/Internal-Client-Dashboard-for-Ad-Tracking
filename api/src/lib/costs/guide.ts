@@ -1,4 +1,4 @@
-import { breakEvenIncludingAgencyFee, describeAgencyFee, retainerForRange, revShareForOrder, type AgencyFeeSettings } from './agencyFee'
+import { breakEvenIncludingAgencyFee, describeAgencyFee, NO_AGENCY_FEE, retainerForRange, revShareForOrder, type AgencyFeeSettings } from './agencyFee'
 import { MIN_MARGIN, summarizeOrders, type BreakEvenSource, type CostSettings, type OrderCostRow } from './math'
 
 // Settings guide next to the target (2026-12-14, fix/costs):
@@ -8,6 +8,7 @@ import { MIN_MARGIN, summarizeOrders, type BreakEvenSource, type CostSettings, t
 // settled days spread over that window's orders. Y is never used by any rule.
 
 export const AGENCY_FEE_NOTE = 'The agency fee is not used in any rule or ad decision. It only lowers internal profit numbers (team only, never shown to the client).'
+export const INTERNAL_BRAND_NOTE = 'Internal brand (our own company): no agency fee, and left out of agency fee and GCG revenue reports.'
 
 export interface BreakEvenGuide {
   breakEven: number | null
@@ -16,13 +17,18 @@ export interface BreakEvenGuide {
   agencyFee: string
   orders: number
   unitsCostedPct: number | null
+  /** % of units whose cost is "estimated from current cost" (no cost at sale). */
+  unitsEstimatedPct: number | null
+  unitsManualPct: number | null
+  internalBrand: boolean
   text: string
   note: string
 }
 
 const fmt = (v: number | null) => (v === null ? 'unknown' : `${v.toFixed(2)}x`)
 
-export function guideText(x: number | null, y: number | null): string {
+export function guideText(x: number | null, y: number | null, internalBrand = false): string {
+  if (internalBrand) return `Break-even: ${fmt(x)}. Internal brand: no agency fee.`
   return `Break-even: ${fmt(x)}. Break-even including agency fee: ${fmt(y)}.`
 }
 
@@ -35,8 +41,13 @@ export function computeGuide(i: {
   agency: AgencyFeeSettings
   window: { from: string; to: string }
   unitsCostedPct: number | null
+  unitsEstimatedPct?: number | null
+  unitsManualPct?: number | null
+  internalBrand?: boolean
 }): BreakEvenGuide {
   const x = i.breakEven
+  const internal = i.internalBrand === true
+  if (internal) i = { ...i, agency: { ...NO_AGENCY_FEE } }
   const retainer = retainerForRange(i.agency, i.window.from, i.window.to)
   let y: number | null = null
   if (x !== null) {
@@ -64,7 +75,10 @@ export function computeGuide(i: {
     agencyFee: describeAgencyFee(i.agency),
     orders: sumOrders,
     unitsCostedPct: i.unitsCostedPct,
-    text: guideText(x, y),
-    note: AGENCY_FEE_NOTE,
+    unitsEstimatedPct: i.unitsEstimatedPct ?? null,
+    unitsManualPct: i.unitsManualPct ?? null,
+    internalBrand: internal,
+    text: guideText(x, y, internal),
+    note: internal ? INTERNAL_BRAND_NOTE : AGENCY_FEE_NOTE,
   }
 }

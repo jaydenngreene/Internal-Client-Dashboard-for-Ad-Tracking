@@ -15,13 +15,17 @@
 // real orders. The agency fee is NEVER part of it (lib/costs/agencyFee.ts is
 // internal profit only).
 
+import type { CostSource } from './lineCost'
+
 export interface CostLine {
   quantity: number
   unitPrice: number
   /** Every discount on the line, for the whole line. */
   lineDiscount: number
-  /** The Shopify unit cost at sale; null = none (falls back to COGS %). */
+  /** The unit cost (lineCost.ts precedence); null = none (falls back to COGS %). */
   unitCost: number | null
+  /** Where unitCost came from. Missing = 'shopify' when there is a cost. */
+  costSource?: CostSource | null
   giftCard?: boolean
   title?: string | null
   variantTitle?: string | null
@@ -52,6 +56,10 @@ export interface OrderCogs {
   fallbackCogs: number
   units: number
   unitsCosted: number
+  /** Of unitsCosted: estimated from the variant's current Shopify cost. */
+  unitsEstimated: number
+  /** Of unitsCosted: the manual cost by title (Settings). */
+  unitsManual: number
   unitsFallback: number
   /** Some units have no Shopify cost and no COGS % is set: their cost is unknown (counted as 0). */
   unknown: boolean
@@ -59,7 +67,7 @@ export interface OrderCogs {
 
 export function orderCogs(lines: CostLine[], cogsPercent: number | null): OrderCogs {
   const pct = pos(cogsPercent)
-  const out: OrderCogs = { cogs: 0, costedCogs: 0, fallbackCogs: 0, units: 0, unitsCosted: 0, unitsFallback: 0, unknown: false }
+  const out: OrderCogs = { cogs: 0, costedCogs: 0, fallbackCogs: 0, units: 0, unitsCosted: 0, unitsEstimated: 0, unitsManual: 0, unitsFallback: 0, unknown: false }
   for (const l of lines) {
     if (l.giftCard) continue
     const q = Math.max(0, Math.round(l.quantity))
@@ -67,6 +75,8 @@ export function orderCogs(lines: CostLine[], cogsPercent: number | null): OrderC
     if (l.unitCost !== null && l.unitCost !== undefined && Number.isFinite(l.unitCost) && l.unitCost >= 0) {
       out.costedCogs += q * l.unitCost
       out.unitsCosted += q
+      if (l.costSource === 'estimated_current') out.unitsEstimated += q
+      else if (l.costSource === 'manual_title') out.unitsManual += q
     } else {
       out.fallbackCogs += lineNet(l) * (pct / 100)
       out.unitsFallback += q
@@ -162,13 +172,15 @@ export interface CostSummary {
   contribution: number
   units: number
   unitsCosted: number
+  unitsEstimated: number
+  unitsManual: number
   unitsFallback: number
   /** Some units had neither a Shopify cost nor a COGS %. */
   cogsUnknown: boolean
 }
 
 export function emptySummary(): CostSummary {
-  return { orders: 0, sales: 0, cogs: 0, costedCogs: 0, fallbackCogs: 0, fees: 0, ordersWithActualFee: 0, fulfillment: 0, contribution: 0, units: 0, unitsCosted: 0, unitsFallback: 0, cogsUnknown: false }
+  return { orders: 0, sales: 0, cogs: 0, costedCogs: 0, fallbackCogs: 0, fees: 0, ordersWithActualFee: 0, fulfillment: 0, contribution: 0, units: 0, unitsCosted: 0, unitsEstimated: 0, unitsManual: 0, unitsFallback: 0, cogsUnknown: false }
 }
 
 /** Adds up real orders. Only orders with line items count (COGS needs the lines). */
@@ -189,6 +201,8 @@ export function summarizeOrders(rows: OrderCostRow[], s: CostSettings): CostSumm
     out.fulfillment += ful
     out.units += c.units
     out.unitsCosted += c.unitsCosted
+    out.unitsEstimated += c.unitsEstimated
+    out.unitsManual += c.unitsManual
     out.unitsFallback += c.unitsFallback
     if (c.unknown) out.cogsUnknown = true
   }
@@ -219,8 +233,12 @@ export interface ClientBreakEven {
   /** Real orders with line items in the window. */
   orders: number
   units: number
-  /** % of units sold with a real Shopify cost (0 to 100), null with no units. */
+  /** % of units sold with a unit cost (any source but the COGS %), 0 to 100, null with no units. */
   unitsCostedPct: number | null
+  /** % of units whose cost is estimated from the variant's current Shopify cost. */
+  unitsEstimatedPct: number | null
+  /** % of units with a manual cost by title. */
+  unitsManualPct: number | null
   ordersWithActualFeePct: number | null
   /** Why the real orders were not used, when they weren't. */
   reason: string | null
@@ -239,6 +257,8 @@ export function chooseClientBreakEven(sum: CostSummary, marginRoas: number | nul
     orders: sum.orders,
     units: sum.units,
     unitsCostedPct: pct(sum.unitsCosted, sum.units),
+    unitsEstimatedPct: pct(sum.unitsEstimated, sum.units),
+    unitsManualPct: pct(sum.unitsManual, sum.units),
     ordersWithActualFeePct: pct(sum.ordersWithActualFee, sum.orders),
     summary: sum,
   }

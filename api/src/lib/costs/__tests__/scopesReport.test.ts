@@ -4,7 +4,7 @@ vi.mock('../../../jobs/shopifyAnalytics/run', () => ({ shopifyAuth: vi.fn(async 
 import { db } from '../../../db'
 import { adminGraphql, canReadUnitCosts, missingCostScopes, missingScopeText, type FetchLike } from '../shopifyAdmin'
 import { syncClientCosts } from '../sync'
-import { costLines } from '../report'
+import { costLines, unitsCoverage } from '../report'
 import { validateCostPatch } from '../settings'
 
 const EM_DASH = /—/
@@ -65,7 +65,7 @@ describe('missing-scope degradation in the daily cost sync', () => {
     const r = await syncClientCosts('c1', s.f)
     expect(r).toMatchObject({ variants: 1, withCost: 1, missingScopes: ['read_all_orders'] })
     expect(q.mock.calls.some(([sql]) => /INSERT INTO variant_costs/.test(String(sql)))).toBe(true)
-    expect(q.mock.calls.some(([sql]) => /UPDATE order_line_items l SET unit_cost_at_sale = vc.unit_cost/.test(String(sql)))).toBe(true)
+    expect(q.mock.calls.some(([sql]) => /UPDATE order_line_items l SET unit_cost_at_sale = n.cost/.test(String(sql)))).toBe(true)
   })
 })
 
@@ -75,10 +75,15 @@ describe('brief and /daily cost lines', () => {
     missingCost: { top: [{ title: 'Hoodie (Large)', units: 9, pct: 5.1 }, { title: 'Cap', units: 1, pct: 0.6 }], more: 3, totalUnits: 176 },
     missingScopes: ['read_products', 'read_inventory'],
     shopifyApp: true,
+    coverage: unitsCoverage([
+      { units: 100, source: 'shopify' },
+      { units: 10, source: 'estimated_current' },
+      { units: 66, source: 'fallback_pct' },
+    ]),
   }
   it('break-even source, % of units with a cost, top products with no cost, the missing scope', () => {
     const lines = costLines(base)
-    expect(lines[0]).toBe('Break-even 1.60x from 143 real orders (last 30 settled days). 62.5% of units sold have a Shopify cost; the rest use the COGS %.')
+    expect(lines[0]).toBe('Break-even 1.60x from 143 real orders (last 30 settled days). Unit costs: 56.8% cost at sale, 5.7% estimated from current cost; 37.5% use the COGS %.')
     expect(lines[1]).toBe('No Shopify cost, COGS % used: Hoodie (Large) 9 units (5.1%), Cap 1 unit (0.6%), +3 more.')
     expect(lines[2]).toMatch(/missing read_products and read_inventory/)
   })

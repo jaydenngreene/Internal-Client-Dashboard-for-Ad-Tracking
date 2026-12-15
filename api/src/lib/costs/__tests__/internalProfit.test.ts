@@ -28,7 +28,7 @@ describe('internal profit (team only)', () => {
     expect(p.fulfillment).toBe(18)
     expect(p.profit).toBe(p.profitBeforeAgencyFee)
     expect(p.profitBeforeAgencyFee).toBeCloseTo(190 - 47 - 5.9 - 18 - 60, 2)
-    expect(p.coverage).toEqual({ ordersWithLines: 2, unitsCostedPct: 66.7, ordersWithActualFeePct: 33.3 })
+    expect(p.coverage).toMatchObject({ ordersWithLines: 2, unitsCostedPct: 66.7, ordersWithActualFeePct: 33.3 })
   })
 })
 

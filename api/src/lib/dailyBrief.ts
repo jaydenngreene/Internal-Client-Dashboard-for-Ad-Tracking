@@ -12,6 +12,9 @@ import { claimedThisWeek, DiagIssue, evaluateDiagnostics, loadDiagnosticData, mo
 import { limitedCardBlocks, listLimitedCards } from './learningLimited'
 import { addTodos, countOpenTodos, isCarried, listOpenTodos, openTodoBlocks, PRIORITIES, previewTodoBlock, StoredTodo, TodoPriority } from './briefTodos'
 import { asksTurnOff, MAX_OFF_TARGETS, OffTarget, resolveOffTargets } from './todoOff'
+import { getDecisionSourceState, latestEvaluation } from './rulebook/store'
+import { SOURCE_LABEL, type DecisionSource } from './rulebook/source'
+import { BREAK_EVEN_UNKNOWN } from './rulebook/explain'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
@@ -164,6 +167,26 @@ export function chartAdName(name: string, platform: string, adId: string | null,
   return `[OFF] ${name}`
 }
 
+/** The brief's rulebook lines: source, tracking warning, break-even note, stale verdicts. Pure. */
+export function rulebookLines(
+  state: { source: DecisionSource; ratio: number | null } | null,
+  evaluation: { asOf: string; target: { breakEvenKnown?: boolean } | null } | null,
+  today: string
+): { warning: string | null; lines: string[] } {
+  const source: DecisionSource = state?.source ?? 'kado'
+  const lines = [`Decisions use ${SOURCE_LABEL[source]}; ${SOURCE_LABEL[source === 'kado' ? 'meta' : 'kado']} shown beside.`]
+  let warning: string | null = null
+  if (source === 'meta') {
+    const pct = state?.ratio !== null && state?.ratio !== undefined ? `${Math.round(state.ratio * 100)}%` : 'under half'
+    warning = `Tracking check: Kado tracked ${pct} of Meta's purchases over 7 days, so Meta's numbers decide until it's back to 50%.`
+  }
+  if (evaluation?.target && evaluation.target.breakEvenKnown === false) lines.push(BREAK_EVEN_UNKNOWN)
+  if (!evaluation || evaluation.asOf !== today) {
+    lines.push(`No rulebook verdicts for today yet${evaluation ? ` (last ${evaluation.asOf})` : ''}: no turn off, cut or raise buttons until they run.`)
+  }
+  return { warning, lines }
+}
+
 export async function buildDailyBrief(
   clientId: string,
   input: BriefInput,
@@ -213,6 +236,19 @@ export async function buildDailyBrief(
   if (tracking.length) {
     blocks.push(section(`:warning: *Tracking problem, so read today's numbers with care*\n${tracking.map((t) => `• ${esc(t.message)}`).join('\n')}`))
     text.push('Tracking problem', ...tracking.map((t) => `- ${t.message}`), '')
+  }
+
+  // The one rulebook (2026-12-14): which numbers decided today, the tracking
+  // warning when Kado is missing sales, and the break-even note.
+  const [sourceState, evaluation] = await Promise.all([getDecisionSourceState(clientId), latestEvaluation(clientId)])
+  const rb = rulebookLines(sourceState, evaluation, todayIn('America/New_York'))
+  if (rb.warning) {
+    blocks.push(section(`:warning: *${esc(rb.warning)}*`))
+    text.push(rb.warning, '')
+  }
+  if (rb.lines.length) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: rb.lines.map(esc).join('\n') }] })
+    text.push(...rb.lines, '')
   }
 
   // 2. The numbers. With no costs saved, "profit" is only sales minus ad spend, so it says that.

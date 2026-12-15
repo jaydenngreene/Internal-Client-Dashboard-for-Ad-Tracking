@@ -6,7 +6,6 @@ import {
   cpmJumpIssues,
   DayRow,
   evaluateDiagnostics,
-  fatigueIssues,
   formatIssues,
   hookRateIssues,
   isWarmName,
@@ -75,40 +74,6 @@ describe('windows', () => {
     expect(w.prior7).toEqual({ from: '2026-11-27', to: '2026-12-03' })
     expect(w.last3).toEqual({ from: '2026-12-08', to: '2026-12-10' })
     expect(w.before3).toEqual({ from: '2026-12-01', to: '2026-12-07' })
-  })
-})
-
-describe('fatigue', () => {
-  // CTR 1.0% the 7 days before, 0.6% the last 3 days.
-  const ctrRows = [...days(w.before3.from, w.before3.to, { link_clicks: 100 }), ...days(w.last3.from, w.last3.to, { link_clicks: 60 })]
-
-  it('flags frequency 3+ with link CTR falling 20%+', () => {
-    const issues = fatigueIssues(ctrRows, [status({ frequency_7d: 3.4 })], TODAY, ecom)
-    expect(issues).toHaveLength(1)
-    expect(issues[0]).toMatchObject({ rule: 'fatigue', key: 'adset:s1' })
-    expect(issues[0].detail).toContain('3.4 times')
-    expect(issues[0].detail).toContain('1.00% to 0.60%')
-  })
-
-  it('needs frequency 3+', () => {
-    expect(fatigueIssues(ctrRows, [status({ frequency_7d: 2.9 })], TODAY, ecom)).toHaveLength(0)
-  })
-
-  it('needs CTR to fall at least 20%', () => {
-    const flat = [...days(w.before3.from, w.before3.to, { link_clicks: 100 }), ...days(w.last3.from, w.last3.to, { link_clicks: 85 })]
-    expect(fatigueIssues(flat, [status({ frequency_7d: 4 })], TODAY, ecom)).toHaveLength(0)
-  })
-
-  it('needs enough impressions', () => {
-    const thin = ctrRows.map((r) => ({ ...r, impressions: 200, link_clicks: r.link_clicks! / 50 }))
-    expect(fatigueIssues(thin, [status({ frequency_7d: 4 })], TODAY, ecom)).toHaveLength(0)
-  })
-
-  it('campaign level, but not again when its ad set already fired', () => {
-    const st = [status({ frequency_7d: 3.5 }), status({ level: 'campaign', entity_id: 'c1', name: 'Prospecting', frequency_7d: 3.2 })]
-    expect(fatigueIssues(ctrRows, st, TODAY, ecom).map((i) => i.key)).toEqual(['adset:s1'])
-    const campOnly = [status({ frequency_7d: 2 }), status({ level: 'campaign', entity_id: 'c1', name: 'Prospecting', frequency_7d: 3.2 })]
-    expect(fatigueIssues(ctrRows, campOnly, TODAY, ecom).map((i) => i.key)).toEqual(['campaign:c1'])
   })
 })
 

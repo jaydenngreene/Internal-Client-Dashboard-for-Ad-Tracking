@@ -1,6 +1,5 @@
 import { EntityPerf, revenueOf, roasOf, cpaOf, salesOf } from './performance'
-import { formatPurchases } from '../metrics/roas'
-import { RULES, type BudgetVerdict, type PairVerdict } from './rules'
+
 import type { ClientTarget } from './targets'
 
 // The "why" on every card: raise, cut, shift, pause and tired ad. One short
@@ -55,33 +54,6 @@ export function statLines(e: CardEvidence, target: ClientTarget): string[] {
   return lines
 }
 
-const now = (daily: number | null) => (daily !== null ? ` Current budget $${daily.toFixed(2)}/day.` : '')
-
-export function raiseReason(e: CardEvidence, v: BudgetVerdict, target: ClientTarget, currentDaily: number | null): string {
-  const pct = Math.round(v.step * 100)
-  const r3 = e.last3 && e.last3.spend > 0 ? roasOf(e.last3) : null
-  const lead = v.early
-    ? `Early winner: 7 days well over target, 14 days not there yet. Raise ${pct}%.`
-    : v.pace === 'slow'
-      ? `Over target on 14 and 7 days, last 3 slowed to ${x(r3)}. Raise ${pct}% only.`
-      : v.pace === 'unknown'
-        ? `Over target on 14 and 7 days, too little spend in the last 3 to judge. Raise ${pct}%.`
-        : `Over target on 14, 7 and 3 days. Raise ${pct}%.`
-  return [`${e.name}: ${lead}${now(currentDaily)}`, ...statLines(e, target)].join('\n')
-}
-
-/** Which bar it misses, so nobody wonders about the 2.50 hold rule. */
-const keepRead = (recentRoas: number, target: ClientTarget) =>
-  target.breakEvenRoas !== null && recentRoas >= RULES.keepRoas ? `under break-even (${x(target.breakEvenRoas)})` : `under ${RULES.keepRoas.toFixed(2)}x`
-
-export function pauseReason(e: CardEvidence, v: { recentRoas: number }, target: ClientTarget): string {
-  const expected = target.targetCpa !== null && target.targetCpa > 0 ? e.long.spend / target.targetCpa : null
-  const lead =
-    `Well under target on 14 and 7 days, and ${keepRead(v.recentRoas, target)}.` +
-    (expected !== null ? ` $${e.long.spend.toFixed(0)} spent, ${formatPurchases(salesOf(e.long))} vs ${expected.toFixed(0)} at target.` : '')
-  return [`${e.name}: ${lead}`, ...statLines(e, target)].join('\n')
-}
-
 type Trend = { recentShort: number | null; priorShort: number | null; recentLong: number | null; priorLong: number | null; triggered?: boolean }
 const TREND: Record<string, { label: string; f: (n: number) => string }> = {
   roas: { label: 'ROAS', f: (n) => `${n.toFixed(2)}x` },
@@ -106,20 +78,3 @@ export function fatigueReason(
   return [`${name}: ${lead}`, ...(e && target ? statLines(e, target) : [])].join('\n')
 }
 
-export function cutReason(e: CardEvidence, v: BudgetVerdict, target: ClientTarget, currentDaily: number | null): string {
-  const lead = `Well under target on 14 and 7 days, and ${keepRead(v.recentRoas, target)}. Cut ${Math.round(v.step * 100)}%.`
-  return [`${e.name}: ${lead}${now(currentDaily)}`, ...statLines(e, target)].join('\n')
-}
-
-/** Ad set A is slipping while ad set B climbs on less spend. */
-export function pairReason(a: CardEvidence, b: CardEvidence, v: PairVerdict, target: ClientTarget): string {
-  return [
-    `${a.name} is slipping while ${b.name} is climbing on less spend. Cut ${a.name} ${Math.round(v.fromStep * 100)}%, raise ${b.name} ${Math.round(v.toStep * 100)}%.`,
-    '',
-    `${a.name} (slipping)`,
-    ...statLines(a, target),
-    '',
-    `${b.name} (climbing)`,
-    ...statLines(b, target),
-  ].join('\n')
-}

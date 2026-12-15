@@ -9,6 +9,8 @@ import { DIAG, isKadoTestCampaign } from './diagnosticAlerts'
 import { addDays, todayIn } from './recommendations/performance'
 import { targetsWarmAudience } from '../jobs/adCosts/facebook'
 import { BUDGET_STEPS } from './recActions'
+import { getTodaysVerdictsFor, type SavedVerdict } from './rulebook/store'
+import { verdictRuleLine, verdictSourceLine } from './rulebook/cards'
 
 // Learning Limited cards (2026-12-14, Jayden). An active Meta ad set that has
 // been Learning Limited for 3+ days gets a card under Decide in the morning
@@ -196,13 +198,29 @@ export async function listLimitedCards(clientId: string, limit = 3): Promise<{ a
   const sets = (await load(clientId, null)).slice(0, limit)
   if (!sets.length) return []
   const target = await getClientTarget(clientId)
-  return sets.map((adset) => ({ adset, suggestion: suggestFix(adset, target) }))
+  const out: { adset: LimitedAdset; suggestion: Suggestion }[] = []
+  for (const adset of sets) out.push({ adset, suggestion: withVerdict(suggestFix(adset, target), await getTodaysVerdictsFor(clientId, adset.adsetId)) })
+  return out
+}
+
+/**
+ * The raise follows today's rulebook verdict (2026-12-14): only an ad set the
+ * rulebook says to raise gets "Raise" as Kado's pick, with the rule's line.
+ * When the rulebook says no (hold, cooldown, wait, learning), combine is the
+ * pick and the card says why.
+ */
+export function withVerdict(s: Suggestion, verdicts: SavedVerdict[]): Suggestion {
+  const raise = verdicts.find((v) => v.action === 'raise')
+  if (raise) return { fix: 'raise', why: `${verdictRuleLine(raise)}\n${verdictSourceLine(raise)}` }
+  if (s.fix !== 'raise') return s
+  const no = verdicts.find((v) => ['hold', 'cooldown', 'wait', 'learning', 'cut', 'pause', 'rollback'].includes(v.action))
+  return { fix: 'combine', why: no ? `No raise today: ${verdictRuleLine(no)} Combining pools its conversions with another ad set's without spending more.` : s.why }
 }
 
 async function one(clientId: string, adsetId: string): Promise<{ adset: LimitedAdset; suggestion: Suggestion } | null> {
   const [adset] = await load(clientId, adsetId)
   if (!adset) return null
-  return { adset, suggestion: suggestFix(adset, await getClientTarget(clientId)) }
+  return { adset, suggestion: withVerdict(suggestFix(adset, await getClientTarget(clientId)), await getTodaysVerdictsFor(clientId, adsetId)) }
 }
 
 interface Meta { config: Record<string, string>; token: string; account: string }

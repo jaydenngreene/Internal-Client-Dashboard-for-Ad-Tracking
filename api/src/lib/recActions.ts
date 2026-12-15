@@ -8,7 +8,7 @@ import { offerBlocks, offerFor, testCpa, VariationOffer } from './creativeTestin
 import { adEvidence } from './recommendations/adEvidence'
 import { fatigueReason } from './recommendations/budgetCard'
 import { roasOf } from './recommendations/performance'
-import { isKeeper } from './recommendations/rules'
+import { getVerdicts } from './rulebook/store'
 import { getClientTarget } from './recommendations/targets'
 
 // Kado recommendations you can act on from Slack (2026-12-11). The daily
@@ -446,17 +446,17 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
   )
   const { rows: b } = await db.query(
     `SELECT * FROM budget_reallocation_suggestions
-     WHERE client_id = $1 AND status = 'pending' AND kind IN ('increase', 'decrease', 'pair') AND platform = 'facebook_ads'
+     WHERE client_id = $1 AND status = 'pending' AND kind IN ('increase', 'decrease', 'rollback', 'pair') AND platform = 'facebook_ads'
        AND COALESCE(to_parent_name, from_parent_name, to_campaign_name, from_campaign_name, '') !~* '^TEST_'
      ORDER BY kind = 'pair' DESC, kind = 'increase' DESC, confidence = 'high' DESC NULLS LAST, created_at DESC LIMIT $2`,
     [clientId, limit]
   )
-  // An ad still at the keep bar gets a "make new versions" card with no Turn off.
+  // A held ad (today's verdict: ROAS at or above break-even) gets a "make new
+  // versions" card with no Turn off. Every tired ad is offered new versions.
   const target = f.length ? await getClientTarget(clientId) : null
   const evidence = f.length ? await adEvidence(clientId) : null
-  // New versions only for a tired ad that was at target in the 14 days before it
-  // dropped. The flag leaves ROAS out under 3 traced sales, so those don't count.
-  const wasWinning = f.filter((r) => target?.targetRoas && Number(r.trends?.roas?.priorLong ?? 0) >= target.targetRoas)
+  const held = f.length ? new Set((await getVerdicts(clientId, { actions: ['hold'] })).map((v) => v.entityId)) : new Set<string>()
+  const wasWinning = f
   const cpa = wasWinning.length ? await testCpa(clientId, target) : null
   const versions = new Map<string, VariationOffer | null>()
   for (const r of wasWinning) versions.set(r.ad_id, await offerFor(clientId, r.ad_id, r.ad_name ?? r.ad_id, cpa, evidence?.get(r.ad_id)?.spend ?? 0))
@@ -475,7 +475,7 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
         }
       }
       const sd = sideOf(r, r.kind === 'increase' ? 'to' : 'from')
-      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised, step: n(r.step_percent) }
+      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised, step: n(r.step_percent) } // rollback = a cut
     }),
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
     ...f.map((r) => {
@@ -483,11 +483,12 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
       const found = evidence?.get(r.ad_id)?.evidence
       const ev = found ? { ...found, tired: [found.name] } : null
       const weekRoas = num(r.week_roas) ?? (ev ? roasOf(ev.recent) : null)
-      const keep = target !== null && isKeeper(weekRoas, target)
+      const keep = held.has(r.ad_id)
       const name = r.ad_name ?? r.ad_id
+      const rule = typeof r.trends?.rule === 'string' ? (r.trends.rule as string) : null
       return {
         kind: 'f' as const, id: r.id, adName: name, keep, adId: r.ad_id, versions: versions.get(r.ad_id) ?? null,
-        why: fatigueReason(name, r.primary_metric, r.trends?.[r.primary_metric ?? 'ctr'], Number(r.decline_pct), keep ? weekRoas : null, ev, target),
+        why: rule ?? fatigueReason(name, r.primary_metric, r.trends?.[r.primary_metric ?? 'ctr'], Number(r.decline_pct), keep ? weekRoas : null, ev, target),
       }
     }),
   ]

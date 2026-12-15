@@ -26,7 +26,6 @@ import { difference, findByName, fingerprint, parseAsk, SAME_IMAGE } from '../cr
 import { catalogCreativeParams, copiedAdsetParams } from '../creativeTesting/metaBuilder'
 import { compareAdText } from '../creativeTesting/productImages'
 import { isTestAdName, isTestAdsetName } from '../creativeTesting/naming'
-import { isWinningAd } from '../recommendations/rules'
 
 const ad = (o: Record<string, unknown> = {}) => ({
   format: 'big_headline', hook: 'question', awareness: 'problem_aware', concept: 'New hook on the Ali hoodie', on_image_headline: 'Who shook up the world?',
@@ -146,14 +145,7 @@ it('the words read on an image must match the approved copy', () => {
   expect(compareAdText(['The Greatest'], ['The Gratest']).join()).toContain('misspelled')
 })
 
-describe('what counts as winning', () => {
-  const p = (spend: number, revenue: number, sales: number) => ({ spend, tracedRevenue: revenue, tracedSales: sales, blendedRevenue: revenue, blendedSales: sales }) as any
-  it('14 and 7 days decide it; the last 3 days never do', () => {
-    expect(isWinningAd(p(128, 514, 7.8), p(120, 495, 8.3), { targetRoas: 2.83 })).toBe(true)
-    expect(isWinningAd(p(128, 300, 7.8), p(120, 250, 7), { targetRoas: 2.83 })).toBe(false)
-    expect(isWinningAd(p(128, 514, 2), p(120, 495, 2), { targetRoas: 2.83 })).toBe(false) // two sales can be luck
-  })
-})
+// What counts as winning is the rulebook's winner rule now (lib/rulebook/__tests__/winner.test.ts).
 
 describe('saving the versions', () => {
   const two = () => [ad(), ad({ hook: 'stat', on_image_headline: 'Three titles. One conscience.', primary_text: 'Three titles, one stand.' })]

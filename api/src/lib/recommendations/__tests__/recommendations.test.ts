@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildEntities, applyBlend, SpendRow, RevenueRow, EntityPerf, roasOf } from '../performance'
 import { breakEvenRoas, ClientTarget } from '../targets'
-import { shouldPause, budgetVerdict, isKeeper, raisePace, outcomeVerdict } from '../rules'
+import { outcomeVerdict } from '../rules'
 
 const spend = (o: Partial<SpendRow>): SpendRow => ({
   platform: 'facebook_ads',
@@ -136,100 +136,8 @@ const entity = (spendAmt: number, revenue: number, sales: number): EntityPerf =>
   blendedSales: sales,
 })
 
-describe('shouldPause', () => {
-  it('flags an ad below target on both windows with enough spend', () => {
-    expect(shouldPause(entity(200, 150, 2.5), entity(100, 60, 1), target, 90)).not.toBeNull()
-  })
-  it('ignores an ad with too little spend to judge', () => {
-    expect(shouldPause(entity(40, 0, 0), entity(30, 0, 0), target, 90)).toBeNull()
-  })
-  it('ignores an ad that recovered in the last 7 days', () => {
-    expect(shouldPause(entity(200, 250, 3), entity(100, 220, 3), target, 90)).toBeNull()
-  })
-  it('ignores an ad that is above target', () => {
-    expect(shouldPause(entity(200, 500, 8), entity(100, 260, 4), target, 90)).toBeNull()
-  })
-})
-
-describe('budgetVerdict', () => {
-  it('scales a winner with stable CPA', () => {
-    const v = budgetVerdict(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90)
-    expect(v?.action).toBe('increase')
-    expect(v?.step).toBe(0.2)
-  })
-  it('does not scale when recent CPA is drifting up (saturating)', () => {
-    expect(budgetVerdict(entity(1000, 3200, 20), entity(500, 1200, 7), target, 90)).toBeNull()
-  })
-  it('does not scale on too few sales', () => {
-    expect(budgetVerdict(entity(100, 400, 2), entity(50, 200, 1), target, 90)).toBeNull()
-  })
-  it('cuts a loser with enough spend', () => {
-    expect(budgetVerdict(entity(500, 400, 5), entity(250, 180, 2), target, 90)?.action).toBe('decrease')
-  })
-})
-
-describe('3-day brake on raises', () => {
-  // Target 2x / $30 CPA. A clear winner: 3.2x over 14 days, 3x over 7.
-  const win = (last3?: EntityPerf) => budgetVerdict(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90, last3)
-  it('full raise when the last 3 days are on target', () => {
-    expect(win(entity(200, 500, 7))).toMatchObject({ action: 'increase', step: 0.2, pace: 'on' })
-  })
-  it('10% only when they slowed but are at least half of target', () => {
-    expect(win(entity(200, 300, 4))).toMatchObject({ action: 'increase', step: 0.1, pace: 'slow' })
-    expect(win(entity(200, 200, 3))?.pace).toBe('slow') // exactly half
-  })
-  it('waits on a winner with no sales in 3 days, and never turns that into a cut or pause', () => {
-    const dead = entity(200, 0, 0)
-    expect(win(dead)).toBeNull()
-    expect(raisePace(dead, target, 90)).toBe('wait')
-    expect(shouldPause(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90)).toBeNull()
-  })
-  it('ignores the 3 days when they have too little spend to judge', () => {
-    expect(win(entity(80, 0, 0))).toMatchObject({ step: 0.2, pace: 'unknown' }) // under 3 x $30
-    expect(win()).toMatchObject({ step: 0.2, pace: 'unknown' })
-  })
-  it('does not make a raise out of 3 hot days', () => {
-    expect(budgetVerdict(entity(1000, 2100, 20), entity(500, 1050, 10), target, 90, entity(200, 1500, 9))).toBeNull()
-  })
-})
-
-describe('early winner', () => {
-  // Target 2x / $30 CPA. 14 days at 1.9x, last 7 at 2.8x.
-  const early = (last3?: EntityPerf, recent = entity(500, 1400, 12)) => budgetVerdict(entity(1000, 1900, 18), recent, target, 90, last3)
-  it('a strong 7 days gets 10% even when the 14 days are not there yet', () => {
-    expect(early(entity(200, 450, 5))).toMatchObject({ action: 'increase', step: 0.1, early: true })
-    expect(early()).toMatchObject({ step: 0.1, early: true, pace: 'unknown' })
-  })
-  it('waits if the last 3 days are under target at all', () => {
-    expect(early(entity(200, 380, 4))).toBeNull()
-    expect(early(entity(200, 0, 0))).toBeNull()
-  })
-  it('needs 5+ sales and 1.2x target over 7 days', () => {
-    expect(early(undefined, entity(100, 300, 4))).toBeNull()
-    expect(early(undefined, entity(500, 1150, 12))).toBeNull()
-  })
-  it('a proven winner is not called early', () => {
-    expect(budgetVerdict(entity(1000, 3200, 20), entity(500, 1500, 10), target, 90)?.early).toBeUndefined()
-  })
-})
-
-describe('keep bar (2.50x over 7 days is never paused or cut)', () => {
-  // BlackB4U, 2026-12-12: 7.38x target, Howard_Hoodie 3.19x over 14 days and 2.94x over 7.
-  const high: ClientTarget = { ...target, targetRoas: 7.38, targetCpa: 16.45, source: 'real_30d', breakEvenRoas: null }
-  it('leaves a 2.94x ad and a 2.98x ad set alone under a 7.38x target', () => {
-    expect(shouldPause(entity(434, 1385, 14.1), entity(233, 685, 7), high, 90)).toBeNull()
-    expect(budgetVerdict(entity(670, 2452, 20.5), entity(332, 989, 9), high, 90)).toBeNull()
-  })
-  it('still flags one under the bar', () => {
-    expect(shouldPause(entity(434, 1000, 10), entity(233, 560, 5), high, 90)).not.toBeNull()
-    expect(budgetVerdict(entity(670, 1500, 12), entity(332, 800, 6), high, 90)?.action).toBe('decrease')
-  })
-  it('does not protect an ad under break-even', () => {
-    expect(isKeeper(2.5, { breakEvenRoas: null })).toBe(true)
-    expect(isKeeper(2.6, { breakEvenRoas: 3 })).toBe(false)
-    expect(isKeeper(null, { breakEvenRoas: null })).toBe(false)
-  })
-})
+// shouldPause, budgetVerdict, the 3-day brake, early winners and the keep bar
+// moved to the one rulebook (lib/rulebook/__tests__), 2026-12-14.
 
 describe('outcomeVerdict', () => {
   it('classifies beyond a noise threshold', () => {

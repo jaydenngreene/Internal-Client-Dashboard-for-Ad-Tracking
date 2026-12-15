@@ -7,20 +7,108 @@ import { DateWindow } from './windows'
 // line items after discounts, without tax, shipping or gift card sales, less
 // refunded items. Stored per purchase (migration 127) next to the old revenue.
 //
-// METRICS_REVENUE_BASIS picks which one every report sums:
+// METRICS_REVENUE_BASIS asks for the basis every report sums:
 //   unset / "total_price"  -> purchases.revenue (the old number, default)
-//   "net_sales"            -> purchases.net_sales, falling back to revenue for
-//                             orders without a breakdown (Stripe, imports, ...)
-// It stays off until the old vs new numbers are checked per client.
+//   "net_sales"            -> purchases.net_sales
+// Net sales covers every past date at once (no start date), so every month
+// compares on the same basis. It is never mixed with revenue (no COALESCE):
+// one basis per process at a time.
+//
+// The guard: net_sales only takes effect when every in-scope purchase has
+// net_sales (coverage 0, checked at startup and hourly). Until then the
+// effective basis stays total_price, the app logs loudly, and /health and
+// /agents/health show revenueBasisRequested / Effective / Uncovered.
+//
+// In scope = every purchase. Covered = net_sales is set, and a non-Shopify
+// purchase also has revenue_basis 'processor_amount' (its processor's amount
+// accepted as net sales). Shopify webhooks write net_sales on new orders and
+// other processors write processor_amount, so coverage stays 0 once the
+// backfill has run (npm run backfill --workspace api -- net-sales).
 //
 // The since-GCG agency card is the one exception: it stays on ShopifyQL
 // gross_sales (jobs/shopifyAnalytics), whatever this flag says.
 
 export type RevenueBasis = 'total_price' | 'net_sales'
 
-export function revenueBasis(env: NodeJS.ProcessEnv = process.env): RevenueBasis {
+/** What the env asks for. Reports use revenueBasis() (the effective one). */
+export function requestedRevenueBasis(env: NodeJS.ProcessEnv = process.env): RevenueBasis {
   const v = (env.METRICS_REVENUE_BASIS ?? '').trim().toLowerCase()
   return v === 'net_sales' || v === 'net' ? 'net_sales' : 'total_price'
+}
+
+/** Purchases not on net sales yet. 0 = net_sales may take effect. */
+export const UNCOVERED_SQL = `(p.net_sales IS NULL OR (p.processor IS DISTINCT FROM 'shopify' AND p.revenue_basis <> 'processor_amount'))`
+
+export interface RevenueBasisStatus {
+  revenueBasisRequested: RevenueBasis
+  revenueBasisEffective: RevenueBasis
+  /** In-scope purchases without net sales; null = not checked (flag off) or check failed. */
+  revenueBasisUncovered: number | null
+  revenueBasisCheckedAt: string | null
+  revenueBasisError: string | null
+}
+
+let status: RevenueBasisStatus = {
+  revenueBasisRequested: 'total_price',
+  revenueBasisEffective: 'total_price',
+  revenueBasisUncovered: null,
+  revenueBasisCheckedAt: null,
+  revenueBasisError: null,
+}
+
+/** The basis every report uses right now. total_price until the guard passes. */
+export function revenueBasis(): RevenueBasis {
+  return status.revenueBasisEffective
+}
+
+export function revenueBasisStatus(): RevenueBasisStatus {
+  return { ...status }
+}
+
+/** Pure: the guard's decision. */
+export function decideRevenueBasis(requested: RevenueBasis, uncovered: number | null): RevenueBasis {
+  return requested === 'net_sales' && uncovered === 0 ? 'net_sales' : 'total_price'
+}
+
+export async function countUncoveredPurchases(): Promise<number> {
+  const { rows } = await db.query<{ n: string }>(`SELECT COUNT(*) AS n FROM purchases p WHERE ${UNCOVERED_SQL}`)
+  return parseInt(rows[0]?.n ?? '0', 10)
+}
+
+/** Re-checks coverage and sets the effective basis. Never throws. */
+export async function checkRevenueBasis(env: NodeJS.ProcessEnv = process.env): Promise<RevenueBasisStatus> {
+  const requested = requestedRevenueBasis(env)
+  const now = new Date().toISOString()
+  if (requested !== 'net_sales') {
+    status = { revenueBasisRequested: requested, revenueBasisEffective: 'total_price', revenueBasisUncovered: null, revenueBasisCheckedAt: now, revenueBasisError: null }
+    return revenueBasisStatus()
+  }
+  let uncovered: number | null = null
+  let error: string | null = null
+  try {
+    uncovered = await countUncoveredPurchases()
+  } catch (err) {
+    error = err instanceof Error ? err.message.slice(0, 200) : 'coverage check failed'
+  }
+  const effective = decideRevenueBasis(requested, uncovered)
+  if (effective !== 'net_sales') {
+    console.error(
+      `[revenue-basis] METRICS_REVENUE_BASIS=net_sales is set but NOT in effect: ` +
+        (error ? `coverage check failed (${error})` : `${uncovered} purchase(s) have no net sales`) +
+        `. Reports stay on total_price. Run: npm run backfill --workspace api -- net-sales --write, then --coverage.`
+    )
+  }
+  status = { revenueBasisRequested: requested, revenueBasisEffective: effective, revenueBasisUncovered: uncovered, revenueBasisCheckedAt: now, revenueBasisError: error }
+  return revenueBasisStatus()
+}
+
+let timer: NodeJS.Timeout | null = null
+/** Startup + hourly. The result is cached in memory between checks. */
+export function startRevenueBasisGuard(): void {
+  void checkRevenueBasis()
+  if (timer) return
+  timer = setInterval(() => void checkRevenueBasis(), 60 * 60 * 1000)
+  timer.unref?.()
 }
 
 /**
@@ -30,7 +118,7 @@ export function revenueBasis(env: NodeJS.ProcessEnv = process.env): RevenueBasis
  */
 export function revenueSql(alias = '', basis: RevenueBasis = revenueBasis()): string {
   const a = alias ? `${alias}.` : ''
-  return basis === 'net_sales' ? `COALESCE(${a}net_sales, ${a}revenue)` : `${a}revenue`
+  return basis === 'net_sales' ? `${a}net_sales` : `${a}revenue`
 }
 
 // ---------------------------------------------------------------- Shopify math

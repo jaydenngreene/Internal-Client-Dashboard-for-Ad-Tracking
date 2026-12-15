@@ -62,6 +62,7 @@ import { authenticate } from './lib/auth'
 import { requireOwnership } from './lib/ownership'
 import { startScheduledJobs } from './lib/scheduler'
 import { assertDbTimezone } from './db'
+import { revenueBasisStatus, startRevenueBasisGuard } from './lib/metrics/storeRevenue'
 import { logAction } from './lib/auditLog'
 
 dotenv.config({ path: path.join(__dirname, '../../../.env') })
@@ -160,7 +161,7 @@ process.on('uncaughtException', (err) => Sentry.captureException(err))
 
 app.get('/health', async () => {
   const tz = await assertDbTimezone()
-  return { status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null, dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok }
+  return { status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null, dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus() }
 })
 
 // Pixel-facing routes — called via fetch/sendBeacon from arbitrary client
@@ -296,6 +297,8 @@ const start = async () => {
     await app.listen({ port, host: '0.0.0.0' })
     console.log(`API running on port ${port}`)
     await assertDbTimezone()
+    // Net sales only takes effect once every purchase has it (startup + hourly).
+    startRevenueBasisGuard()
     // Ad-cost sync, LTV refresh, and audience sync only ever run while this
     // process is alive — there's no OS-level cron here. In production that means
     // this API needs to run on something that stays up continuously (a VPS,

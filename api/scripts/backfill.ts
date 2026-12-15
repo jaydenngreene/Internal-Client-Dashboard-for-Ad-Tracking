@@ -5,16 +5,25 @@
 //   npm run backfill --workspace api -- meta [--days 180] [--client <id>] [--write]
 //   npm run backfill --workspace api -- decisions [--days 180] [--client <id>] [--write]
 //   npm run backfill --workspace api -- klaviyo [--days 90] [--client <id>] [--write]
-//   npm run backfill --workspace api -- net-sales [--days 400] [--client <id>] [--write]
+//   npm run backfill --workspace api -- net-sales [--days N] [--client <id>] [--write]
+//   npm run backfill --workspace api -- net-sales --coverage   (read-only; target 0)
 //
 // meta:      Meta 7-day click + 1-day view re-pull (dry run: account totals, new vs stored).
 // decisions: decision attribution (last paid click within 7 days) per purchase.
 // klaviyo:   Klaviyo by ET day per campaign message, plus a one-campaign reconcile.
-// net-sales: Shopify net sales per order (Admin GraphQL query only).
+// net-sales: Shopify net sales per order (Admin GraphQL query only), all history
+//            by default; non-Shopify and demo rows get processor_amount.
+//            --coverage prints purchases still without net sales.
 import { db } from '../src/db'
 import { enforceReadOnly, parseBackfillArgs, redact } from '../src/lib/backfills/common'
+import { backfillKlaviyoDaily } from '../src/lib/backfills/klaviyoDaily'
+import { previewMetaRepull, runMetaRepull } from '../src/lib/backfills/metaAttribution'
+import * as nets from '../src/lib/backfills/shopifyNetSales'
+import { recomputeDecisionAttribution } from '../src/lib/decisionAttribution'
 
-const DEFAULT_DAYS: Record<string, number> = { meta: 180, decisions: 180, klaviyo: 90, 'net-sales': 400 }
+const { coverageReport } = nets
+
+const DEFAULT_DAYS: Record<string, number> = { meta: 180, decisions: 180, klaviyo: 90, 'net-sales': 0 }
 
 async function main(): Promise<number> {
   const [kind, ...rest] = process.argv.slice(2)
@@ -24,23 +33,28 @@ async function main(): Promise<number> {
   }
   const args = parseBackfillArgs(rest, DEFAULT_DAYS[kind])
   if (!args.write) enforceReadOnly(db)
-  console.log(`${kind}: ${args.write ? 'WRITE' : 'dry run (nothing is written; pass --write to save)'}, ${args.days} days${args.clientId ? `, client ${args.clientId}` : ''}`)
+  console.log(`${kind}${args.coverage ? ' --coverage' : ''}: ${args.write ? 'WRITE' : 'dry run (nothing is written; pass --write to save)'}, ${args.days || 'all'} days${args.clientId ? `, client ${args.clientId}` : ''}`)
 
   if (kind === 'meta') {
-    const { previewMetaRepull, runMetaRepull } = await import('../src/lib/backfills/metaAttribution')
     console.table(await previewMetaRepull(args.days, args.clientId))
     if (args.write) console.log(`re-pulled ${await runMetaRepull(args.days, args.clientId)} ad-day row(s)`)
   } else if (kind === 'decisions') {
-    const { recomputeDecisionAttribution } = await import('../src/lib/decisionAttribution')
     console.log(await recomputeDecisionAttribution({ days: args.days, dryRun: !args.write, clientId: args.clientId ?? undefined }))
   } else if (kind === 'klaviyo') {
-    const { backfillKlaviyoDaily } = await import('../src/lib/backfills/klaviyoDaily')
     for (const s of await backfillKlaviyoDaily(args)) console.log(JSON.stringify(s))
   } else {
-    const { backfillShopifyNetSales } = await import('../src/lib/backfills/shopifyNetSales')
-    console.table(await backfillShopifyNetSales(args))
+    if (args.coverage) return printCoverage(await nets.netSalesCoverage(args.clientId))
+    console.table(await nets.backfillShopifyNetSales(args))
+    console.log(`non-Shopify / demo purchases ${args.write ? 'marked' : 'to mark'} processor_amount: ${await nets.markProcessorAmounts(args)}`)
+    if (args.write) printCoverage(await nets.netSalesCoverage(args.clientId))
   }
   return 0
+}
+
+function printCoverage(c: Parameters<typeof coverageReport>[0]): number {
+  const r = coverageReport(c)
+  for (const l of r.lines) console.log(l)
+  return r.exitCode
 }
 
 main()

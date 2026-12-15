@@ -1,4 +1,5 @@
 import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
+import { getMetaTimezone } from '../lib/metrics/metaTimezone'
 import { getAccountDecisionTotals } from '../lib/metrics/adStats'
 import { getAdSpend } from '../lib/metrics/spend'
 import { makeWindow } from '../lib/metrics/windows'
@@ -367,7 +368,7 @@ export async function reportRoutes(app: FastifyInstance) {
       const clientId = req.params.id
       const { from, to } = defaultRange(req.query.from, req.query.to)
 
-      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay, decision, adSpend] = await Promise.all([
+      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay, decision, adSpend, metaTz] = await Promise.all([
         getOverviewSummary(clientId, from, to),
         db.query<MarginConfig>(
           `SELECT cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
@@ -421,6 +422,7 @@ export async function reportRoutes(app: FastifyInstance) {
         // attribution; MER on ad spend only (custom costs are not ad spend).
         getAccountDecisionTotals(clientId, makeWindow(from, to)),
         getAdSpend(clientId, makeWindow(from, to)),
+        getMetaTimezone(clientId),
       ])
 
       const {
@@ -487,6 +489,7 @@ export async function reportRoutes(app: FastifyInstance) {
         kadoRevenue: decision.kadoRevenue,
         kadoPurchases: decision.kadoPurchases,
         kadoRoas: adSpend > 0 ? decision.kadoRevenue / adSpend : null,
+        metaTimezoneNote: metaTz.note,
       })
     }
   )

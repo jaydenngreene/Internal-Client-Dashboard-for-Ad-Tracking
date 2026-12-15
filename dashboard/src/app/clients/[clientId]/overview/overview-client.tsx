@@ -58,7 +58,10 @@ type OverviewView = "basic" | "pro";
 // spend (custom costs not included). The dashboard's attribution model numbers
 // stay, labelled "Attributed revenue (model)". Fields are optional so an
 // older API still renders.
-type RoasNames = { kadoRoas?: number | null; kadoRevenue?: number; mer?: number | null; adSpend?: number };
+type RoasNames = { kadoRoas?: number | null; kadoRevenue?: number; mer?: number | null; adSpend?: number; metaTimezoneNote?: string | null };
+
+// A non-Eastern Meta ad account (e.g. "Meta days are Pacific time, orders are Eastern.").
+const withTz = (tip: string, note: string | null | undefined) => (note ? `${tip} ${note}` : tip);
 
 function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads" | "sales" }) {
   const data = report as OverviewReport & RoasNames;
@@ -83,7 +86,7 @@ function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-2 lg:grid-cols-3">
         <KpiTile
           label="Ad Spend"
-          tooltip="Total ad spend across every connected platform in this date range, plus any manually-added custom costs."
+          tooltip={withTz("Total ad spend across every connected platform in this date range, plus any manually-added custom costs.", data.metaTimezoneNote)}
           value={formatCurrency(data.cost)}
           fromDate={data.from}
           color="var(--color-chart-2)"
@@ -115,7 +118,7 @@ function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads
         {showAttributedRoas && (
           <KpiTile
             label="Kado ROAS"
-            tooltip="Revenue Kado traced to an ad (last paid click within 7 days) ÷ ad spend. The number ad decisions use."
+            tooltip={withTz("Revenue Kado traced to an ad (last paid click within 7 days) ÷ ad spend. The number ad decisions use.", data.metaTimezoneNote)}
             value={formatRoas(data.kadoRoas !== undefined ? data.kadoRoas : data.roas)}
             fromDate={data.from}
             color="var(--color-chart-4)"
@@ -127,7 +130,7 @@ function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads
         )}
         <KpiTile
           label="MER"
-          tooltip="All store revenue ÷ ad spend (custom costs not included), counting every sale regardless of attribution."
+          tooltip={withTz("All store revenue ÷ ad spend (custom costs not included), counting every sale regardless of attribution.", data.metaTimezoneNote)}
           value={formatRoas(data.mer !== undefined ? data.mer : data.blendedRoas)}
           fromDate={data.from}
           color="var(--color-chart-1)"

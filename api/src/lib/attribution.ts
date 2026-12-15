@@ -476,13 +476,15 @@ export async function recordPurchase(clientId: string, conv: NormalizedConversio
       conv.source_name ?? null,
       conv.referring_site ?? null,
       phone,
-      money(sales?.netSales),
+      // Non-Shopify: the processor's amount is accepted as net sales
+      // (revenue_basis 'processor_amount'), so net-sales coverage stays 0.
+      sales ? money(sales.netSales) : conv.processor === 'shopify' ? null : revenue,
       money(sales?.grossSales),
       money(sales?.discounts),
       money(sales?.tax),
       money(sales?.shipping),
       sales ? sales.taxesIncluded : null,
-      sales ? 'net_sales' : 'total_price',
+      sales ? 'net_sales' : conv.processor === 'shopify' ? 'total_price' : 'processor_amount',
     ]
   )
   if (purchaseRows.length === 0) return false // duplicate (webhook retry)

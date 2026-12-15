@@ -69,3 +69,16 @@ describe('whole purchases grep guard', () => {
     expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
   })
 })
+
+describe('health shows the revenue basis guard', () => {
+  it('/health and /agents/health spread revenueBasisStatus()', () => {
+    const lines = sourceLines()
+    for (const file of ['index.ts', 'routes/agents.ts']) {
+      expect(lines.some((l) => l.file === file && /dbTimezoneOk: tz\.ok, \.\.\.revenueBasisStatus\(\)/.test(l.text))).toBe(true)
+    }
+  })
+  it('no COALESCE of net_sales with revenue anywhere', () => {
+    const bad = sourceLines().filter(({ text }) => /COALESCE\([a-z.]*net_sales,\s*[a-z.]*revenue\)/.test(text))
+    expect(bad.map((b) => `${b.file}:${b.line}`)).toEqual([])
+  })
+})

@@ -1,4 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
+import { getMetaTimezone } from '../lib/metrics/metaTimezone'
+import { revenueBasisStatus } from '../lib/metrics/storeRevenue'
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { assertDbTimezone, db } from '../db'
 import { wholePurchases } from '../lib/metrics/roas'
@@ -325,6 +327,7 @@ export async function agentRoutes(app: FastifyInstance) {
       metaSetsError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
     }
 
+    const metaTz = await getMetaTimezone(id)
     const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
       current: p.current,
       previous: p.previous,
@@ -334,6 +337,10 @@ export async function agentRoutes(app: FastifyInstance) {
     return reply.send({
       client: { id, name: client.name, timezone: 'America/New_York' },
       date: day,
+      // Non-ET Meta ad accounts (2026-12-14): Meta's days of spend are in
+      // these zones, orders are ET. Repeat metaTimezoneNote when it isn't null.
+      metaTimezone: metaTz.zones,
+      metaTimezoneNote: metaTz.note,
       // True = no ad spend in the 7 days: Kado won't post a brief for this client.
       skipBrief: !spending,
       notes: [
@@ -412,7 +419,7 @@ export async function agentRoutes(app: FastifyInstance) {
       ),
     ])
     const tz = await assertDbTimezone()
-    return reply.send({ now: new Date().toISOString(), dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, jobs: jobs.rows, clients: clients.rows })
+    return reply.send({ now: new Date().toISOString(), dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus(), jobs: jobs.rows, clients: clients.rows })
   })
 
   // Post to the client's TEAM channel only. There is deliberately no way to

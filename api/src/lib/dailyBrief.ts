@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { getMetaTimezone } from './metrics/metaTimezone'
 import { ROAS_LABEL } from './metrics/roas'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
@@ -414,7 +415,8 @@ export async function buildDailyBrief(
 
   const base = (process.env.DASHBOARD_URL ?? '').trim().replace(/\/+$/, '')
   const link = /^https:\/\//.test(base) ? `<${base}/clients/${clientId}|Open in Kado>` : ''
-  const footer = [decisions ? 'Admins and media buyers can press the buttons' : '', link].filter(Boolean).join('   ·   ')
+  const metaTz = (await getMetaTimezone(clientId)).note // non-ET Meta ad account (2026-12-14)
+  const footer = [metaTz ?? '', decisions ? 'Admins and media buyers can press the buttons' : '', link].filter(Boolean).join('   ·   ')
   if (footer) blocks.push(context(footer))
 
   // Slack takes 50 blocks and the title is one. A huge brief drops the charts

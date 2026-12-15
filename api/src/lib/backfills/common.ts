@@ -8,14 +8,17 @@ export interface BackfillArgs {
   write: boolean
   days: number
   clientId: string | null
+  /** net-sales only: print coverage and exit (read-only). */
+  coverage: boolean
 }
 
 export function parseBackfillArgs(argv: string[], defaultDays: number): BackfillArgs {
-  const args: BackfillArgs = { write: false, days: defaultDays, clientId: null }
+  const args: BackfillArgs = { write: false, days: defaultDays, clientId: null, coverage: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--write') args.write = true
     else if (a === '--dry-run') args.write = false
+    else if (a === '--coverage') args.coverage = true
     else if (a === '--days') {
       const n = Number(argv[++i])
       if (!Number.isInteger(n) || n < 1 || n > 400) throw new Error('--days must be a whole number from 1 to 400')
@@ -28,6 +31,8 @@ export function parseBackfillArgs(argv: string[], defaultDays: number): Backfill
   }
   // --dry-run anywhere wins over --write.
   if (argv.includes('--dry-run')) args.write = false
+  // --coverage only reads.
+  if (args.coverage) args.write = false
   return args
 }
 

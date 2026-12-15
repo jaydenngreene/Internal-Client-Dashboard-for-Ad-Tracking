@@ -1,4 +1,4 @@
-import { addDays, daysBetween } from '../metricsPort'
+import { addDays, daysFrom } from './common'
 import type { RuleContext, RuleEntity, Verdict } from '../types'
 import { cpaMultiple, cpaOver, nums, overFact, verdict } from './common'
 import { holdApplies, holdOutcome } from './hold'
@@ -36,7 +36,7 @@ export function judgeAd(e: RuleEntity, ctx: RuleContext): Verdict | null {
   let out: Verdict | null = null
 
   // 0 purchases after 7 settled days.
-  const settledDaysLive = e.firstSpendDate ? daysBetween(e.firstSpendDate, settledEnd) + 1 : 0
+  const settledDaysLive = e.firstSpendDate ? daysFrom(e.firstSpendDate, settledEnd) + 1 : 0
   if (settledDaysLive >= s.adNoSaleDays && n7.purchases === 0 && cpaMultiple(n7.spend, cpa) >= s.adNoSaleCpaMultiple) {
     out = verdict('ad_no_sales', 'turn_off', e, ctx, [{ label: '7-day', stats: w7, keys: ['spend', 'purchases'] }], [
       { key: 'spendCpaMultiple', label: 'spend vs target CPA', value: cpaMultiple(n7.spend, cpa), unit: 'multiple' },

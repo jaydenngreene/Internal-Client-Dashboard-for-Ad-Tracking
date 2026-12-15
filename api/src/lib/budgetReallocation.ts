@@ -1,7 +1,7 @@
 import { handledBudgetIds } from './handled'
 import { db } from '../db'
 import { cardText, factValue } from './rulebook/cards'
-import { etToday } from './rulebook/metricsPort'
+import { etToday } from './metrics/etDate'
 import { getVerdicts, latestEvaluation, recordStaleVerdicts, requireTodaysVerdicts, type SavedVerdict } from './rulebook/store'
 
 // Budget cards (rebuilt on the one rulebook, 2026-12-14). This no longer

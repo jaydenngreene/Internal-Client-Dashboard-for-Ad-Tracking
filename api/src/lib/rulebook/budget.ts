@@ -1,7 +1,7 @@
 import { atLeast, EffectiveRole } from '../access'
 import { RULE_DEFAULTS, RuleSettings } from './defaults'
 import { NO_AD_BUDGET } from './explain'
-import type { EtDate } from './metricsPort'
+import type { EtDate } from '../metrics/etDate'
 
 // Client budget math (spec 2026-12-14). Pure. The monthly ad budget
 // (clients.monthly_budget_target) sets the headroom, and headroom drives how

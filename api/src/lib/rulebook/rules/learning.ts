@@ -1,5 +1,5 @@
 import type { RuleContext, RuleEntity, Verdict } from '../types'
-import { cpaMultiple, daysBetween, nums, verdict } from './common'
+import { cpaMultiple, daysFrom, nums, verdict } from './common'
 
 // Learning (spec 2026-12-14): no verdict within 3 days of launch or a
 // significant edit, or while Meta shows Learning. The one exception: 0
@@ -15,7 +15,7 @@ export interface LearningState {
 
 export function learningState(e: RuleEntity, ctx: RuleContext): LearningState {
   const s = ctx.settings
-  const recent = (d: string | null) => d !== null && daysBetween(d, ctx.today) < s.learningDays
+  const recent = (d: string | null) => d !== null && daysFrom(d, ctx.today) < s.learningDays
   const why: LearningState['why'] = recent(e.firstSpendDate) ? 'launch' : recent(e.lastSignificantEdit) ? 'edit' : e.learning ? 'meta' : null
   if (!why) return { learning: false, why: null, noSales: false }
   const n = nums(e.windows.settled7, ctx)
@@ -37,6 +37,6 @@ export function learningVerdict(e: RuleEntity, ctx: RuleContext): Verdict | null
     return verdict('learning_no_sales', action, e, ctx, w, extra)
   }
   const since = st.why === 'launch' ? e.firstSpendDate : st.why === 'edit' ? e.lastSignificantEdit : null
-  const days = since ? [{ key: 'daysSince', label: st.why === 'launch' ? 'days since launch' : 'days since edit', value: daysBetween(since, ctx.today), unit: 'days' as const }] : []
+  const days = since ? [{ key: 'daysSince', label: st.why === 'launch' ? 'days since launch' : 'days since edit', value: daysFrom(since, ctx.today), unit: 'days' as const }] : []
   return verdict('learning', 'learning', e, ctx, w, [...days, ...extra])
 }

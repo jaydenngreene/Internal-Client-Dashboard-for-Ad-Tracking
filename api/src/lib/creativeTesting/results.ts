@@ -10,8 +10,8 @@ import { getPlan, getSettings, judgeAll, listConcepts, testingContext } from './
 import { CONVERSION_WORD } from './businessType'
 import { postLateSales, type LateSale } from '../ctrev'
 import { getDecisionSourceState } from '../rulebook/store'
-import { getDailyAdRows } from '../rulebook/fallback'
-import { addDays } from '../rulebook/metricsPort'
+import { getDailyAdRows } from '../metrics/adStats'
+import { addDays } from '../metrics/etDate'
 import { SOURCE_SHORT, type DecisionSource } from '../rulebook/source'
 
 // Creative test results (2026-12-11). Every morning Kado judges each launched

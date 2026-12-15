@@ -1,7 +1,7 @@
 import { isTestCampaign, type RuleSettings } from './defaults'
-import { addDays } from './metricsPort'
-import type { EtDate } from './metricsPort'
-import type { DailyAdRow, LearningInfo } from './fallback'
+import { addDays, type EtDate } from '../metrics/etDate'
+import type { DailyAdRow } from '../metrics/adStats'
+import type { LearningInfo } from '../metrics/learning'
 import type { DecisionSource } from './source'
 import type { RulebookTarget } from './target'
 import type { BudgetChange, EntityWindows, Level, RuleContext, RuleEntity, Verdict, WindowStats } from './types'
@@ -34,6 +34,8 @@ export interface EvalMeta {
   campaignBudgets: Map<string, number | null>
   /** Meta's 7-day frequency per ad set (meta_delivery_status). */
   adsetFrequency?: Map<string, number>
+  /** Meta's 7-day frequency per ad on the fresh 7-day window (lib/metrics getAdDecisionStats). */
+  adFrequency?: Map<string, number>
 }
 
 export interface BuildInput {
@@ -92,7 +94,7 @@ interface Acc {
   campaignId: string | null
   campaignName: string | null
   adsetId: string | null
-  windows: Record<keyof EntityWindows, WindowStats & { freqImp: number; freqSum: number }>
+  windows: Record<keyof EntityWindows, WindowStats & { freqImp: number; freqSum: number; freqEnd: number | null }>
   firstSpend: EtDate | null
   lastSpend: EtDate | null
 }
@@ -123,7 +125,7 @@ export function buildEntities(i: BuildInput): Entities {
         campaignId,
         campaignName: campaignId ? names.campaign.get(campaignId) ?? null : null,
         adsetId: level === 'campaign' ? null : r.adsetId,
-        windows: Object.fromEntries(keys.map((w) => [w, { ...emptyStats(), freqImp: 0, freqSum: 0 }])) as Acc['windows'],
+        windows: Object.fromEntries(keys.map((w) => [w, { ...emptyStats(), freqImp: 0, freqSum: 0, freqEnd: null }])) as Acc['windows'],
         firstSpend: null,
         lastSpend: null,
       }
@@ -161,6 +163,8 @@ export function buildEntities(i: BuildInput): Entities {
         x.impressions += r.impressions
         x.linkClicks += r.linkClicks
         x.addToCarts += r.addToCarts
+        // Meta's real 7-day frequency on the window's last day (ad_fatigue_daily).
+        if (a.level === 'ad' && r.date === s.to && r.frequency7d != null) x.freqEnd = r.frequency7d
         if (r.frequency !== null && r.impressions > 0) {
           x.freqImp += r.impressions
           x.freqSum += r.frequency * r.impressions
@@ -189,11 +193,17 @@ export function buildEntities(i: BuildInput): Entities {
     const freqFromMeta = a.level !== 'campaign' && a.adsetId ? i.meta.adsetFrequency?.get(a.adsetId) : a.level === 'adset' ? i.meta.adsetFrequency?.get(a.id) : undefined
     const windows = Object.fromEntries(
       keys.map((w) => {
-        const { freqImp, freqSum, ...rest } = a.windows[w]
+        const { freqImp, freqSum, freqEnd, ...rest } = a.windows[w]
         const weekly = w === 'fresh7' || w === 'settled7' || w === 'prior7'
-        // Meta's own 7-day frequency where Kado has it (today only); else the
+        // Ads: Meta's 7-day frequency from getAdDecisionStats (fresh window),
+        // else ad_fatigue_daily on the window's last day. Ad sets: Meta's
+        // 7-day frequency where Kado has it (today only). Else the
         // impression-weighted daily frequency, a lower bound.
-        const freq = weekly ? (w === 'fresh7' && freqFromMeta !== undefined ? freqFromMeta : freqImp > 0 ? freqSum / freqImp : null) : null
+        const adFreq = a.level === 'ad' ? (w === 'fresh7' ? i.meta.adFrequency?.get(a.id) : undefined) ?? freqEnd ?? undefined : undefined
+        const freq = !weekly ? null
+          : adFreq !== undefined ? adFreq
+          : w === 'fresh7' && freqFromMeta !== undefined ? freqFromMeta
+          : freqImp > 0 ? freqSum / freqImp : null
         return [w, { ...rest, frequency7d: freq }]
       })
     ) as unknown as EntityWindows

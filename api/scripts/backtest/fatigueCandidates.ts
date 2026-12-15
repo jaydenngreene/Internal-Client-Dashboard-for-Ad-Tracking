@@ -3,7 +3,7 @@
  *
  * Same eligible ad-days as scripts/backtest/fatigue.ts: ET morning D, the ad
  * spent on D-1, not in a TEST_ campaign, inside the client's frequency CSV
- * coverage. Latest window L = D-7..D-1. Kado purchases from the fallback SQL.
+ * coverage. Latest window L = D-7..D-1. Kado purchases from lib/metrics getDailyAdRows.
  *
  *   (a) frequency7d(D-1) >= 2.0, link CTR(L) down 20%+ vs D-14..D-8,
  *       2,000+ impressions in L only
@@ -84,10 +84,10 @@ async function main() {
   })
   const ro = await db.query<{ default_transaction_read_only: string }>('SHOW default_transaction_read_only')
   if (ro.rows[0]?.default_transaction_read_only !== 'on') throw new Error('not read only')
-  const { getDailyAdRows } = require('../../src/lib/rulebook/fallback') as typeof import('../../src/lib/rulebook/fallback')
+  const { getDailyAdRows } = require('../../src/lib/metrics/adStats') as typeof import('../../src/lib/metrics/adStats')
   const { RULE_DEFAULTS, isTestCampaign } = require('../../src/lib/rulebook/defaults') as typeof import('../../src/lib/rulebook/defaults')
   const { resolveRulebookTarget } = require('../../src/lib/rulebook/target') as typeof import('../../src/lib/rulebook/target')
-  const { addDays } = require('../../src/lib/rulebook/metricsPort') as typeof import('../../src/lib/rulebook/metricsPort')
+  const { addDays } = require('../../src/lib/metrics/etDate') as typeof import('../../src/lib/metrics/etDate')
   fs.mkdirSync(OUT, { recursive: true })
   const all: Row[] = []
   const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v))

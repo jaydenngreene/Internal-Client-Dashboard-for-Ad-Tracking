@@ -1,9 +1,13 @@
 import { db } from '../../db'
 import { getRuleSettings } from '../../lib/rulebook/settings'
-import { getRulebookTarget } from '../../lib/rulebook/target'
+import { decisionTotalsWithoutTests, getRulebookTarget, getTargetDrift } from '../../lib/rulebook/target'
 import { chooseSource, SOURCE_LABEL } from '../../lib/rulebook/source'
-import { addDays, etToday, getAccountDecisionTotals, settledWindow } from '../../lib/rulebook/metricsPort'
-import { getDailyAdRows, getMetaState } from '../../lib/rulebook/fallback'
+import { addDays, etToday } from '../../lib/metrics/etDate'
+import { settledWindow, windowEndingYesterday } from '../../lib/metrics/windows'
+import { getAdDecisionStats, getDailyAdRows } from '../../lib/metrics/adStats'
+import { getLearningStatus } from '../../lib/metrics/learning'
+import { getAccountRunRate } from '../../lib/metrics/spend'
+import { getLiveMeta } from '../../lib/liveAds'
 import { evaluateDay, type EvalMeta } from '../../lib/rulebook/evaluate'
 import { markEvaluationFailed, markSourceWarned, saveEvaluation, updateDecisionSourceState } from '../../lib/rulebook/store'
 import type { BudgetChange } from '../../lib/rulebook/types'
@@ -17,7 +21,7 @@ import { postColored, SLACK_COLORS } from '../../lib/slackPost'
 // every 5 minutes until 5:30 AM ET, then fails loudly (job_runs failure, no
 // verdicts today, card jobs skip with stale_verdicts).
 
-export const DATA_LABEL = 'Kado tracked = last-paid-click SQL fallback (lib/rulebook/fallback.ts) until lib/metrics lands'
+export const DATA_LABEL = 'Kado tracked = last paid click within 7 days (lib/metrics, decision_attributions)'
 const HISTORY_DAYS = 60
 const RETRY_MS = 5 * 60 * 1000
 
@@ -106,6 +110,32 @@ async function budgetHistory(clientId: string, today: string): Promise<Map<strin
   return out
 }
 
+/** Live ads and ad sets, learning per ad set, campaign budgets and each ad's 7-day frequency, all from lib/metrics. */
+async function metaState(clientId: string, now: Date): Promise<EvalMeta> {
+  const [live, learning, runRate, adsetFreq] = await Promise.all([
+    getLiveMeta(clientId),
+    getLearningStatus(clientId, now),
+    getAccountRunRate(clientId),
+    db.query<{ entity_id: string; frequency_7d: string | null }>(
+      `SELECT entity_id, frequency_7d FROM meta_delivery_status WHERE client_id = $1 AND level = 'adset' AND frequency_7d IS NOT NULL`,
+      [clientId]
+    ),
+  ])
+  // The fatigue rule's frequency: Meta's real 7-day frequency per ad on the
+  // fresh 7-day window (ad_fatigue_daily via getAdDecisionStats).
+  const ads = await getAdDecisionStats(clientId, windowEndingYesterday(7, now), 'ad', { live, learning, platform: 'facebook_ads' })
+  const campaignBudgets = new Map<string, number | null>()
+  for (const o of runRate.byObject) if (o.level === 'campaign') campaignBudgets.set(o.id, o.dailyBudget)
+  return {
+    liveAds: live ? live.ads : null,
+    liveAdsets: live ? live.adsets : null,
+    learning,
+    campaignBudgets,
+    adsetFrequency: new Map(adsetFreq.rows.map((r) => [r.entity_id, Number(r.frequency_7d)])),
+    adFrequency: new Map(ads.filter((a) => a.frequency7d !== null).map((a) => [a.id, a.frequency7d as number])),
+  }
+}
+
 async function firstSpendDates(clientId: string): Promise<Map<string, string>> {
   const { rows } = await db.query<{ id: string; first: string }>(
     `SELECT ad_id AS id, MIN(date)::text AS first FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND spend > 0 AND ad_id IS NOT NULL GROUP BY ad_id
@@ -122,21 +152,18 @@ export async function evaluateClient(clientId: string, now: Date = new Date()) {
   const today = etToday(now)
   const settings = await getRuleSettings(clientId)
   const checkWindow = settledWindow(settings.trackingCheckDays, now)
-  const [target, check, rows, metaState, freq, changes, first, niche] = await Promise.all([
+  const [target, check, rows, meta, changes, first, niche] = await Promise.all([
     getRulebookTarget(clientId, { settings, now }),
-    getAccountDecisionTotals(clientId, checkWindow),
+    decisionTotalsWithoutTests(clientId, checkWindow),
     getDailyAdRows(clientId, addDays(today, -HISTORY_DAYS), addDays(today, -1)),
-    getMetaState(clientId),
-    db.query<{ entity_id: string; frequency_7d: string | null }>(
-      `SELECT entity_id, frequency_7d FROM meta_delivery_status WHERE client_id = $1 AND level = 'adset' AND frequency_7d IS NOT NULL`,
-      [clientId]
-    ),
+    metaState(clientId, now),
     budgetHistory(clientId, today),
     firstSpendDates(clientId),
     db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [clientId]),
   ])
   const choice = chooseSource(check, settings)
-  const meta: EvalMeta = { ...metaState, adsetFrequency: new Map(freq.rows.map((r) => [r.entity_id, Number(r.frequency_7d)])) }
+  // Target drift: the real 30-day target fell 15%+ in 60 days (the brief warns).
+  target.drift = await getTargetDrift(clientId, target, { settings, now }).catch(() => null)
   const { verdicts } = evaluateDay({
     today,
     now,

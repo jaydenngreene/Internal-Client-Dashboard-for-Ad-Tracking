@@ -1,6 +1,7 @@
 import { db } from '../../db'
-import { RuleSettings } from './defaults'
-import { getAccountDecisionTotals, settledWindow, DateWindow, AccountDecisionTotals } from './metricsPort'
+import { isTestCampaign, RuleSettings } from './defaults'
+import { getAccountDecisionTotals, getAdDecisionStats, type AccountDecisionTotals, type AdDecisionRow } from '../metrics/adStats'
+import { settledWindow, type DateWindow } from '../metrics/windows'
 import { getRuleSettings } from './settings'
 import { chooseSource, DecisionSource, numbersFor, SOURCE_SHORT } from './source'
 
@@ -29,6 +30,67 @@ export interface RulebookTarget {
   /** The 30-day window the real numbers came from. */
   window: { from: string; to: string } | null
   label: string
+  /** Set by rulebook_evaluate: the real 30-day target fell 15%+ in 60 days. */
+  drift?: TargetDrift | null
+}
+
+export interface TargetDrift {
+  from: number
+  to: number
+  /** The brief's sentence. */
+  text: string
+}
+
+export { REAL_TARGET_LINE } from './explain'
+
+export const DRIFT_DAYS = 60
+export const DRIFT_DROP_PCT = 0.15
+
+/**
+ * Pure. When today's target is the real 30 days and its ROAS is 15%+ below
+ * the real 30-day target 60 days ago, the brief warns that the bar fell with
+ * the account's own average.
+ */
+export function targetDrift(now: Pick<RulebookTarget, 'source' | 'roas'>, then: Pick<RulebookTarget, 'source' | 'roas'> | null): TargetDrift | null {
+  if (now.source !== 'real_30d' || !then || then.source !== 'real_30d') return null
+  if (now.roas === null || then.roas === null || then.roas <= 0) return null
+  if (now.roas > then.roas * (1 - DRIFT_DROP_PCT)) return null
+  const from = Math.round(then.roas * 100) / 100
+  const to = Math.round(now.roas * 100) / 100
+  return {
+    from,
+    to,
+    text: `Target has dropped from ${from.toFixed(2)}x to ${to.toFixed(2)}x because the account's own average fell. Set a manual target in Settings.`,
+  }
+}
+
+/** Pure (decision F): account totals with TEST_ campaigns taken out. */
+export function withoutTestCampaigns(all: AccountDecisionTotals, campaigns: Pick<AdDecisionRow, 'name' | 'campaignName' | 'spend' | 'kadoPurchases' | 'kadoRevenue' | 'metaPurchases' | 'metaRevenue'>[]): AccountDecisionTotals {
+  const out = { ...all }
+  for (const c of campaigns) {
+    if (!isTestCampaign(c.campaignName ?? c.name)) continue
+    out.spend -= c.spend
+    out.kadoPurchases -= c.kadoPurchases
+    out.kadoRevenue -= c.kadoRevenue
+    out.metaPurchases -= c.metaPurchases
+    out.metaRevenue -= c.metaRevenue
+  }
+  out.spend = Math.max(0, out.spend)
+  out.kadoPurchases = Math.max(0, out.kadoPurchases)
+  out.kadoRevenue = Math.max(0, out.kadoRevenue)
+  out.metaPurchases = Math.max(0, out.metaPurchases)
+  out.metaRevenue = Math.max(0, out.metaRevenue)
+  return out
+}
+
+/** lib/metrics account totals, TEST_ campaigns left out (target and tracking check). */
+export async function decisionTotalsWithoutTests(clientId: string, w: DateWindow): Promise<AccountDecisionTotals> {
+  const [all, campaigns] = await Promise.all([
+    getAccountDecisionTotals(clientId, w),
+    // live: null = no Meta call; only the numbers are needed here.
+    getAdDecisionStats(clientId, w, 'campaign', { live: null }),
+  ])
+  return withoutTestCampaigns(all, campaigns)
 }
 
 export interface Margins {
@@ -136,7 +198,7 @@ export interface TargetDeps {
 
 /** The client's target, decision source included. */
 export async function getRulebookTarget(clientId: string, deps: TargetDeps = {}): Promise<RulebookTarget> {
-  const totals = deps.totals ?? getAccountDecisionTotals
+  const totals = deps.totals ?? decisionTotalsWithoutTests
   const now = deps.now ?? new Date()
   const settings = deps.settings ?? (await getRuleSettings(clientId))
   const w30 = settledWindow(30, now)
@@ -165,4 +227,12 @@ export async function getRulebookTarget(clientId: string, deps: TargetDeps = {})
     window: { from: w30.from, to: w30.to },
     settings,
   })
+}
+
+/** The real 30-day target as it stood DRIFT_DAYS ago, against today's. */
+export async function getTargetDrift(clientId: string, current: RulebookTarget, deps: TargetDeps = {}): Promise<TargetDrift | null> {
+  if (current.source !== 'real_30d') return null
+  const now = deps.now ?? new Date()
+  const then = await getRulebookTarget(clientId, { ...deps, now: new Date(now.getTime() - DRIFT_DAYS * 86_400_000) })
+  return targetDrift(current, then)
 }

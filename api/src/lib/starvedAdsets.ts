@@ -1,7 +1,7 @@
 import { db } from '../db'
 import { RULE_DEFAULTS, type RuleSettings } from './rulebook/defaults'
 import { factValue } from './rulebook/cards'
-import { addDays, etToday, type EtDate } from './rulebook/metricsPort'
+import { addDays, etToday, type EtDate } from './metrics/etDate'
 import type { SavedVerdict } from './rulebook/store'
 
 // Starved ads, grouped per ad set (2026-12-14, Jayden). The brief and /daily

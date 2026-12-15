@@ -1,4 +1,4 @@
-import { BREAK_EVEN_UNKNOWN, formatFact, NO_AD_BUDGET } from './explain'
+import { BREAK_EVEN_UNKNOWN, formatFact, NO_AD_BUDGET, REAL_TARGET_LINE } from './explain'
 import { otherSource, SOURCE_LABEL, SOURCE_SHORT } from './source'
 import type { SavedVerdict } from './store'
 import type { RulebookTarget } from './target'
@@ -24,8 +24,9 @@ export interface CardNotes {
 }
 
 /** Rule line, source line, then any notes that apply. */
-export function cardText(v: SavedVerdict, target: Pick<RulebookTarget, 'breakEvenKnown'> | null, notes: CardNotes = {}): string {
+export function cardText(v: SavedVerdict, target: (Pick<RulebookTarget, 'breakEvenKnown'> & Partial<Pick<RulebookTarget, 'source'>>) | null, notes: CardNotes = {}): string {
   const lines = [verdictRuleLine(v), verdictSourceLine(v)]
+  if (target?.source === 'real_30d') lines.push(REAL_TARGET_LINE)
   if (target && !target.breakEvenKnown && (v.action === 'hold' || v.blocked || ['turn_off', 'cut', 'pause', 'rollback'].includes(v.action))) {
     lines.push(BREAK_EVEN_UNKNOWN)
   }

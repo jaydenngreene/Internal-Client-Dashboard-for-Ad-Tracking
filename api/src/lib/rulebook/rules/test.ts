@@ -1,4 +1,4 @@
-import { daysBetween } from '../metricsPort'
+import { daysFrom } from './common'
 import type { RuleContext, RuleFact, Verdict, WindowStats } from '../types'
 import { cpaOver, gte, nums, overFact, verdict } from './common'
 import { linkCtr } from './fatigue'
@@ -56,9 +56,9 @@ export function judgeTestAd(a: TestAdInput, ctx: RuleContext): Verdict {
     ...(median !== null ? [{ key: 'medianLinkCtr', label: 'median link CTR', value: median, unit: 'ctr' as const }] : []),
   ]
   const overF = overFact('overTarget', 'over target', over)
-  const watchDays = a.watchSince ? daysBetween(a.watchSince, ctx.today) : null
+  const watchDays = a.watchSince ? daysFrom(a.watchSince, ctx.today) : null
   const watchF: RuleFact[] = watchDays !== null ? [{ key: 'daysOnWatch', label: 'days on watch', value: watchDays, unit: 'days' }] : []
-  const weekOver = a.mode === 'volume' && !!a.launchDate && daysBetween(a.launchDate, ctx.today) >= TEST_DAYS
+  const weekOver = a.mode === 'volume' && !!a.launchDate && daysFrom(a.launchDate, ctx.today) >= TEST_DAYS
 
   let out: Verdict
   if (n.spend < targetCpa) {
@@ -96,8 +96,8 @@ export function judgeTestAd(a: TestAdInput, ctx: RuleContext): Verdict {
 
   // Late-arriving conversions (leads, calls): no kill of any kind before the wait.
   const floor = a.minDaysBeforeKill ?? 0
-  if (floor > 0 && (out.action === 'kill' || out.action === 'early_kill') && a.launchDate && daysBetween(a.launchDate, ctx.today) < floor) {
-    return verdict('test_late_conversions', 'pending', e, ctx, w, [{ key: 'daysLive', label: 'days live', value: daysBetween(a.launchDate, ctx.today), unit: 'days' }], { blocked: out.action })
+  if (floor > 0 && (out.action === 'kill' || out.action === 'early_kill') && a.launchDate && daysFrom(a.launchDate, ctx.today) < floor) {
+    return verdict('test_late_conversions', 'pending', e, ctx, w, [{ key: 'daysLive', label: 'days live', value: daysFrom(a.launchDate, ctx.today), unit: 'days' }], { blocked: out.action })
   }
   // Ecommerce: no kill before 72 hours, except the early kill.
   if (ctx.ecommerce && out.action === 'kill' && (a.hoursLive === null || a.hoursLive < s.testMinKillHours)) {

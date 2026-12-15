@@ -3,7 +3,7 @@
  *
  * Frequency: Agent 3's daily Meta 7-day frequency per ad (CSV per client).
  * Impressions, link clicks, spend and Kado purchases: ad_costs + the
- * last-paid-click SQL fallback (lib/rulebook/fallback.ts), ET days.
+ * lib/metrics getDailyAdRows (decision_attributions), ET days.
  *
  * Run from api/: node -r tsx/cjs scripts/backtest/fatigue.ts <dataDir> <outDir>
  */
@@ -71,9 +71,9 @@ async function main() {
   })
   const ro = await db.query<{ default_transaction_read_only: string }>('SHOW default_transaction_read_only')
   if (ro.rows[0]?.default_transaction_read_only !== 'on') throw new Error('not read only')
-  const { getDailyAdRows } = require('../../src/lib/rulebook/fallback') as typeof import('../../src/lib/rulebook/fallback')
+  const { getDailyAdRows } = require('../../src/lib/metrics/adStats') as typeof import('../../src/lib/metrics/adStats')
   const { RULE_DEFAULTS, DW_APPEAL_OVERRIDES, isTestCampaign } = require('../../src/lib/rulebook/defaults') as typeof import('../../src/lib/rulebook/defaults')
-  const { addDays } = require('../../src/lib/rulebook/metricsPort') as typeof import('../../src/lib/rulebook/metricsPort')
+  const { addDays } = require('../../src/lib/metrics/etDate') as typeof import('../../src/lib/metrics/etDate')
   fs.mkdirSync(OUT, { recursive: true })
 
   const hasRuleSettings = (await db.query(`SELECT to_regclass('public.client_rule_settings') AS t`)).rows[0]?.t !== null

@@ -4,7 +4,7 @@ import { handledAdIds } from '../../lib/handled'
 import { getLiveMeta, isOff } from '../../lib/liveAds'
 import { cardText, factValue } from '../../lib/rulebook/cards'
 import { getVerdicts, latestEvaluation, recordStaleVerdicts, requireTodaysVerdicts } from '../../lib/rulebook/store'
-import { etToday } from '../../lib/rulebook/metricsPort'
+import { etToday } from '../../lib/metrics/etDate'
 import type { RulebookTarget } from '../../lib/rulebook/target'
 
 // Turn off cards (rebuilt on the one rulebook, 2026-12-14). This job no

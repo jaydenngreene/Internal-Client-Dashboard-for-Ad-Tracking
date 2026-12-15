@@ -1,4 +1,4 @@
-import { addDays } from '../metricsPort'
+import { addDays } from '../../metrics/etDate'
 import type { RuleAction, RuleContext, RuleEntity, Verdict } from '../types'
 import { gte, nums, verdict } from './common'
 

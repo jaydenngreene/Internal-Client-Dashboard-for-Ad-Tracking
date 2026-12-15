@@ -13,9 +13,10 @@
  * Known limits (also written to summary.md): no history of Meta learning,
  * live status, campaign vs ad set budgets or attribution windows, so live =
  * spent the day before, nothing is in learning, budgets are judged per ad
- * set, and Meta's window is taken as 7dc+1dv. Kado tracked purchases are the
- * stand-in last-paid-click SQL (lib/rulebook/fallback.ts) unless lib/metrics
- * is present. Targets use today's manual targets and margins. The old rules
+ * set, and Meta's window is taken as 7dc+1dv. Kado tracked purchases come
+ * from lib/metrics getDailyAdRows (decision_attributions, last paid click
+ * within 7 days); ad frequency is Meta's 7-day frequency from ad_fatigue_daily
+ * where it exists. Targets use today's manual targets and margins. The old rules
  * run against the same target, so the comparison isolates the rules; the old
  * revenue-floor hold and the old data gate are left out.
  */
@@ -59,7 +60,7 @@ function loadDatabaseUrl(): void {
   process.env.DB_POOL_MAX = '3'
 }
 
-type Row = import('../src/lib/rulebook/fallback').DailyAdRow
+type Row = import('../src/lib/metrics/adStats').DailyAdRow
 
 async function main() {
   loadDatabaseUrl()
@@ -71,27 +72,17 @@ async function main() {
   if (ro.rows[0]?.default_transaction_read_only !== 'on') throw new Error('connection is not read only, stopping')
 
   const { evaluateDay } = (require('../src/lib/rulebook/evaluate') as typeof import('../src/lib/rulebook/evaluate'))
-  const { getDailyAdRows: fallbackRows } = (require('../src/lib/rulebook/fallback') as typeof import('../src/lib/rulebook/fallback'))
+  const { getDailyAdRows } = (require('../src/lib/metrics/adStats') as typeof import('../src/lib/metrics/adStats'))
   const { RULE_DEFAULTS, isTestCampaign } = (require('../src/lib/rulebook/defaults') as typeof import('../src/lib/rulebook/defaults'))
   const { mergeSettings, parseOverrides } = (require('../src/lib/rulebook/settings') as typeof import('../src/lib/rulebook/settings'))
   const { chooseSource, numbersFor } = (require('../src/lib/rulebook/source') as typeof import('../src/lib/rulebook/source'))
   const { resolveRulebookTarget } = (require('../src/lib/rulebook/target') as typeof import('../src/lib/rulebook/target'))
-  const { addDays, etToday } = (require('../src/lib/rulebook/metricsPort') as typeof import('../src/lib/rulebook/metricsPort'))
+  const { addDays, etToday } = (require('../src/lib/metrics/etDate') as typeof import('../src/lib/metrics/etDate'))
   const { groupStarved, pickStarved } = (require('../src/lib/starvedAdsets') as typeof import('../src/lib/starvedAdsets'))
   const legacy = (require('./backtest/legacy/rules') as typeof import('./backtest/legacy/rules'))
 
-  let dataLabel = 'Kado tracked = last-paid-click SQL fallback (lib/rulebook/fallback.ts): lib/metrics getDailyAdRows not in this checkout'
-  let getRows: (c: string, f: string, t: string) => Promise<Row[]> = fallbackRows
-  try {
-    const metricsPath = '../src/lib/metrics/adStats'
-    const m = require(metricsPath) as { getDailyAdRows?: typeof fallbackRows }
-    if (m.getDailyAdRows) {
-      getRows = m.getDailyAdRows
-      dataLabel = "Kado tracked = lib/metrics getDailyAdRows (Agent 3's decision_attributions)"
-    }
-  } catch {
-    /* fallback */
-  }
+  const dataLabel = 'Kado tracked = lib/metrics getDailyAdRows (decision_attributions, last paid click within 7 days)'
+  const getRows: (c: string, f: string, t: string) => Promise<Row[]> = getDailyAdRows
 
   fs.mkdirSync(OUT, { recursive: true })
   const today = etToday()

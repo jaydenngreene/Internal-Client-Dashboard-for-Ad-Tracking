@@ -7,11 +7,11 @@ import { wholePurchases } from '../lib/metrics/roas'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
-import { getDecisionSourceState, getVerdicts, verdictsAsOf, type SavedVerdict } from '../lib/rulebook/store'
+import { getDecisionSourceState, getVerdicts, latestEvaluation, verdictsAsOf, type SavedVerdict } from '../lib/rulebook/store'
 import { starvedSection, type StarvedSection } from '../lib/starvedAdsets'
 import { verdictRuleLine, verdictSourceLine, factValue } from '../lib/rulebook/cards'
 import { SOURCE_LABEL } from '../lib/rulebook/source'
-import { BREAK_EVEN_UNKNOWN } from '../lib/rulebook/explain'
+import { BREAK_EVEN_UNKNOWN, REAL_TARGET_LINE } from '../lib/rulebook/explain'
 import { fetchFacebookActiveAds, fetchFacebookAdsets, fetchFacebookCampaignBudgets, CampaignBudget, FacebookAdset } from '../jobs/adCosts/facebook'
 import { getCartStats, getSlackConfig } from '../lib/slackUpdates'
 import { postColored, SLACK_COLORS } from '../lib/slackPost'
@@ -322,7 +322,7 @@ export async function agentRoutes(app: FastifyInstance) {
 
     // All ads with spend (not just the top 15) so every losing ad is visible.
     const weekAds = topAdsFrom(weekPerf, 100, liveMeta)
-    const [verdicts, asOf, sourceState] = await Promise.all([getVerdicts(id), verdictsAsOf(id), getDecisionSourceState(id)])
+    const [verdicts, asOf, sourceState, evaluation] = await Promise.all([getVerdicts(id), verdictsAsOf(id), getDecisionSourceState(id), latestEvaluation(id)])
     const starved = starvedFromVerdicts(verdicts)
     const starvedError: string | null = null
     // Grouped per ad set, at most 5 lines, each ad set at most once a week
@@ -409,7 +409,12 @@ export async function agentRoutes(app: FastifyInstance) {
         ...(target.breakEvenKnown ? {} : { breakEvenNote: BREAK_EVEN_UNKNOWN }),
         source: target.source,
         label: target.label,
+        // Every card on the real 30-day target carries this line.
+        ...(target.source === 'real_30d' ? { realTargetLine: REAL_TARGET_LINE } : {}),
       },
+      // The real 30-day target fell 15%+ in 60 days (saved by rulebook_evaluate).
+      // The brief prints drift.text as is. Null = no warning.
+      targetDrift: evaluation?.target?.drift ?? null,
       // Which numbers decide, and the tracking check behind it.
       decisionSource: sourceState
         ? { source: sourceState.source, label: SOURCE_LABEL[sourceState.source], trackingOk: sourceState.trackingOk, ratio: sourceState.ratio, reason: sourceState.reason, since: sourceState.changedAt }

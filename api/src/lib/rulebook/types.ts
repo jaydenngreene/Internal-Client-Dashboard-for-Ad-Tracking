@@ -1,5 +1,5 @@
 import type { RuleSettings } from './defaults'
-import type { EtDate } from './metricsPort'
+import type { EtDate } from '../metrics/etDate'
 import type { DecisionSource, SourcedStats } from './source'
 import type { RulebookTarget } from './target'
 

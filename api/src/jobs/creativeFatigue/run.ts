@@ -1,6 +1,6 @@
 import { db } from '../../db'
 import { cardText, factValue } from '../../lib/rulebook/cards'
-import { etToday } from '../../lib/rulebook/metricsPort'
+import { etToday } from '../../lib/metrics/etDate'
 import { getVerdicts, latestEvaluation, recordStaleVerdicts, requireTodaysVerdicts } from '../../lib/rulebook/store'
 
 // Tired creative cards (rebuilt on the one rulebook, 2026-12-14). One fatigue

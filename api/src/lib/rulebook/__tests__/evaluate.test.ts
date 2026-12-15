@@ -4,19 +4,19 @@ const q = vi.hoisted(() => vi.fn())
 vi.mock('../../../db', () => ({ db: { query: q, connect: vi.fn() } }))
 
 import { buildEntities, evaluateDay, judgeEntities, windowSpans, type EvalMeta } from '../evaluate'
-import { matchPaidPurchases, type DailyAdRow } from '../fallback'
+import type { DailyAdRow } from '../../metrics/adStats'
 import { requireTodaysVerdicts } from '../store'
 import { chooseSource } from '../source'
 import { judgeRaise } from '../rules/winner'
 import { RULE_DEFAULTS } from '../defaults'
-import { addDays } from '../metricsPort'
+import { addDays } from '../../metrics/etDate'
 import { ctx, entity, NOW, stats, target, TODAY } from '../__fixtures__'
 import { rulebookLines } from '../../dailyBrief'
 import { etMinutes, runRulebookEvaluate, trackingWarningText } from '../../../jobs/rulebookEvaluate/run'
 
 const row = (date: string, o: Partial<DailyAdRow> = {}): DailyAdRow => ({
   date, platform: 'facebook_ads', campaignId: 'c1', campaignName: 'Prospecting', adsetId: 's1', adsetName: 'Broad', adId: 'a1', adName: 'UGC_1',
-  spend: 10, impressions: 1000, linkClicks: 10, addToCarts: 1, frequency: 1.5, metaPurchases: 0, metaRevenue: 0, metaWindowKnown: true,
+  spend: 10, impressions: 1000, linkClicks: 10, addToCarts: 1, frequency: 1.5, frequency7d: null, linkCtr: 1, linkCtr7d: null, metaPurchases: 0, metaRevenue: 0, metaWindowKnown: true,
   kadoPurchases: 0, kadoRevenue: 0, ...o,
 })
 const days = (n: number, o: Partial<DailyAdRow> = {}) => Array.from({ length: n }, (_, i) => row(addDays(TODAY, -1 - i), o))
@@ -107,15 +107,17 @@ describe('decision C: trackingCheckMinMetaPurchases', () => {
   })
 })
 
-describe('fallback Kado purchases', () => {
-  it('matches by ad id or name, else ad set, else campaign; ignores non-Meta clicks', () => {
-    const base = [row('2026-12-10'), row('2026-12-10', { adId: 'a2', adName: 'UGC_2', adsetId: 's2', adsetName: 'LAL' })]
-    const p = (o: object) => ({ date: '2026-12-10', revenue: 50, fbclid: false, utmSource: 'facebook', utmCampaign: 'Prospecting', utmTerm: null, utmContent: null, ...o })
-    const out = matchPaidPurchases(base, [p({ utmContent: 'UGC_2' }), p({ utmTerm: 'Broad' }), p({ utmContent: 'a1' }), p({ utmSource: 'google' })])
-    expect(out.find((r) => r.adId === 'a2')!.kadoPurchases).toBe(1)
-    expect(out.find((r) => r.adId === 'a1')!.kadoPurchases).toBe(1)
-    expect(out.find((r) => r.adId === null && r.adsetId === 's1')!.kadoPurchases).toBe(1)
-    expect(out.reduce((n, r) => n + r.kadoPurchases, 0)).toBe(3)
+describe('fatigue frequency', () => {
+  it('ads read Meta 7-day frequency: getAdDecisionStats on the fresh window, else the window end day', () => {
+    const rows = days(20).map((r) => (r.date === addDays(TODAY, -1) ? { ...r, frequency7d: 3.4 } : r.date === addDays(TODAY, -8) ? { ...r, frequency7d: 2.1 } : r))
+    const plain = buildEntities({ today: TODAY, settings: { settledLagDays: 2 }, rows, meta: meta(), budgetChanges: new Map() })
+    expect(plain.ads[0].windows.fresh7.frequency7d).toBe(3.4)
+    expect(plain.ads[0].windows.prior7!.frequency7d).toBe(2.1)
+    const stats = buildEntities({ today: TODAY, settings: { settledLagDays: 2 }, rows, meta: meta({ adFrequency: new Map([['a1', 4.2]]) }), budgetChanges: new Map() })
+    expect(stats.ads[0].windows.fresh7.frequency7d).toBe(4.2)
+    // No Meta frequency: impression-weighted daily frequency.
+    const none = buildEntities({ today: TODAY, settings: { settledLagDays: 2 }, rows: days(20), meta: meta(), budgetChanges: new Map() })
+    expect(none.ads[0].windows.fresh7.frequency7d).toBe(1.5)
   })
 })
 

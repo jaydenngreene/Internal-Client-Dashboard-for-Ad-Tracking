@@ -4,7 +4,8 @@ const query = vi.fn()
 vi.mock('../../../db', () => ({ db: { query: (...a: unknown[]) => query(...a) } }))
 
 import { chooseSource, numbersFor, sourceChanged } from '../source'
-import { breakEvenRoas, getRulebookTarget, resolveRulebookTarget, TargetInputs } from '../target'
+import { breakEvenRoas, getRulebookTarget, resolveRulebookTarget, TargetInputs, targetDrift, withoutTestCampaigns, REAL_TARGET_LINE } from '../target'
+import { cardText } from '../cards'
 import { RULE_DEFAULTS } from '../defaults'
 import { stats } from '../__fixtures__'
 
@@ -90,13 +91,42 @@ describe('target', () => {
     const totals = vi.fn(async (_c: string, w: { from: string; to: string; days: number }) => {
       windows.push(`${w.days}:${w.from}..${w.to}`)
       return w.days === 30
-        ? { spend: 3000, kadoPurchases: 20, kadoRevenue: 1800, metaPurchases: 100, metaRevenue: 9000, metaWindowKnown: true }
-        : { spend: 700, kadoPurchases: 4, kadoRevenue: 360, metaPurchases: 20, metaRevenue: 1800, metaWindowKnown: true }
+        ? { spend: 3000, kadoPurchases: 20, kadoRevenue: 1800, metaPurchases: 100, metaRevenue: 9000, metaWindowKnown: true, unmatchedPaidPurchases: 0 }
+        : { spend: 700, kadoPurchases: 4, kadoRevenue: 360, metaPurchases: 20, metaRevenue: 1800, metaWindowKnown: true, unmatchedPaidPurchases: 0 }
     })
     const t = await getRulebookTarget('c1', { totals, settings: RULE_DEFAULTS, now: new Date('2026-12-14T15:00:00Z') })
     expect(windows).toContain('30:2026-11-13..2026-12-12')
     expect(windows).toContain('7:2026-12-06..2026-12-12')
     expect(t.decisionSource).toBe('meta')
     expect(t).toMatchObject({ source: 'real_30d', cpa: 30, roas: 3 })
+  })
+})
+
+describe('target drift (real 30-day target fell 15%+ in 60 days)', () => {
+  it('warns at 15% or more, only when both targets are the real 30 days', () => {
+    const d = targetDrift({ source: 'real_30d', roas: 2.55 }, { source: 'real_30d', roas: 3 })
+    expect(d).toEqual({ from: 3, to: 2.55, text: "Target has dropped from 3.00x to 2.55x because the account's own average fell. Set a manual target in Settings." })
+    expect(targetDrift({ source: 'real_30d', roas: 2.56 }, { source: 'real_30d', roas: 3 })).toBeNull()
+    expect(targetDrift({ source: 'manual_roas', roas: 2 }, { source: 'real_30d', roas: 3 })).toBeNull()
+    expect(targetDrift({ source: 'real_30d', roas: 2 }, { source: 'manual_roas', roas: 3 })).toBeNull()
+    expect(targetDrift({ source: 'real_30d', roas: 2 }, null)).toBeNull()
+  })
+})
+
+describe('decision F: TEST_ campaigns left out of the target numbers', () => {
+  it('subtracts TEST_ campaigns from the lib/metrics account totals', () => {
+    const all = { spend: 1000, kadoPurchases: 20, kadoRevenue: 2000, metaPurchases: 25, metaRevenue: 2500, metaWindowKnown: true, unmatchedPaidPurchases: 2 }
+    const camp = (name: string, spend: number, k: number) => ({ name, campaignName: name, spend, kadoPurchases: k, kadoRevenue: k * 100, metaPurchases: k, metaRevenue: k * 100 })
+    const t = withoutTestCampaigns(all, [camp('TEST_COLD_W50', 200, 3), camp('Prospecting', 800, 17), camp('test_lower', 50, 1)])
+    expect(t).toEqual({ spend: 750, kadoPurchases: 16, kadoRevenue: 1600, metaPurchases: 21, metaRevenue: 2100, metaWindowKnown: true, unmatchedPaidPurchases: 2 })
+  })
+})
+
+describe('real 30-day target card line', () => {
+  const v = { ruleId: 'ad_turn_off', action: 'turn_off', level: 'ad', entityId: 'a1', entityName: 'UGC_1', numbers: [], otherNumbers: [], source: 'kado', blocked: null } as any
+  it('every card on the real 30-day target says so; manual targets do not', () => {
+    expect(cardText(v, { breakEvenKnown: true, source: 'real_30d' })).toContain(REAL_TARGET_LINE)
+    expect(cardText(v, { breakEvenKnown: true, source: 'manual_roas' })).not.toContain(REAL_TARGET_LINE)
+    expect(REAL_TARGET_LINE).toBe('Target: real 30-day (no manual target)')
   })
 })

@@ -115,4 +115,6 @@ export function explain(v: Verdict): string {
 }
 
 export const BREAK_EVEN_UNKNOWN = 'Break-even unknown: add COGS, payment fee and fulfillment in Settings.'
+/** Every card whose target is the real 30 days (no manual target) says so. */
+export const REAL_TARGET_LINE = 'Target: real 30-day (no manual target)'
 export const NO_AD_BUDGET = 'No ad budget set in Settings.'

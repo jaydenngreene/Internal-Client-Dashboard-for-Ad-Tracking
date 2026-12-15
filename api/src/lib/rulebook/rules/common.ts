@@ -1,5 +1,5 @@
 import { ruleName, RuleId } from '../explain'
-import { addDays, daysBetween } from '../metricsPort'
+import { addDays, daysBetween as inclusiveDays, type EtDate } from '../../metrics/etDate'
 import { DecisionNumbers, numbersFor, otherSource } from '../source'
 import type { RuleAction, RuleContext, RuleEntity, RuleFact, Verdict, WindowStats } from '../types'
 
@@ -29,7 +29,7 @@ export const finiteOrNull = (v: number | null): number | null => (v === null || 
 export const cpaMultiple = (spend: number, targetCpa: number): number => (targetCpa > 0 ? fix(spend / targetCpa) : 0)
 
 export const daysLive = (e: Pick<RuleEntity, 'firstSpendDate'>, today: string): number | null =>
-  e.firstSpendDate ? daysBetween(e.firstSpendDate, today) : null
+  e.firstSpendDate ? daysFrom(e.firstSpendDate, today) : null
 
 /** Facts for one window: spend, purchases, CPA, ROAS. */
 export function windowFacts(label: string, n: DecisionNumbers, keys: Array<'spend' | 'purchases' | 'cpa' | 'roas'> = ['spend', 'purchases', 'cpa', 'roas']): RuleFact[] {
@@ -100,4 +100,7 @@ export function inCooldown(e: Pick<RuleEntity, 'budgetChanges'>, ctx: Pick<RuleC
 
 export const round2 = (n: number) => Math.round(n * 100) / 100
 
-export { addDays, daysBetween }
+/** Whole days from a to b (b - a; same day = 0). lib/metrics daysBetween counts inclusively. */
+export const daysFrom = (a: EtDate, b: EtDate): number => inclusiveDays(a, b) - 1
+
+export { addDays }

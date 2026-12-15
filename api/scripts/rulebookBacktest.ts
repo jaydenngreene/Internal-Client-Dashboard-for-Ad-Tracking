@@ -26,6 +26,19 @@ const OUT = process.argv[2] ?? path.join(process.cwd(), 'backtest-out')
 const DAYS = Number(process.argv[3] ?? 60)
 /** Optional last ET day (YYYY-MM-DD), to rerun the same window later. */
 const LAST_DAY = process.argv[4] ?? null
+/** Optional per-run config (JSON file): one client, with its own target and
+ * costs for this run only. Defaults and the DB are never changed. */
+interface RunConfig {
+  label: string
+  client: string
+  manualRoas?: number | null
+  manualCpa?: number | null
+  /** Margins as the rulebook takes them: COGS %, fee %, flat cost per order. */
+  margins?: { cogsPercent: number; feePercent: number; fulfillmentFlat: number }
+  /** Multiplies every revenue figure (e.g. 0.867 for net sales). */
+  revenueFactor?: number
+}
+const CONFIG: RunConfig | null = process.argv[5] ? JSON.parse(fs.readFileSync(process.argv[5], 'utf8')) : null
 
 function loadDatabaseUrl(): void {
   if (!process.env.DATABASE_URL) {
@@ -117,11 +130,23 @@ async function main() {
   const bump = (t: Tally, k: string, n = 1) => (t[k] = (t[k] ?? 0) + n)
 
   for (const c of clients) {
+    if (CONFIG && c.name !== CONFIG.client) continue
+    if (CONFIG) {
+      if (CONFIG.manualRoas !== undefined) c.target_roas = CONFIG.manualRoas === null ? null : String(CONFIG.manualRoas)
+      if (CONFIG.manualCpa !== undefined) c.target_cpa = CONFIG.manualCpa === null ? null : String(CONFIG.manualCpa)
+      if (CONFIG.margins) {
+        c.cogs_percent = String(CONFIG.margins.cogsPercent)
+        c.payment_fee_percent = String(CONFIG.margins.feePercent)
+        c.fulfillment_cost_flat = String(CONFIG.margins.fulfillmentFlat)
+      }
+    }
     const settings = mergeSettings(parseOverrides(c.overrides ?? {}))
     const ecommerce = c.niche === 'ecommerce'
     let rows: Row[]
     try {
       rows = (await getRows(c.id, loadFrom, lastDay)).filter((r) => r.platform === 'facebook_ads')
+      const f = CONFIG?.revenueFactor ?? 1
+      if (f !== 1) rows = rows.map((r) => ({ ...r, kadoRevenue: r.kadoRevenue * f, metaRevenue: r.metaRevenue * f }))
     } catch (e) {
       summary.push({ client: c.name, error: (e as Error).message.slice(0, 200) })
       continue
@@ -349,6 +374,8 @@ async function main() {
         targetCpa: target.cpa?.toFixed(2) ?? '',
         targetSource: target.source,
         holdRoas: target.holdRoas.toFixed(2),
+        breakEvenRoas: target.breakEvenRoas?.toFixed(2) ?? '',
+        aov: target.aov?.toFixed(2) ?? '',
         ...Object.fromEntries(['flagged', 'cut', 'raised', 'winners', 'fatigue', 'starved', 'holds'].flatMap((k) => [[`new_${k}`, dayNew[k] ?? 0], [`old_${k}`, dayOld[k] ?? 0]])),
         raisesIfHoldBlocksRaises: runB1.verdicts.filter((v) => v.action === 'raise').length,
         starvedRows: starvedRows.length,
@@ -377,7 +404,7 @@ async function main() {
 
   const kinds = ['flagged', 'cut', 'raised', 'winners', 'fatigue', 'starved', 'holds']
   const pct = (x?: { n: number; good: number }) => (x && x.n ? `${Math.round((x.good / x.n) * 100)}% of ${x.n}` : 'n/a')
-  const outJson = { dataLabel, firstDay, lastDay, clients: summary, totals, variants, v2, kinds, pct: Object.fromEntries(kinds.map((k) => [k, { new: pct(totals.next[k]), old: pct(totals.oldNext[k]) }])) }
+  const outJson = { config: CONFIG, dataLabel, firstDay, lastDay, clients: summary, totals, variants, v2, kinds, pct: Object.fromEntries(kinds.map((k) => [k, { new: pct(totals.next[k]), old: pct(totals.oldNext[k]) }])) }
   fs.writeFileSync(path.join(OUT, 'results_v2.json'), JSON.stringify(outJson, null, 2))
   console.log(JSON.stringify(outJson, null, 2))
   await db.end()

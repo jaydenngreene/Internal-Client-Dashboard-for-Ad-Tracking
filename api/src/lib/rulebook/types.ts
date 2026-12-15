@@ -68,6 +68,8 @@ export interface RuleContext {
   source: DecisionSource
   /** clients.niche = 'ecommerce' (the hold rule and the 72h TEST wait). */
   ecommerce: boolean
+  /** Ads only, when per-ad break-evens are on (fix/costs): which break-even this ad is judged on. */
+  breakEvenUsed?: { scope: 'ad' | 'client'; roas: number | null; orders: number }
 }
 
 export type RuleAction =

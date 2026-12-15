@@ -1,6 +1,7 @@
 import { addDays } from '../../metrics/etDate'
 import type { RuleAction, RuleContext, RuleEntity, Verdict } from '../types'
 import { gte, nums, verdict } from './common'
+import { breakEvenFactLabel } from '../adBreakEven'
 
 // Hold (spec 2026-12-14, ecommerce only; label decided 2026-12-14): anything
 // whose settled 7-day ROAS is at or above break-even (2.50 when margins are
@@ -39,7 +40,7 @@ export function holdVerdict(e: RuleEntity, ctx: RuleContext, blocked: RuleAction
     e,
     ctx,
     [{ label: '7-day', stats: e.windows.settled7, keys: ['spend', 'purchases', 'roas'] }],
-    [{ key: 'holdRoas', label: ctx.target.breakEvenKnown ? 'break-even ROAS' : 'hold ROAS (break-even unknown)', value: ctx.target.holdRoas, unit: 'roas' }],
+    [{ key: 'holdRoas', label: ctx.breakEvenUsed && ctx.target.breakEvenKnown ? breakEvenFactLabel(ctx.breakEvenUsed) : ctx.target.breakEvenKnown ? 'break-even ROAS' : 'hold ROAS (break-even unknown)', value: ctx.target.holdRoas, unit: 'roas' }],
     { blocked, options: ['make_new_versions'], recheckOn: addDays(ctx.today, ctx.settings.holdRecheckDays) }
   )
 }

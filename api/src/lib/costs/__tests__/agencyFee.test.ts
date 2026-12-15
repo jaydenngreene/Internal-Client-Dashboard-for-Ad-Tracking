@@ -108,8 +108,8 @@ describe('the agency fee is excluded from break-even (user correction 2026-12-14
 })
 
 // Never shown to clients: no client-facing surface may touch the agency fee or
-// internal profit. Agent 2's modules (clientDrafts, clientFacing) are checked
-// as soon as they exist on the branch.
+// internal profit. Covers Agent 2's clientDrafts and clientFacing modules
+// (Agent 2's own clientFacingGuard test stays as well).
 describe('guard: the agency fee is never client-facing', () => {
   const api = join(__dirname, '..', '..', '..')
   const root = join(api, '..', '..')
@@ -134,6 +134,9 @@ describe('guard: the agency fee is never client-facing', () => {
     }
     surfaces.forEach(walk)
     expect(files.length).toBeGreaterThan(3)
+    // Agent 2's client-facing modules are in main now: they must be covered, not skipped.
+    expect(files.some((f) => /clientDrafts[\\/]send\.ts$/.test(f))).toBe(true)
+    expect(files.some((f) => /clientFacing[\\/]/.test(f))).toBe(true)
     const hits = files.filter((f) => FORBIDDEN.test(readFileSync(f, 'utf8')))
     expect(hits).toEqual([])
   })

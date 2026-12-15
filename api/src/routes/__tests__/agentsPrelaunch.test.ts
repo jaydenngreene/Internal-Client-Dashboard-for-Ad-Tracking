@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Fastify from 'fastify'
 
 const query = vi.fn()
-vi.mock('../../db', () => ({ db: { query: (...a: unknown[]) => query(...a) } }))
+vi.mock('../../db', () => ({
+  db: { query: (...a: unknown[]) => query(...a) },
+  assertDbTimezone: async () => ({ dbTimezone: 'America/New_York', ok: true }),
+}))
 vi.mock('../creativeAgent', () => ({ creativeAgentRoutes: async () => {} }))
 
 import { agentRoutes } from '../agents'
@@ -42,6 +45,9 @@ describe('agent API pre-launch fields', () => {
     const res = await get('/health')
     expect(res.statusCode).toBe(200)
     expect(res.json().clients[0]).toMatchObject({ pre_launch: true, tracking_muted: false })
+    // fix/data-time: DB time zone and the net-sales guard are on agent health too.
+    expect(res.json()).toMatchObject({ dbTimezone: 'America/New_York', dbTimezoneOk: true, revenueBasisRequested: 'total_price', revenueBasisEffective: 'total_price' })
+    expect(res.json()).toHaveProperty('revenueBasisUncovered')
     const sql = String(query.mock.calls.find((c) => String(c[0]).includes('FROM clients c'))![0])
     expect(sql).toContain(`${trackingMutedSql('c')} AS tracking_muted`)
   })

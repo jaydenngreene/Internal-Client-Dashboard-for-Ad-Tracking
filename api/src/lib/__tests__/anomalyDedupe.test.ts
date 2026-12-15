@@ -50,7 +50,7 @@ describe('anomaly alert dedupe', () => {
     expect(await detectAnomalies()).toBe(1)
     const body = String(sendAlert.mock.calls[0][2])
     expect(body).toMatch(/Spend up 100%/)
-    expect(body).toMatch(/ROAS dropped/)
+    expect(body).toMatch(/MER dropped/)
 
     sendAlert.mockReset()
     now += 86400000 // next morning, same problem
@@ -71,7 +71,7 @@ describe('anomaly alert dedupe', () => {
     yesterday = { cost: 200, revenue: 100 } // spend still up, ROAS now drops
     expect(await detectAnomalies()).toBe(1)
     const body = String(sendAlert.mock.calls[0][2])
-    expect(body).toMatch(/ROAS dropped/)
+    expect(body).toMatch(/MER dropped/)
     expect(body).not.toMatch(/Spend up/)
   })
 

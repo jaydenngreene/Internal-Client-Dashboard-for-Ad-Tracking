@@ -33,6 +33,8 @@ export const RULE_NAMES = {
   scale_wait: 'Scale: last {recentDays} days under half of target, wait',
   early_winner: 'Early winner: strong 7 days, raise {earlyRaisePct}',
   pair_shift: 'Shift budget from a slipping ad set to a climbing one',
+  breakout: '3-day CPA {breakoutUnderPct}+ under target on {breakoutMinPurchases}+ purchases: duplicate at a higher budget',
+  breakout_held: 'Breakout copy held target for {breakoutHeldDays} days: turn the original down or off',
   // Fatigue, starved
   fatigue: 'Fatigue: frequency high and link CTR down {fatigueCtrDropPct}+',
   scale_refresh: 'SCALE ad live {scaleRefreshDays}+ days: refresh',

@@ -29,6 +29,11 @@ import { resumeStuckIcaRuns, sendDueIcaQuestions } from './ica/pipeline'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
 import { runDecisionAttributionRecompute } from './decisionAttribution'
 import { ET_TZ } from './metrics/etDate'
+import { runBudgetSnapshots } from './budgetSnapshots'
+import { runFollowups } from './recFollowups'
+import { runBreakouts } from './breakout'
+import { runFunnelAlerts } from './funnel'
+import { runMetaRulesAudit } from './metaRulesAudit'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
 // instead of vanishing into a console.error nobody's watching. Recording the run
@@ -69,8 +74,10 @@ export async function runAndRecord(jobName: string, fn: () => Promise<unknown>):
 //   4:45     rulebook evaluate (fix/rules-engine): that morning's verdicts
 //   4:50     pause candidates, 4:55 budget reallocation, 5:00 creative fatigue
 //   5:05     tracking health, 5:10 anomaly detection, 5:15 creative results
+//   5:20     SOP follow-ups (pause or roll back, holds), 5:25 breakouts (fix/sop-gaps)
 //   5:30     health check (cloud), 6:00 morning brief (cloud)
 //   8:00     Slack updates (one daily run); weekly and monthly report emails
+//   9:00     funnel alerts; Mondays 9:30 Meta automated rules audit (read only)
 //   11 PM / 11:30 PM / midnight: audience sync, warehouse export, recommendation outcomes
 // Intraday refreshes: ad costs 10 AM, 4 PM, 10 PM (through ET today);
 // Shopify 10:05 AM, 4:05 PM, 10:05 PM; Klaviyo 10:10 AM, 4:10 PM, 10:10 PM.
@@ -109,6 +116,11 @@ export const ET_JOBS: EtJob[] = [
   { name: 'anomaly_detection', cron: '10 5 * * *', run: detectAnomalies },
   // Judges live test ads on the same synced numbers, before the 6 AM brief.
   { name: 'creative_results', cron: '15 5 * * *', run: judgeAllClients },
+  // SOP follow-ups on this morning's verdicts: the 3-days-after-a-cut "Pause
+  // or roll back" card, hold cards and re-checks (lib/recFollowups.ts).
+  { name: 'rec_followups', cron: '20 5 * * *', run: () => runFollowups() },
+  // Breakout cards and the breakout copy check (lib/breakout.ts).
+  { name: 'breakouts', cron: '25 5 * * *', run: () => runBreakouts() },
 
   // Intraday refreshes. Ad costs include ET today so pacing sees live spend;
   // the 4 AM run re-pulls each day whole.
@@ -124,6 +136,10 @@ export const ET_JOBS: EtJob[] = [
   { name: 'client_health', cron: '15 8 * * *', run: runHealthChecks },
   { name: 'creative_alerts', cron: '30 8,14 * * *', run: runCreativeAlerts },
   { name: 'setup_checklist_client', cron: '0 10 * * 1-5', run: runClientChecklists },
+  // Ecommerce funnel signals, each at most once an ET week (lib/funnel.ts).
+  { name: 'funnel_alerts', cron: '0 9 * * *', run: () => runFunnelAlerts() },
+  // Meta automated rules, read only (GET adrules_library), Mondays.
+  { name: 'meta_rules_audit', cron: '30 9 * * 1', run: () => runMetaRulesAudit() },
 
   // Nightly
   { name: 'audience_sync', cron: '0 23 * * *', run: runAudienceSyncs },
@@ -132,6 +148,9 @@ export const ET_JOBS: EtJob[] = [
 
   // Intervals (same expressions as before, now with the ET time zone set)
   { name: 'creative_build', cron: '*/15 * * * *', run: buildApproved },
+  // Budget changes made in Ads Manager: live budgets vs the last snapshot, so
+  // the 72h cooldown counts them (lib/budgetSnapshots.ts). Uses no verdicts.
+  { name: 'budget_snapshots', cron: '*/15 * * * *', run: runBudgetSnapshots },
   { name: 'shopify_journey', cron: '20 * * * *', run: runShopifyJourneySync },
   { name: 'close_off_recommendations', cron: '10,25,40,55 * * * *', run: closeOffRecommendationsForAll },
   { name: 'call_transcription', cron: '*/15 * * * *', run: transcribeAndScoreCalls },

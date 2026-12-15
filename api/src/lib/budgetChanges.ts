@@ -1,4 +1,6 @@
 import { db } from '../db'
+import { postChange } from './changeLog'
+import { scheduleCutFollowup } from './recFollowups'
 
 // Who changed a budget through Kado (2026-12-11). Each team member has their
 // own Kado login, and Slack clicks carry the Slack user, so a stale
@@ -6,7 +8,8 @@ import { db } from '../db'
 
 export interface Actor {
   label: string
-  via: 'slack' | 'dashboard'
+  /** ads_manager: a change Kado found in Meta that it didn't make (2026-12-14). */
+  via: 'slack' | 'dashboard' | 'ads_manager'
 }
 
 const slackNames = new Map<string, string>()
@@ -36,15 +39,36 @@ export async function kadoActor(userId: string | null | undefined): Promise<Acto
   return { label: full || u?.username || u?.email || 'Someone', via: 'dashboard' }
 }
 
+/**
+ * Log a budget change (Kado's own, or one found in Ads Manager), post it to the
+ * change log in the team channel, and book the 3-day follow-up when it was a
+ * cut (2026-12-14). Never throws: the Meta change already happened.
+ */
 export async function recordBudgetChange(c: {
   clientId: string; platform: string; objectId: string; beforeDaily: number | null; afterDaily: number | null; by: Actor
-}): Promise<void> {
-  await db
-    .query(
-      `INSERT INTO budget_changes (client_id, platform, object_id, before_daily, after_daily, changed_by, via) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [c.clientId, c.platform, c.objectId, c.beforeDaily, c.afterDaily, c.by.label, c.by.via]
+  objectName?: string | null; level?: 'adset' | 'campaign'; note?: string | null
+}): Promise<string | null> {
+  const { rows } = await db
+    .query<{ id: string }>(
+      `INSERT INTO budget_changes (client_id, platform, object_id, before_daily, after_daily, changed_by, via, object_name) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [c.clientId, c.platform, c.objectId, c.beforeDaily, c.afterDaily, c.by.label, c.by.via, c.objectName ?? null]
     )
-    .catch((err) => console.warn('[budget-changes] record failed', err))
+    .catch((err) => {
+      console.warn('[budget-changes] record failed', err)
+      return { rows: [] as { id: string }[] }
+    })
+  const id = rows[0]?.id ?? null
+  await postChange({
+    clientId: c.clientId, action: 'budget', level: c.level, objectId: c.objectId, objectName: c.objectName ?? null,
+    before: c.beforeDaily, after: c.afterDaily, by: c.by, note: c.note ?? null,
+  })
+  if (c.beforeDaily !== null && c.afterDaily !== null && c.afterDaily < c.beforeDaily) {
+    await scheduleCutFollowup({
+      clientId: c.clientId, platform: c.platform, objectId: c.objectId, objectName: c.objectName ?? null, level: c.level ?? 'adset',
+      budgetChangeId: id, beforeDaily: c.beforeDaily, afterDaily: c.afterDaily,
+    }).catch((err) => console.warn('[budget-changes] cut follow-up failed', err))
+  }
+  return id
 }
 
 const etTime = (d: Date) =>
@@ -64,5 +88,6 @@ export async function whoChangedBudget(platform: string, objectId: string, since
   )
   const r = rows[0]
   if (!r) return 'It was changed outside Kado (in Meta Ads Manager)'
+  if (r.via === 'ads_manager') return `It was changed in Meta Ads Manager (Kado saw it on ${etTime(new Date(r.created_at))})`
   return `${r.changed_by} changed it in Kado on ${etTime(new Date(r.created_at))}${r.via === 'slack' ? ' (from Slack)' : ''}`
 }

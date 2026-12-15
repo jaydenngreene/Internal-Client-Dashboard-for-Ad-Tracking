@@ -10,6 +10,8 @@ import { fatigueReason } from './recommendations/budgetCard'
 import { roasOf } from './recommendations/performance'
 import { getVerdicts } from './rulebook/store'
 import { getClientTarget } from './recommendations/targets'
+import { guardBudgetChange } from './rulebook/cooldown'
+import { annotateBudgetItems, budgetCardElements, budgetCardLines, cooldownContext, type BudgetAnnotation } from './budgetCards'
 
 // Kado recommendations you can act on from Slack (2026-12-11). The daily
 // brief lists each pending pause recommendation and creative fatigue flag
@@ -156,16 +158,20 @@ async function stepBudget(s: Sugg, side: Side, pct: number, by: Actor): Promise<
   const config = await metaConfig(s.client_id, s.platform)
   if (!config) return { message: `No ${s.platform} integration configured for this client`, stale: false }
   try {
+    const live = await getDailyBudgetBase(s.client_id, config, objectId)
     if (promised !== null) {
-      const live = await getDailyBudgetBase(s.client_id, config, objectId)
       if (live.daily === null) return { message: `${name} no longer has a daily budget of its own.`, stale: false }
       if (Math.abs(live.daily - promised) > Math.max(1, promised * 0.02)) {
         const who = await whoChangedBudget(s.platform, objectId, s.updated_at ?? s.created_at ?? null)
         return { message: `The budget changed since Kado suggested this. ${who}: it's ${money(live.daily)}/day now, not ${money(promised)}. Nothing was changed.`, stale: true }
       }
     }
+    // 72h cooldown (Kado and Ads Manager changes) and the 20% cap (2026-12-14).
+    const after = live.daily !== null ? live.daily * (1 + (side === 'to' ? pct : -pct) / 100) : null
+    const guard = await guardBudgetChange(s.client_id, objectId, live.daily, after)
+    if (!guard.ok) return { message: guard.message, stale: true }
     const r = await executeBudgetStep(s.platform, config, objectId, side === 'to' ? 'increase' : 'decrease', pct / 100)
-    await recordBudgetChange({ clientId: s.client_id, platform: s.platform, objectId, beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
+    await recordBudgetChange({ clientId: s.client_id, platform: s.platform, objectId, objectName: name, level: s.level === 'adset' ? 'adset' : 'campaign', beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
     return null
   } catch (err) {
     return { message: err instanceof Error ? err.message : String(err), stale: false }
@@ -316,7 +322,13 @@ export interface RecItem {
     campaign: string | null
     from: { name: string; daily: number | null; suggested: number | null; open: boolean }
     to: { name: string; daily: number | null; suggested: number | null; open: boolean }
+    fromId?: string | null
+    toId?: string | null
   }
+  /** Budget recs: the campaign or ad set whose budget changes. */
+  objectId?: string | null
+  /** Budget recs: headroom, cooldown and fit (lib/budgetCards.ts). */
+  budget?: BudgetAnnotation
 }
 
 /** -10/-15/-20% or +10/+15/+20% with the dollars; each asks "Are you sure you want to ...?" Yes / No. */
@@ -353,12 +365,16 @@ function budgetBlocks(r: RecItem): unknown[] {
   const b = r.dailyBudget ?? null
   const up = r.kind === 'b'
   return [
-    { type: 'section', block_id: `rec:${r.kind}:${r.id}`, text: { type: 'mrkdwn', text: cut(`*${up ? 'Raise' : 'Cut'} budget?* \`${esc(r.adName)}\`${b !== null ? ` (${money(b)}/day now)` : ''}\n${esc(r.why)}`, 2900) } },
+    { type: 'section', block_id: `rec:${r.kind}:${r.id}`, text: { type: 'mrkdwn', text: cut(`*${up ? 'Raise' : 'Cut'} budget?* \`${esc(r.adName)}\`${b !== null ? ` (${money(b)}/day now)` : ''}\n${esc(r.why)}${esc(budgetCardLines(r))}`, 2900) } },
     {
       type: 'actions',
       block_id: `recact:${r.kind}:${r.id}`,
-      elements: [...stepButtons(r.kind, r.id, up ? 'to' : 'from', r.adName, b, r.step ?? null), { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') }],
+      elements: (() => {
+        const dismiss = { type: 'button', action_id: `${REC_PREFIX}:dismiss:${r.kind}:${r.id}`, value: r.id, text: plain('Dismiss') }
+        return budgetCardElements(r, [...stepButtons(r.kind, r.id, up ? 'to' : 'from', r.adName, b, r.step ?? null), dismiss], dismiss)
+      })(),
     },
+    ...cooldownContext(r.budget?.cooldown),
   ]
 }
 
@@ -370,6 +386,8 @@ function pairBlocks(r: RecItem): unknown[] {
     const x = sd === 'from' ? p.from : p.to
     if (!x.open) return []
     const label = sd === 'from' ? ':small_red_triangle_down: *Cut*' : ':small_red_triangle: *Raise*'
+    const cooling = sd === 'from' ? r.budget?.cooldownFrom : r.budget?.cooldownTo
+    if (cooling) return [{ type: 'section', block_id: `rec:s:${r.id}:${sd}`, text: { type: 'mrkdwn', text: cut(`${label} \`${esc(x.name)}\`: ${cooling}.`, 2900) } }]
     return [
       { type: 'section', block_id: `rec:s:${r.id}:${sd}`, text: { type: 'mrkdwn', text: cut(`${label} \`${esc(x.name)}\`${x.daily !== null ? ` (${money(x.daily)}/day now)` : ''}.${pctText(x.suggested)}`, 2900) } },
       {
@@ -380,7 +398,7 @@ function pairBlocks(r: RecItem): unknown[] {
     ]
   }
   return [
-    { type: 'section', block_id: `rec:s:${r.id}`, text: { type: 'mrkdwn', text: cut(`*Shift budget between ad sets?*${p.campaign ? ` in \`${esc(p.campaign)}\`` : ''}\n${esc(r.why)}`, 2900) } },
+    { type: 'section', block_id: `rec:s:${r.id}`, text: { type: 'mrkdwn', text: cut(`*Shift budget between ad sets?*${p.campaign ? ` in \`${esc(p.campaign)}\`` : ''}\n${esc(r.why)}${esc(budgetCardLines(r))}`, 2900) } },
     ...side('from'),
     ...side('to'),
   ]
@@ -461,7 +479,7 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
   const versions = new Map<string, VariationOffer | null>()
   for (const r of wasWinning) versions.set(r.ad_id, await offerFor(clientId, r.ad_id, r.ad_name ?? r.ad_id, cpa, evidence?.get(r.ad_id)?.spend ?? 0))
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
-  return [
+  const items: RecItem[] = [
     ...b.map((r): RecItem => {
       if (r.kind === 'pair') {
         const f = sideOf(r, 'from'), t = sideOf(r, 'to')
@@ -471,11 +489,13 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
             campaign: r.from_parent_name ?? r.to_parent_name ?? null,
             from: { name: f.name, daily: f.promised, suggested: n(r.from_step_percent), open: r.from_decision === null },
             to: { name: t.name, daily: t.promised, suggested: n(r.step_percent), open: r.to_decision === null },
+            fromId: f.objectId,
+            toId: t.objectId,
           },
         }
       }
       const sd = sideOf(r, r.kind === 'increase' ? 'to' : 'from')
-      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised, step: n(r.step_percent) } // rollback = a cut
+      return { kind: r.kind === 'increase' ? 'b' : 'd', id: r.id, adName: sd.name, why: r.reasoning, dailyBudget: sd.promised, step: n(r.step_percent), objectId: sd.objectId } // rollback = a cut
     }),
     ...p.map((r) => ({ kind: 'p' as const, id: r.id, adName: r.ad_name ?? r.ad_id, why: r.reason })),
     ...f.map((r) => {
@@ -492,6 +512,8 @@ export async function listRecItems(clientId: string, limit = 5): Promise<RecItem
       }
     }),
   ]
+  // Headroom, cooldown and fit on the budget cards (2026-12-14).
+  return annotateBudgetItems(clientId, items)
 }
 
 /** The message after a click: that recommendation's buttons become one line saying what happened. */

@@ -15,6 +15,7 @@ import { asksTurnOff, MAX_OFF_TARGETS, OffTarget, resolveOffTargets } from './to
 import { getDecisionSourceState, latestEvaluation } from './rulebook/store'
 import { SOURCE_LABEL, type DecisionSource } from './rulebook/source'
 import { BREAK_EVEN_UNKNOWN } from './rulebook/explain'
+import { getHeadroom, pacingNote } from './budgetAware'
 
 // Morning brief layout (2026-12-09). The overnight agent decides WHAT matters
 // (headline, to-dos, ad notes); Kado fills in every number and draws the
@@ -270,11 +271,14 @@ export async function buildDailyBrief(
   const monthText =
     `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${ROAS_LABEL.mer} ${roasX(m.blendedRoas)}` +
     (g ? ` · ${Math.round(g.pctOfGoal)}% of the ${money(g.monthly)} goal, ${g.status.replace('_', ' ')}` : '')
-  blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}`))
+  // Monthly ad budget pacing (2026-12-14, SOP 7b, lib/budgetAware.ts).
+  const pacing = await getHeadroom(clientId).then(pacingNote).catch(() => null)
+  blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}${pacing ? `\n${esc(pacing)}` : ''}`))
   text.push(
     `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${ROAS_LABEL.mer} ${roasX(y.blendedRoas)}, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
     `Last 7 days: ${weekText}`,
     `Month so far: ${monthText}`,
+    ...(pacing ? [pacing] : []),
     ''
   )
 

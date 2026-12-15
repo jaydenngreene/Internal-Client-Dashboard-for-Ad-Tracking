@@ -77,7 +77,7 @@ export async function closeChangedBudgets(clientId: string): Promise<number> {
           [s.platform, id, s.updated_at ?? s.created_at]
         )
         if (!own.length) {
-          await recordBudgetChange({ clientId, platform: s.platform, objectId: id, beforeDaily: Number(was), afterDaily: now, by: { label: 'Someone (in Meta Ads Manager)', via: 'dashboard' } })
+          await recordBudgetChange({ clientId, platform: s.platform, objectId: id, beforeDaily: Number(was), afterDaily: now, by: { label: 'Someone', via: 'ads_manager' } })
         }
         break
       } catch (err) {

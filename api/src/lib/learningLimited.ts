@@ -11,6 +11,8 @@ import { targetsWarmAudience } from '../jobs/adCosts/facebook'
 import { BUDGET_STEPS } from './recActions'
 import { getTodaysVerdictsFor, type SavedVerdict } from './rulebook/store'
 import { verdictRuleLine, verdictSourceLine } from './rulebook/cards'
+import { cooldownLabels, guardBudgetChange } from './rulebook/cooldown'
+import { combineAmounts, combineConfirmText, moveFor, type CombineMode } from './llCombine'
 
 // Learning Limited cards (2026-12-14, Jayden). An active Meta ad set that has
 // been Learning Limited for 3+ days gets a card under Decide in the morning
@@ -297,6 +299,7 @@ export type LLAction =
   | { verb: 'open'; fix: Fix; clientId: string; adsetId: string }
   | { verb: 'back' | 'dismiss'; clientId: string; adsetId: string }
   | { verb: 'combine'; clientId: string; adsetId: string; target: string }
+  | { verb: 'combinego'; clientId: string; adsetId: string; target: string; mode: CombineMode }
   | { verb: 'raise'; clientId: string; adsetId: string; pct: number; cents: number }
   | { verb: 'widen'; clientId: string; adsetId: string; opt: WidenOpt }
   | { verb: 'addaud'; clientId: string; adsetId: string; audience: string }
@@ -315,6 +318,8 @@ export function decodeLL(actionId: string, picked?: string | null): LLAction | n
       return { verb, ...base }
     case 'combine':
       return picked && META_ID.test(picked) && picked !== adsetId ? { verb, ...base, target: picked } : null
+    case 'combinego':
+      return META_ID.test(x ?? '') && x !== adsetId && ['cap', 'full', 'none'].includes(y) ? { verb, ...base, target: x, mode: y as CombineMode } : null
     case 'raise': {
       const pct = Number(x), c = Number(y)
       return (BUDGET_STEPS as readonly number[]).includes(pct) && Number.isInteger(c) && c > 0 ? { verb, ...base, pct, cents: c } : null
@@ -352,12 +357,14 @@ export async function handleLL(act: LLAction, slackUser: string, by: Actor): Pro
     if (act.fix === 'raise') return openRaise(a, m, card.suggestion)
     return openWiden(a, m)
   }
-  const id = await claim(a.clientId, a.adsetId, act.verb === 'addaud' ? 'widen' : act.verb, slackUser)
+  // Picking the ad set shows the two amounts (20% cap, or the full budget) before anything changes.
+  if (act.verb === 'combine') return confirmCombine(a, m, act.target)
+  const id = await claim(a.clientId, a.adsetId, act.verb === 'addaud' ? 'widen' : act.verb === 'combinego' ? 'combine' : act.verb, slackUser)
   if (!id) return { ok: false, message: ALREADY }
   let r: { ok: true; line: string } | { ok: false; message: string }
   try {
     r =
-      act.verb === 'combine' ? await doCombine(a, m, act.target, who, by)
+      act.verb === 'combinego' ? await doCombine(a, m, act.target, who, by, act.mode)
       : act.verb === 'raise' ? await doRaise(a, m, act.pct, act.cents, who, by)
       : act.verb === 'widen' ? await doWiden(a, m, { opt: act.opt }, who)
       : await doWiden(a, m, { audience: (act as { audience: string }).audience }, who)
@@ -390,7 +397,7 @@ async function openCombine(a: LimitedAdset, m: Meta, s: Suggestion): Promise<LLR
   const pickWhy = [`${stats.get(pick.id)?.conversions ?? 0} ${plural} in the last 7 days`, ...(pick.campaign_id === src.campaign_id ? ['same campaign'] : [])].join(', ')
   const budget = cents(src.daily_budget)
   const budgetText = budget
-    ? `Its ${money(budget / 100)}/day moves to the ad set you pick when that one has its own daily budget.`
+    ? `Up to 20% of the picked ad set's budget moves over from its ${money(budget / 100)}/day (or the full budget, if you pick that next) when the picked one has its own daily budget.`
     : 'Its budget is on the campaign, so no budget moves.'
   return {
     ok: true,
@@ -412,12 +419,6 @@ async function openCombine(a: LimitedAdset, m: Meta, s: Suggestion): Promise<LLR
               text: plain(`${i === 0 ? 'Kado pick: ' : ''}${x.name ?? x.id}${x.campaign?.name ? ` (${x.campaign.name})` : ''}`),
               value: x.id,
             })),
-            confirm: {
-              title: plain('Combine these ad sets?'),
-              text: { type: 'mrkdwn', text: cut(`Kado copies the ads of *${esc(a.name)}* into the ad set you picked, moves the budget as the card says, and pauses *${esc(a.name)}*. You can turn it back on in Meta.`, 300) },
-              confirm: plain('Yes, combine'),
-              deny: plain('No'),
-            },
           },
           backButton(a),
         ],
@@ -426,12 +427,55 @@ async function openCombine(a: LimitedAdset, m: Meta, s: Suggestion): Promise<LLR
   }
 }
 
-async function doCombine(a: LimitedAdset, m: Meta, targetId: string, who: string, by: Actor): Promise<{ ok: true; line: string } | { ok: false; message: string }> {
+/** After the pick: "Move up to 20%" or "Move the full budget ($X/day)", each confirm showing both amounts. */
+async function confirmCombine(a: LimitedAdset, m: Meta, targetId: string): Promise<LLResult> {
+  const all = await activeAdsets(m)
+  const src = all.find((x) => x.id === a.adsetId)
+  const tgt = all.find((x) => x.id === targetId)
+  if (!src || !tgt || !sameGoal(src, tgt)) return { ok: false, message: "That ad set isn't active with the same goal any more. Nothing was changed." }
+  const tgtName = tgt.name ?? tgt.id
+  const amounts = combineAmounts(cents(src.daily_budget), cents(tgt.daily_budget))
+  const cooling = amounts.canMove ? (await cooldownLabels(a.clientId, [tgt.id])).get(tgt.id) ?? null : null
+  const t = cents(tgt.daily_budget) ?? 0
+  const go = (mode: CombineMode, label: string, primary = false) => ({
+    type: 'button',
+    action_id: aid('combinego', a, tgt.id, mode),
+    value: mode,
+    text: plain(label),
+    ...(primary ? { style: 'primary' } : {}),
+    confirm: {
+      title: plain('Combine these ad sets?'),
+      text: { type: 'mrkdwn', text: cut(combineConfirmText(esc(a.name), esc(tgtName), t, amounts, mode), 300) },
+      confirm: plain('Yes, combine'),
+      deny: plain('No'),
+    },
+  })
+  const buttons = !amounts.canMove || cooling
+    ? [go('none', 'Combine (no budget moves)', true)]
+    : [go('cap', `Move up to 20% (+${money(amounts.capCents / 100)}/day)`, true), go('full', `Move the full budget (${money(amounts.fullCents / 100)}/day)`)]
+  const head = !amounts.canMove
+    ? `*Combine into* \`${esc(tgtName)}\`: no budget moves (one of them has its budget on the campaign).`
+    : cooling
+      ? `*Combine into* \`${esc(tgtName)}\`: its budget changed in the last 72 hours, so no budget moves now. ${cooling}.`
+      : `*Combine into* \`${esc(tgtName)}\` (${money(t / 100)}/day): budgets move 20% at a time, so Kado moves ${money(amounts.capCents / 100)}/day unless you pick the full ${money(amounts.fullCents / 100)}/day.`
+  return { ok: true, rows: [section(rowId(a.adsetId, 1), head), { type: 'actions', block_id: rowId(a.adsetId, 2), elements: [...buttons, backButton(a)] }] }
+}
+
+async function doCombine(a: LimitedAdset, m: Meta, targetId: string, who: string, by: Actor, mode: CombineMode = 'cap'): Promise<{ ok: true; line: string } | { ok: false; message: string }> {
   const all = await activeAdsets(m)
   const src = all.find((x) => x.id === a.adsetId)
   const tgt = all.find((x) => x.id === targetId)
   if (!src) return { ok: false, message: `\`${a.name}\` isn't active in Meta any more. Nothing was changed.` }
   if (!tgt || !sameGoal(src, tgt) || isKadoTestCampaign(tgt.campaign?.name)) return { ok: false, message: "That ad set isn't active with the same goal any more. Nothing was changed." }
+  {
+    // 72h cooldown on the target, and the 20% cap unless "Move the full budget" was picked.
+    const t0 = cents(tgt.daily_budget)
+    const mv = moveFor(mode, combineAmounts(cents(src.daily_budget), t0))
+    if (t0 && mv > 0) {
+      const g = await guardBudgetChange(a.clientId, tgt.id, t0 / 100, (t0 + mv) / 100, { allowFull: mode === 'full' })
+      if (!g.ok) return { ok: false, message: g.message }
+    }
+  }
   const ads = ((await metaGraph('GET', `${src.id}/ads`, m.token, { fields: 'id,name', effective_status: ['ACTIVE'], limit: 100 })).data ?? []) as { id: string; name?: string }[]
   if (!ads.length) return { ok: false, message: `\`${a.name}\` has no active ads to move. Nothing was changed.` }
   let copied = 0
@@ -446,15 +490,16 @@ async function doCombine(a: LimitedAdset, m: Meta, targetId: string, who: string
   const tgtName = tgt.name ?? tgt.id
   let moved = ''
   const s = cents(src.daily_budget), t = cents(tgt.daily_budget)
-  if (s && t) {
+  const move = moveFor(mode, combineAmounts(s, t))
+  if (s && t && move > 0) {
     try {
-      const r = await executeBudgetStep('facebook_ads', m.config, tgt.id, 'increase', s / t)
-      await recordBudgetChange({ clientId: a.clientId, platform: 'facebook_ads', objectId: tgt.id, beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
-      moved = `, its ${money(s / 100)}/day moved over (\`${esc(tgtName)}\` now ${money(r.afterCents / 100)}/day)`
+      const r = await executeBudgetStep('facebook_ads', m.config, tgt.id, 'increase', move / t)
+      await recordBudgetChange({ clientId: a.clientId, platform: 'facebook_ads', objectId: tgt.id, objectName: tgtName, level: 'adset', beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by, note: `Combined ${a.name} into it.` })
+      moved = `, ${money(move / 100)}/day moved over${mode === 'full' ? ' (the full budget)' : move < s ? ` (20% cap; ${money((s - move) / 100)}/day freed)` : ''} (\`${esc(tgtName)}\` now ${money(r.afterCents / 100)}/day)`
     } catch (err) {
       return { ok: false, message: `Kado copied all ${copied} ads into \`${tgtName}\`, but Meta refused the budget move: ${(err as Error).message}. \`${a.name}\` is still on; pause it or move its budget in Meta.` }
     }
-  } else if (s) moved = `; \`${esc(tgtName)}\`'s budget is on its campaign, so the ${money(s / 100)}/day wasn't moved`
+  } else if (s && !t) moved = `; \`${esc(tgtName)}\`'s budget is on its campaign, so the ${money(s / 100)}/day wasn't moved`
   await metaGraph('POST', src.id, m.token, { status: 'PAUSED' })
   return { ok: true, line: `:link: Learning Limited \`${esc(a.name)}\` *combined into* \`${esc(tgtName)}\` by ${who}: ${copied} ad${copied === 1 ? '' : 's'} copied${moved}, \`${esc(a.name)}\` paused (changed in Meta).` }
 }
@@ -476,11 +521,12 @@ async function openRaise(a: LimitedAdset, m: Meta, s: Suggestion): Promise<LLRes
   const o = await budgetOwner(a, m)
   if ('error' in o) return { ok: false, message: o.error }
   const daily = o.cents / 100
-  const { rows: last } = await db.query<{ days: number }>(
-    `SELECT EXTRACT(DAY FROM NOW() - created_at)::int AS days FROM budget_changes WHERE client_id = $1 AND object_id = $2 ORDER BY created_at DESC LIMIT 1`,
-    [a.clientId, o.id]
-  )
-  const recent = last[0] && last[0].days < 3 ? ` Its budget was changed in Kado ${last[0].days === 0 ? 'today' : `${last[0].days} day${last[0].days === 1 ? '' : 's'} ago`}; Kado waits 3 days between raises.` : ''
+  // 72h cooldown, counting Kado and Ads Manager changes (2026-12-14).
+  const cooling = (await cooldownLabels(a.clientId, [o.id])).get(o.id) ?? null
+  if (cooling) {
+    return { ok: true, rows: [section(rowId(a.adsetId, 1), `*Raise budget:* its budget changed in the last 72 hours (in Kado or Ads Manager). ${cooling}.`), { type: 'actions', block_id: rowId(a.adsetId, 2), elements: [backButton(a)] }] }
+  }
+  const recent = ''
   const step = s.fix === 'raise' && !recent ? 20 : 10
   const cpa = cpaOf(a)
   const where = o.level === 'campaign' ? `Its budget is on the campaign \`${esc(a.campaignName ?? a.campaignId ?? '')}\` (${money(daily)}/day), shared with the campaign's other ad sets, so Meta decides how much of a raise this one gets.` : `${money(daily)}/day now.`
@@ -524,8 +570,10 @@ async function doRaise(a: LimitedAdset, m: Meta, pct: number, shownCents: number
   if (Math.abs(o.cents - shownCents) > Math.max(100, shownCents * 0.02)) {
     return { ok: false, message: `The budget changed since the card was opened: it's ${money(o.cents / 100)}/day now, not ${money(shownCents / 100)}. Nothing was changed. Press Raise budget again for fresh numbers.` }
   }
+  const g = await guardBudgetChange(a.clientId, o.id, o.cents / 100, (o.cents * (1 + pct / 100)) / 100)
+  if (!g.ok) return { ok: false, message: g.message }
   const r = await executeBudgetStep('facebook_ads', m.config, o.id, 'increase', pct / 100)
-  await recordBudgetChange({ clientId: a.clientId, platform: 'facebook_ads', objectId: o.id, beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
+  await recordBudgetChange({ clientId: a.clientId, platform: 'facebook_ads', objectId: o.id, objectName: o.level === 'campaign' ? a.campaignName ?? o.id : a.name, level: o.level, beforeDaily: r.beforeCents / 100, afterDaily: r.afterCents / 100, by })
   const what = o.level === 'campaign' ? `its campaign \`${esc(a.campaignName ?? o.id)}\`` : `\`${esc(a.name)}\``
   return { ok: true, line: `:chart_with_upwards_trend: Learning Limited \`${esc(a.name)}\`: ${what} budget *raised ${pct}%* by ${who} (${money(r.beforeCents / 100)} → ${money(r.afterCents / 100)}/day, changed in Meta).` }
 }

@@ -131,6 +131,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/creative-tags/performance': 'client',
   '/clients/:id/budget-reallocations': 'client',
   '/clients/:id/recommendation-target': 'client',
+  '/clients/:id/rule-settings': 'client',
   '/clients/:id/targets': 'client',
   '/clients/:id/recommendation-outcomes': 'client',
   '/clients/:id/export': 'client',

@@ -11,6 +11,8 @@ vi.mock('../../lib/budgetChanges', () => ({ kadoActor: async () => ({ label: 'Jo
 vi.mock('../../lib/rulebook/target', () => ({ getRulebookTarget: async () => ({ cpa: 30, roas: 3, source: 'manual_roas', breakEvenKnown: false }) }))
 
 import { ruleSettingsRoutes } from '../ruleSettings'
+import { neededFor } from '../../lib/access'
+import { RESOLVERS } from '../../lib/ownership'
 
 async function app() {
   const a = Fastify()
@@ -81,5 +83,15 @@ describe('PATCH /clients/:id/rule-settings', () => {
     expect(res.statusCode).toBe(400)
     expect(res.json().errors).toEqual(['scaleRefreshDays must be between 14 and 28'])
     expect(connQuery).not.toHaveBeenCalled()
+  })
+})
+
+describe('rule-settings access', () => {
+  it('account leads and up may change settings; anyone with the client may view', () => {
+    expect(neededFor('PATCH', '/clients/:id/rule-settings')).toBe('account_lead')
+    expect(neededFor('GET', '/clients/:id/rule-settings')).toBe('view')
+  })
+  it('the route is checked against the client it names', () => {
+    expect(RESOLVERS['/clients/:id/rule-settings']).toBe('client')
   })
 })

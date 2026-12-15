@@ -44,6 +44,7 @@ import { trackingHealthRoutes } from './routes/trackingHealth'
 import { notificationsRoutes } from './routes/notifications'
 import { creativeTagRoutes } from './routes/creativeTags'
 import { budgetReallocationRoutes } from './routes/budgetReallocation'
+import { monthlyBudgetRoutes } from './routes/monthlyBudget'
 import { recommendationRoutes } from './routes/recommendations'
 import { dataExportRoutes } from './routes/dataExport'
 import { paceRoutes } from './routes/pace'
@@ -245,6 +246,7 @@ app.register(
     instance.register(trackingHealthRoutes)
     instance.register(creativeTagRoutes)
     instance.register(budgetReallocationRoutes)
+    instance.register(monthlyBudgetRoutes)
     instance.register(recommendationRoutes)
     instance.register(dataExportRoutes)
     instance.register(paceRoutes)

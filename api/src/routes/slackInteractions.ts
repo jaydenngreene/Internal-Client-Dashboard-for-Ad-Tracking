@@ -16,6 +16,7 @@ import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAd
 import { openVideoAdForm, refreshVideoAdForm, submitVideoAd } from '../lib/videoAds/flow'
 import { decodeChecklistAction, isChecklistAction } from '../lib/setupSlack/render'
 import { handleChecklistAction, onSetupChanged } from '../lib/setupSlack/run'
+import { handleSopAction, isSopAction } from '../lib/sopActions'
 
 // Slack interactivity (2026-12-09): the Done / Dismiss checkboxes and Undo
 // buttons on morning-brief to-dos. Slack posts every click here (set as the
@@ -171,6 +172,8 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     }
 
     if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
+    // SOP cards (lib/sopActions.ts): follow-ups, breakout, raise options.
+    if (isSopAction(payload.actions[0].action_id)) return reply.send(handleSopAction(payload, userId))
 
     // Video ad form: the "Open the form" button under "@Kado new ad", and the
     // form's own "Where it goes" / campaign pickers (rebuild the form).

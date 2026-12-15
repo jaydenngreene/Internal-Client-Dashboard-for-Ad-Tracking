@@ -16,7 +16,7 @@ export interface SettingSpec {
   /** Integer only. */
   int?: boolean
   label: string
-  group: 'numbers' | 'tested' | 'ads' | 'budgets' | 'hold' | 'learning' | 'winner' | 'scale' | 'fatigue' | 'starved' | 'test_ads' | 'client_budget'
+  group: 'numbers' | 'tested' | 'ads' | 'budgets' | 'hold' | 'learning' | 'winner' | 'scale' | 'fatigue' | 'starved' | 'test_ads' | 'client_budget' | 'breakout' | 'funnel'
 }
 
 const s = (group: SettingSpec['group'], d: number, min: number, max: number, unit: SettingUnit, label: string, int = false): SettingSpec => ({
@@ -102,6 +102,22 @@ export const RULE_SETTINGS_SPEC = {
   newAdsetTestDays: s('client_budget', 7, 3, 28, 'days', 'New ad set: test length', true),
   minAdsPerAdset: s('client_budget', 2, 1, 10, 'count', 'Fewest ads in a new ad set', true),
   consolidateWeeklyPurchases: s('client_budget', 50, 10, 100, 'count', 'Suggest consolidating when the budget is under target CPA x this / 7 per day', true),
+
+  // Breakout (SOP 2026-12-14): duplicate a strong ad set at a higher budget
+  breakoutUnderPct: s('breakout', 0.3, 0.1, 0.9, 'fraction', 'Breakout: 3-day CPA at least this far under target'),
+  breakoutMinPurchases: s('breakout', 5, 1, 100, 'count', 'Breakout: purchases in those 3 days', true),
+  breakoutHeldDays: s('breakout', 3, 1, 14, 'days', 'Breakout: days the copy holds target before the original is turned down', true),
+  breakoutReofferDays: s('breakout', 7, 1, 28, 'days', 'Breakout: days before the same ad set is offered again', true),
+
+  // Funnel signals (ecommerce, weekly)
+  funnelGoodCtr: s('funnel', 0.01, 0.001, 0.1, 'fraction', 'Funnel: link CTR at or above this is a good click-through'),
+  funnelCheapCpcShare: s('funnel', 0.05, 0.01, 0.5, 'fraction', 'Funnel: cost per link click at or under this share of target CPA is cheap'),
+  funnelLowAtcRate: s('funnel', 0.03, 0.005, 0.2, 'fraction', 'Funnel: add to cart rate under this is few add to carts'),
+  funnelHighAtcRate: s('funnel', 0.08, 0.01, 0.5, 'fraction', 'Funnel: add to cart rate at or above this is lots of add to carts'),
+  funnelLowCartToPurchase: s('funnel', 0.2, 0.05, 0.9, 'fraction', 'Funnel: purchases per add to cart under this is few purchases'),
+  funnelMinLinkClicks: s('funnel', 500, 50, 100000, 'count', 'Funnel: link clicks needed in the week', true),
+  funnelMinSessions: s('funnel', 300, 50, 100000, 'count', 'Funnel: store sessions needed in the week', true),
+  funnelMinAddToCarts: s('funnel', 30, 5, 10000, 'count', 'Funnel: add to carts needed in the week', true),
 } as const satisfies Record<string, SettingSpec>
 
 export type RuleSettingKey = keyof typeof RULE_SETTINGS_SPEC

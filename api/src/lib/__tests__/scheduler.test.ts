@@ -38,6 +38,9 @@ describe('scheduler', () => {
     expect(at('tracking_health')).toBe(hm(5, 5))
     expect(at('anomaly_detection')).toBe(hm(5, 10))
     expect(at('creative_results')).toBe(hm(5, 15))
+    expect(at('rec_followups')).toBe(hm(5, 20))
+    expect(at('breakouts')).toBe(hm(5, 25))
+    expect(at('funnel_alerts')).toBe(hm(9, 0))
     expect(at('slack_updates')).toBe(hm(8, 0))
     expect(at('audience_sync')).toBe(hm(23, 0))
     expect(at('warehouse_export')).toBe(hm(23, 30))
@@ -48,12 +51,18 @@ describe('scheduler', () => {
     const order = [
       'cost_per_purchase_refresh', 'shopify_analytics', 'klaviyo_sync', 'ad_cost_sync', 'ad_fatigue_sync', 'rulebook_evaluate',
       'pause_candidates', 'budget_reallocation', 'creative_fatigue', 'tracking_health', 'anomaly_detection', 'creative_results',
+      'rec_followups', 'breakouts',
     ].map(at)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
     expect(new Set(order.slice(3)).size).toBe(order.length - 3)
     // Fatigue data lands after ad costs and before the rulebook reads it.
     expect(at('ad_cost_sync')).toBeLessThan(at('ad_fatigue_sync'))
     expect(at('ad_fatigue_sync')).toBeLessThan(at('rulebook_evaluate'))
+    // SOP cards read this morning's verdicts, after every other card job so the
+    // one-card-per-ad-set check sees them.
+    expect(at('rec_followups')).toBeGreaterThan(at('budget_reallocation'))
+    expect(at('rec_followups')).toBeGreaterThan(at('creative_fatigue'))
+    expect(at('breakouts')).toBeGreaterThan(at('rulebook_evaluate'))
     // Cloud tasks: health check 5:30 AM, brief 6:00 AM come after every card job.
     expect(Math.max(...order)).toBeLessThan(hm(5, 30))
   })
@@ -62,6 +71,11 @@ describe('scheduler', () => {
     expect(RULEBOOK_EVALUATE.cron).toBe('45 4 * * *')
     expect(RULEBOOK_EVALUATE.run).toBeTypeOf('function')
     expect(ET_JOBS).toContain(RULEBOOK_EVALUATE)
+  })
+
+  it('SOP jobs: Meta rules audit Mondays, Ads Manager budget watcher every 15 minutes', () => {
+    expect(ET_JOBS.find((j) => j.name === 'meta_rules_audit')?.cron).toBe('30 9 * * 1')
+    expect(ET_JOBS.find((j) => j.name === 'budget_snapshots')?.cron).toBe('*/15 * * * *')
   })
 
   it('intraday refreshes: ad costs, Shopify, Klaviyo', () => {

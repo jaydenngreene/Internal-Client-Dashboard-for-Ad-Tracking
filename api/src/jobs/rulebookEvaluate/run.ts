@@ -8,7 +8,7 @@ import { getAdDecisionStats, getDailyAdRows } from '../../lib/metrics/adStats'
 import { getLearningStatus } from '../../lib/metrics/learning'
 import { getAccountRunRate } from '../../lib/metrics/spend'
 import { getLiveMeta } from '../../lib/liveAds'
-import { evaluateDay, type EvalMeta } from '../../lib/rulebook/evaluate'
+import { evaluateDay, type EvalMeta, type EvaluationInput } from '../../lib/rulebook/evaluate'
 import { markEvaluationFailed, markSourceWarned, saveEvaluation, updateDecisionSourceState } from '../../lib/rulebook/store'
 import type { BudgetChange } from '../../lib/rulebook/types'
 import { getSlackConfig } from '../../lib/slackUpdates'
@@ -148,7 +148,9 @@ async function firstSpendDates(clientId: string): Promise<Map<string, string>> {
   return new Map(rows.map((r) => [r.id, r.first]))
 }
 
-export async function evaluateClient(clientId: string, now: Date = new Date()) {
+/** Everything evaluateDay needs for one client today (also used by the SOP
+ * jobs, lib/sop/ruleInputs.ts, so they judge on the same numbers). */
+export async function loadEvaluationInput(clientId: string, now: Date = new Date()) {
   const today = etToday(now)
   const settings = await getRuleSettings(clientId)
   const checkWindow = settledWindow(settings.trackingCheckDays, now)
@@ -162,9 +164,7 @@ export async function evaluateClient(clientId: string, now: Date = new Date()) {
     db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [clientId]),
   ])
   const choice = chooseSource(check, settings)
-  // Target drift: the real 30-day target fell 15%+ in 60 days (the brief warns).
-  target.drift = await getTargetDrift(clientId, target, { settings, now }).catch(() => null)
-  const { verdicts } = evaluateDay({
+  const input: EvaluationInput = {
     today,
     now,
     settings,
@@ -176,7 +176,16 @@ export async function evaluateClient(clientId: string, now: Date = new Date()) {
     target,
     source: choice.source,
     ecommerce: niche.rows[0]?.niche === 'ecommerce',
-  })
+  }
+  return { input, check, choice }
+}
+
+export async function evaluateClient(clientId: string, now: Date = new Date()) {
+  const { input, check, choice } = await loadEvaluationInput(clientId, now)
+  const { today, fullSettings: settings, target } = input
+  // Target drift: the real 30-day target fell 15%+ in 60 days (the brief warns).
+  target.drift = await getTargetDrift(clientId, target, { settings, now }).catch(() => null)
+  const { verdicts } = evaluateDay(input)
   await saveEvaluation({ clientId, asOf: today, source: choice.source, trackingRatio: choice.ratio, target, settings, dataLabel: DATA_LABEL, verdicts })
   const state = await updateDecisionSourceState(clientId, choice, check)
   if (state.warn) await postTrackingWarning(clientId, choice.source, choice.reason).catch((err) => console.error('[rulebook] tracking warning failed', err))

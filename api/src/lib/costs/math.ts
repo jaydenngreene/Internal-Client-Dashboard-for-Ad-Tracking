@@ -75,7 +75,7 @@ export function orderCogs(lines: CostLine[], cogsPercent: number | null): OrderC
     if (l.unitCost !== null && l.unitCost !== undefined && Number.isFinite(l.unitCost) && l.unitCost >= 0) {
       out.costedCogs += q * l.unitCost
       out.unitsCosted += q
-      if (l.costSource === 'estimated_current') out.unitsEstimated += q
+      if (l.costSource === 'estimated_current' || l.costSource === 'estimated_product') out.unitsEstimated += q
       else if (l.costSource === 'manual_title') out.unitsManual += q
     } else {
       out.fallbackCogs += lineNet(l) * (pct / 100)

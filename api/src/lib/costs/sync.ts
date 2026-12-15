@@ -2,7 +2,7 @@ import { db } from '../../db'
 import { etDateOf, formatEtTime } from '../metrics/etDate'
 import { shopifyAuth } from '../../jobs/shopifyAnalytics/run'
 import { SALE_WINDOW_HOURS } from './lineCost'
-import { fetchCostOrders, graphqlOrderFee, parseGraphqlLineItems, TITLE_COST_LOOKUP, upsertLineItems, upsertOrderFee } from './lineItems'
+import { fetchCostOrders, graphqlOrderFee, parseGraphqlLineItems, PRODUCT_MEDIAN_LOOKUP, TITLE_COST_LOOKUP, upsertLineItems, upsertOrderFee } from './lineItems'
 import { adminGraphql, canReadUnitCosts, getAccessScopes, missingCostScopes, type FetchLike, type ShopifyAuth } from './shopifyAdmin'
 
 // shopify_costs (2026-12-14, fix/costs): 3:50 AM ET, after shopify_analytics
@@ -13,7 +13,8 @@ import { adminGraphql, canReadUnitCosts, getAccessScopes, missingCostScopes, typ
 //      item into variant_costs. Without them: skipped.
 //   4. (fix/costs-2) every saved line without a cost at sale is re-resolved:
 //      the variant's current cost (estimated_current, refreshed when it
-//      changes), else the manual title cost, else the COGS %. A cost at sale
+//      changes), else, when the variant is gone, the median of the
+//      product's current variant costs (estimated_product), else the manual title cost, else the COGS %. A cost at sale
 //      (cost_source 'shopify') is never overwritten.
 //   3. with read_orders: the last FEE_RECHECK_DAYS days of orders without an
 //      actual fee are read again (fees appear once a payment is captured), and
@@ -69,6 +70,7 @@ export async function syncVariantCosts(clientId: string, auth: ShopifyAuth, f?: 
 export const REFRESH_LINE_COSTS_SQL = `WITH r AS (
   SELECT l.id, l.purchased_at,
          COALESCE(vc.unit_cost, vt.unit_cost) AS cur,
+         pm.cost AS pm,
          CASE WHEN l.product_id IS NULL THEN tc.unit_cost END AS manual
   FROM order_line_items l
   LEFT JOIN variant_costs vc ON vc.client_id = l.client_id AND vc.variant_id = l.variant_id
@@ -77,12 +79,14 @@ export const REFRESH_LINE_COSTS_SQL = `WITH r AS (
     WHERE l.variant_id IS NULL AND v2.client_id = l.client_id AND v2.unit_cost IS NOT NULL
       AND kado_title_key(v2.product_title) = kado_title_key(l.title) AND kado_variant_key(v2.variant_title) = kado_variant_key(l.variant_title)
     ORDER BY v2.updated_at DESC LIMIT 1) vt ON TRUE
+  LEFT JOIN LATERAL (SELECT CASE WHEN l.product_id IS NOT NULL THEN (${PRODUCT_MEDIAN_LOOKUP('l.client_id', 'l.product_id')}) END AS cost) pm ON TRUE
   LEFT JOIN LATERAL (${TITLE_COST_LOOKUP('l.client_id', 'l.title', 'l.variant_title')}) tc ON TRUE
   WHERE l.client_id = $1 AND l.cost_source <> 'shopify'
 ), n AS (
-  SELECT id, COALESCE(cur, manual) AS cost,
+  SELECT id, COALESCE(cur, pm, manual) AS cost,
          CASE WHEN cur IS NOT NULL AND purchased_at >= NOW() - interval '${SALE_WINDOW_HOURS} hours' THEN 'shopify'
               WHEN cur IS NOT NULL THEN 'estimated_current'
+              WHEN pm IS NOT NULL THEN 'estimated_product'
               WHEN manual IS NOT NULL THEN 'manual_title'
               ELSE 'fallback_pct' END AS source
   FROM r

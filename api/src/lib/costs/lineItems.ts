@@ -155,9 +155,20 @@ export const TITLE_COST_LOOKUP = (client: string, title: string, variant: string
   `SELECT t.unit_cost FROM client_title_costs t WHERE t.client_id = ${client} AND t.title_key = kado_title_key(${title})
      AND t.variant_key IN (kado_variant_key(${variant}), '') ORDER BY (t.variant_key = '') LIMIT 1`
 
+/**
+ * Median of a product's CURRENT variant costs: rows the last variant sync
+ * touched (updated within a day of the client's newest variant_costs row), so
+ * variants deleted in Shopify are left out. $client, $product.
+ */
+export const PRODUCT_MEDIAN_LOOKUP = (client: string, product: string) =>
+  `SELECT ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY pm.unit_cost))::numeric, 4) FROM variant_costs pm
+     WHERE pm.client_id = ${client} AND pm.product_id = ${product} AND pm.unit_cost IS NOT NULL
+       AND pm.updated_at >= (SELECT MAX(z.updated_at) FROM variant_costs z WHERE z.client_id = ${client}) - interval '1 day'`
+
 // Precedence (lineCost.ts resolveLineCost): cost at sale (a Shopify cost read
 // within SALE_WINDOW_HOURS of the order) > the variant's current cost
-// (estimated_current) > the manual title cost (lines with no product id) >
+// (estimated_current) > the median of the product's current variant costs
+// when the variant is gone (estimated_product) > the manual title cost (lines with no product id) >
 // the COGS % (fallback_pct). A saved cost at sale is never replaced.
 export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
    (purchase_id, client_id, shopify_line_id, product_id, variant_id, sku, title, variant_title, quantity, unit_price, line_discount, gift_card,
@@ -165,14 +176,17 @@ export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
  SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::int, $10::numeric, $11::numeric, $12::boolean,
         CASE WHEN x.at_sale AND COALESCE($13::numeric, x.vc) IS NOT NULL THEN COALESCE($13::numeric, x.vc)
              WHEN COALESCE(x.vc, $13::numeric) IS NOT NULL THEN COALESCE(x.vc, $13::numeric)
+             WHEN x.pm IS NOT NULL THEN x.pm
              ELSE x.manual END,
         CASE WHEN x.at_sale AND COALESCE($13::numeric, x.vc) IS NOT NULL THEN 'shopify'
              WHEN COALESCE(x.vc, $13::numeric) IS NOT NULL THEN 'estimated_current'
+             WHEN x.pm IS NOT NULL THEN 'estimated_product'
              WHEN x.manual IS NOT NULL THEN 'manual_title'
              ELSE 'fallback_pct' END,
         $14::timestamptz
  FROM (SELECT ($14::timestamptz >= NOW() - interval '${SALE_WINDOW_HOURS} hours') AS at_sale,
               (SELECT unit_cost FROM variant_costs vc WHERE vc.client_id = $2::uuid AND vc.variant_id = $5::text) AS vc,
+              CASE WHEN $4::text IS NOT NULL THEN (${PRODUCT_MEDIAN_LOOKUP('$2::uuid', '$4::text')}) END AS pm,
               CASE WHEN $4::text IS NULL THEN (${TITLE_COST_LOOKUP('$2::uuid', '$7::text', '$8::text')}) END AS manual) x
  ON CONFLICT (client_id, shopify_line_id) DO UPDATE SET
    purchase_id = EXCLUDED.purchase_id,

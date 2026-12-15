@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { revenueSql } from './metrics/storeRevenue'
 import { computeTrueProfit, MarginConfig } from './margin'
 
 export interface OverviewSummary {
@@ -63,7 +64,7 @@ export async function getOverviewSummary(clientId: string, from: string, to: str
       [clientId, from, to]
     ),
     db.query<{ total: string }>(
-      `SELECT COALESCE(SUM(revenue), 0) AS total FROM purchases
+      `SELECT COALESCE(SUM(${revenueSql()}), 0) AS total FROM purchases
        WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
       [clientId, from, to]
     ),

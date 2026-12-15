@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { etToday } from './metrics/etDate'
 
 export interface GeoLiftTest {
   id: string
@@ -52,7 +53,7 @@ async function revenuePerSession(
 }
 
 export async function computeGeoLiftResult(test: GeoLiftTest): Promise<GeoLiftResult> {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = etToday()
   const status: GeoLiftResult['status'] =
     today < test.test_start ? 'pending' : today <= test.test_end ? 'running' : 'completed'
 

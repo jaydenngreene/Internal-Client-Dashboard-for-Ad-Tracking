@@ -1,4 +1,6 @@
 import { db } from '../db'
+import { getMetaTimezone } from './metrics/metaTimezone'
+import { ROAS_LABEL } from './metrics/roas'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
@@ -167,13 +169,13 @@ export async function buildDailyBrief(
   input: BriefInput,
   opts: { persist: boolean } = { persist: false }
 ): Promise<BuiltBrief | null> {
-  const { rows } = await db.query<MarginConfig & { name: string; timezone: string | null }>(
-    `SELECT name, timezone, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+  const { rows } = await db.query<MarginConfig & { name: string }>(
+    `SELECT name, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = rows[0]
   if (!client) return null
-  const day = input.date ?? addDays(todayIn(client.timezone), -1)
+  const day = input.date ?? addDays(todayIn(), -1)
   const weekFrom = addDays(day, -6)
   const monthStart = `${day.slice(0, 7)}-01`
 
@@ -223,18 +225,18 @@ export async function buildDailyBrief(
     fields: [
       field('Sales', `${money(y.totals.revenue)} · ${orders(y.totals.orders)}`, arrow(dayPace.change.revenue)),
       field('Ad spend', money(y.totals.spend), arrow(dayPace.change.spend)),
-      field('ROAS', roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
+      field(ROAS_LABEL.mer, roasX(y.blendedRoas), yb.blendedRoas !== null ? `was ${roasX(yb.blendedRoas)}` : ''),
       field(profitLabel, money(y.totals.profit), arrow(dayPace.change.profit)),
     ],
   })
-  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${roasX(w.blendedRoas)} ROAS (was ${roasX(wb.blendedRoas)})`
+  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${ROAS_LABEL.mer} ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`
   const g = monthPace.goal
   const monthText =
-    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${roasX(m.blendedRoas)} ROAS` +
+    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${ROAS_LABEL.mer} ${roasX(m.blendedRoas)}` +
     (g ? ` · ${Math.round(g.pctOfGoal)}% of the ${money(g.monthly)} goal, ${g.status.replace('_', ' ')}` : '')
   blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}`))
   text.push(
-    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${roasX(y.blendedRoas)} ROAS, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
+    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${ROAS_LABEL.mer} ${roasX(y.blendedRoas)}, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
     `Last 7 days: ${weekText}`,
     `Month so far: ${monthText}`,
     ''
@@ -413,7 +415,8 @@ export async function buildDailyBrief(
 
   const base = (process.env.DASHBOARD_URL ?? '').trim().replace(/\/+$/, '')
   const link = /^https:\/\//.test(base) ? `<${base}/clients/${clientId}|Open in Kado>` : ''
-  const footer = [decisions ? 'Admins and media buyers can press the buttons' : '', link].filter(Boolean).join('   ·   ')
+  const metaTz = (await getMetaTimezone(clientId)).note // non-ET Meta ad account (2026-12-14)
+  const footer = [metaTz ?? '', decisions ? 'Admins and media buyers can press the buttons' : '', link].filter(Boolean).join('   ·   ')
   if (footer) blocks.push(context(footer))
 
   // Slack takes 50 blocks and the title is one. A huge brief drops the charts
@@ -428,8 +431,7 @@ export async function buildDailyBrief(
 /** This week's ad account checks nobody has seen yet. A real post marks them as shown. Never throws. */
 async function freshChecks(clientId: string, hasTired: boolean, persist: boolean): Promise<DiagIssue[]> {
   try {
-    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
-    const today = todayIn(rows[0]?.timezone ?? null)
+    const today = todayIn()
     const data = await loadDiagnosticData(clientId, today)
     if (!data.enabled) return []
     const out: DiagIssue[] = []

@@ -1,4 +1,6 @@
 import { FastifyInstance } from 'fastify'
+import { revenueSql } from '../lib/metrics/storeRevenue'
+import { addDays, etToday } from '../lib/metrics/etDate'
 import { db } from '../db'
 import { computeTrueProfit, MarginConfig } from '../lib/margin'
 import { resolveAdObjectFallback } from '../lib/adObjectFallback'
@@ -55,10 +57,10 @@ async function resolveAdId(
 
 function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
-  const toDate = new Date()
-  const fromDate = new Date(toDate)
-  fromDate.setUTCDate(fromDate.getUTCDate() - 29)
-  return { from: fromDate.toISOString().slice(0, 10), to: toDate.toISOString().slice(0, 10) }
+  // The 30 ET days ending ET today (2026-12-14; was UTC, which after 7 PM ET
+  // already showed tomorrow).
+  const today = etToday()
+  return { from: addDays(today, -29), to: today }
 }
 
 interface RangeQuery {
@@ -140,7 +142,7 @@ export async function campaignDetailRoutes(app: FastifyInstance) {
       // store revenue, and the account-level ROAS matches Overview's Blended ROAS.
       // "Ad-traced" = sessions from any ad platform this client has spend on.
       const { rows: storeRows } = await db.query<{ revenue: string; orders: string }>(
-        `SELECT COALESCE(SUM(revenue), 0) AS revenue, COUNT(*) AS orders
+        `SELECT COALESCE(SUM(${revenueSql()}), 0) AS revenue, COUNT(*) AS orders
          FROM purchases
          WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT COALESCE(refunded, false)`,
         [clientId, from, to]

@@ -3,8 +3,9 @@ import * as crypto from 'crypto'
 import { db } from '../../db'
 import { recordPurchase, recordRefund } from '../../lib/attribution'
 import { normalizePhone, phoneCustomerKey } from '../../lib/customerKey'
+import { ShopifyOrderMoney, ShopifyRefundLine, shopifyRefundNetReduction, shopifySalesBreakdown } from '../../lib/metrics/storeRevenue'
 
-interface ShopifyOrder {
+interface ShopifyOrder extends ShopifyOrderMoney {
   id: number
   email: string | null
   phone: string | null
@@ -37,6 +38,7 @@ interface ShopifyOrder {
     quantity: number
     price: string
     variant_title: string | null
+    gift_card?: boolean
   }>
   refunds: Array<{
     id: number
@@ -49,6 +51,7 @@ interface ShopifyRefund {
   id: number
   order_id: number
   created_at: string
+  refund_line_items?: ShopifyRefundLine[]
   transactions: Array<{
     id: number
     amount: string
@@ -152,6 +155,8 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
         landing_site: order.landing_site,
         source_name: order.source_name,
         referring_site: order.referring_site,
+        // Revenue stays total_price; net sales sits beside it (METRICS_REVENUE_BASIS).
+        sales: shopifySalesBreakdown(order),
       })
 
       return reply.code(200).send({ received: true })
@@ -224,7 +229,15 @@ export async function shopifyWebhookRoutes(app: FastifyInstance) {
       const refundTransactions = refund.transactions.filter((t) => t.status === 'success' && t.kind === 'refund')
       const refundAmount = refundTransactions.reduce((sum, t) => sum + parseFloat(t.amount), 0)
 
-      await recordRefund(client_id, orderId, refundAmount, refundTransactions[0]?.currency, { refundKey: `shopify:${refund.id}` })
+      const { rows: taxRows } = await db.query<{ taxes_included: boolean | null }>(
+        `SELECT taxes_included FROM purchases WHERE client_id = $1 AND order_id = $2`,
+        [client_id, orderId]
+      )
+      const netReduction = shopifyRefundNetReduction(refund.refund_line_items, taxRows[0]?.taxes_included === true)
+      await recordRefund(client_id, orderId, refundAmount, refundTransactions[0]?.currency, {
+        refundKey: `shopify:${refund.id}`,
+        netReduction,
+      })
 
       return reply.code(200).send({ received: true })
     }

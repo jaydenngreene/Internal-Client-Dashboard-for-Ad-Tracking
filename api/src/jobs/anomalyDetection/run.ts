@@ -1,4 +1,7 @@
 import { db } from '../../db'
+import { ROAS_LABEL } from '../../lib/metrics/roas'
+import { revenueSql } from '../../lib/metrics/storeRevenue'
+import { addDays, etToday } from '../../lib/metrics/etDate'
 import { sendAlert } from '../../lib/alerts'
 import { claimAlert } from '../../lib/alertDedupe'
 
@@ -36,7 +39,7 @@ async function getDayMetrics(fromDate: string, toDate: string): Promise<Map<stri
      -- (2026-12-04 recommendation rebuild). Account-level ROAS here now
      -- matches Overview's Blended ROAS.
      LEFT JOIN (
-       SELECT client_id, SUM(revenue) AS total FROM purchases
+       SELECT client_id, SUM(${revenueSql()}) AS total FROM purchases
        WHERE purchased_at::date BETWEEN $1 AND $2 AND NOT COALESCE(refunded, false)
        GROUP BY client_id
      ) rev ON rev.client_id = c.id
@@ -50,9 +53,6 @@ async function getDayMetrics(fromDate: string, toDate: string): Promise<Map<stri
   return map
 }
 
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 
 // Ad-level pause candidates moved to jobs/pauseCandidates/run.ts (2026-12-04):
 // the old check here judged an ad on one day of click-traced revenue.
@@ -61,17 +61,13 @@ function isoDate(d: Date): string {
 // any client, or no client has cost/revenue history yet) — same "return a count,
 // never throw" convention runAndRecord's callers already rely on for logging.
 export async function detectAnomalies(): Promise<number> {
-  const now = new Date()
-  const yesterday = new Date(now)
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1)
-  const baselineStart = new Date(now)
-  baselineStart.setUTCDate(baselineStart.getUTCDate() - 8)
-  const baselineEnd = new Date(now)
-  baselineEnd.setUTCDate(baselineEnd.getUTCDate() - 2)
+  // ET days (2026-12-14): yesterday vs the 7 ET days before it.
+  const today = etToday()
+  const yesterday = addDays(today, -1)
 
   const [yesterdayMetrics, baselineTotals] = await Promise.all([
-    getDayMetrics(isoDate(yesterday), isoDate(yesterday)),
-    getDayMetrics(isoDate(baselineStart), isoDate(baselineEnd)),
+    getDayMetrics(yesterday, yesterday),
+    getDayMetrics(addDays(today, -8), addDays(today, -2)),
   ])
 
   let alertsSent = 0
@@ -103,7 +99,7 @@ export async function detectAnomalies(): Promise<number> {
       if (todayRoas === null || todayRoas < baselineRoas * ROAS_DROP_THRESHOLD) {
         lines.push({
           key: 'anomaly:roas_drop',
-          text: `ROAS dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`,
+          text: `${ROAS_LABEL.mer} dropped to ${todayRoas === null ? '0' : todayRoas.toFixed(2)} vs. your 7-day average of ${baselineRoas.toFixed(2)}.`,
         })
       }
     }

@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { etToday } from './metrics/etDate'
 
 // Free, no-API-key exchange rate source — daily rates, no vendor account needed
 // (same "prefer no new vendor" preference the user set for call transcription
@@ -22,7 +23,7 @@ async function fetchRate(from: string, to: string): Promise<number> {
 export async function getExchangeRate(from: string, to: string): Promise<number> {
   if (from === to) return 1
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = etToday()
   const { rows: cached } = await db.query<{ rate: string }>(
     `SELECT rate FROM exchange_rates WHERE date = $1 AND base_currency = $2 AND target_currency = $3`,
     [today, from, to]

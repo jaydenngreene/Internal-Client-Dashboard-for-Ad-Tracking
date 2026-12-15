@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { addDays, etToday } from '../../lib/metrics/etDate'
 import { sendAlert } from '../../lib/alerts'
 import { trackingMutedSql } from '../../lib/prelaunch'
 
@@ -15,9 +16,6 @@ const MIN_BASELINE_SESSIONS = 20 // don't flag noise from a client with barely a
 const ORPHANED_SPEND_MIN_COST = 10 // don't flag a platform with negligible spend
 const ORPHANED_SPEND_WINDOW_DAYS = 3
 
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 
 interface ActiveClient {
   id: string
@@ -79,19 +77,14 @@ async function checkPixelSilence(client: ActiveClient): Promise<number> {
 // page's snippet got removed) that pixel-silence alone wouldn't — some sessions
 // still arrive, just far fewer than they should.
 async function checkTrafficDrop(client: ActiveClient): Promise<number> {
-  const now = new Date()
-  const yesterday = new Date(now)
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1)
-  const baselineStart = new Date(now)
-  baselineStart.setUTCDate(baselineStart.getUTCDate() - 8)
-  const baselineEnd = new Date(now)
-  baselineEnd.setUTCDate(baselineEnd.getUTCDate() - 2)
+  // ET days (2026-12-14). The DB session is ET, so started_at::date is an ET day.
+  const today = etToday()
 
   const { rows } = await db.query<{ yesterday_count: string; baseline_count: string }>(
     `SELECT
        (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND started_at::date = $2) AS yesterday_count,
        (SELECT COUNT(*) FROM sessions WHERE client_id = $1 AND started_at::date BETWEEN $3 AND $4) AS baseline_count`,
-    [client.id, isoDate(yesterday), isoDate(baselineStart), isoDate(baselineEnd)]
+    [client.id, addDays(today, -1), addDays(today, -8), addDays(today, -2)]
   )
   const row = rows[0]
   const baselineTotal = parseInt(row?.baseline_count ?? '0', 10)
@@ -115,8 +108,7 @@ async function checkTrafficDrop(client: ActiveClient): Promise<number> {
 // pixel-silence/traffic-drop checks above wouldn't catch if every OTHER platform
 // is still tracking fine.
 async function checkOrphanedSpend(client: ActiveClient): Promise<number> {
-  const since = new Date()
-  since.setUTCDate(since.getUTCDate() - ORPHANED_SPEND_WINDOW_DAYS)
+  const since = addDays(etToday(), -ORPHANED_SPEND_WINDOW_DAYS)
 
   const { rows: spendRows } = await db.query<{ platform: string; total_spend: string }>(
     `SELECT platform, SUM(spend) AS total_spend
@@ -124,7 +116,7 @@ async function checkOrphanedSpend(client: ActiveClient): Promise<number> {
      WHERE client_id = $1 AND date >= $2
      GROUP BY platform
      HAVING SUM(spend) >= ${ORPHANED_SPEND_MIN_COST}`,
-    [client.id, isoDate(since)]
+    [client.id, since]
   )
   if (spendRows.length === 0) return 0
 

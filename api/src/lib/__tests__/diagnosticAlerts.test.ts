@@ -251,7 +251,7 @@ describe('warm monitor', () => {
     // cold 3.0x, warm 2.0x
     const issues = warmIssues(rows, [], TODAY, ecom)
     expect(issues.map((i) => `${i.rule}:${i.key}`)).toEqual(['warm_vs_cold:roas'])
-    expect(issues[0].detail).toContain('warm ROAS 2.00x vs cold 3.00x')
+    expect(issues[0].detail).toContain('warm Meta ROAS 2.00x vs cold 3.00x')
     const good = [...cold({ spend: 85, purchases: 1, purchase_value: 255 }), ...warm({ spend: 15, purchases: 1, purchase_value: 90 })]
     expect(warmIssues(good, [], TODAY, ecom)).toHaveLength(0)
   })

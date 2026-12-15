@@ -5,7 +5,27 @@ const GRAPH_VERSION = process.env.FB_GRAPH_API_VERSION ?? 'v21.0'
 interface FacebookActionValue {
   action_type: string
   value: string
+  // Present when action_attribution_windows is sent (2026-12-14).
+  '7d_click'?: string
+  '1d_view'?: string
 }
+
+// Meta attribution (2026-12-14): every insights pull asks for 7-day click +
+// 1-day view explicitly, instead of trusting each ad set's own setting (some
+// add a 1-day engaged-view window). Stored per row as platform_attribution.
+export const META_ATTRIBUTION_WINDOWS = ['7d_click', '1d_view'] as const
+export const META_ATTRIBUTION_LABEL = META_ATTRIBUTION_WINDOWS.join(',')
+export const attributionWindowParam = (): string =>
+  `&action_attribution_windows=${encodeURIComponent(JSON.stringify(META_ATTRIBUTION_WINDOWS))}`
+
+/** An action's count/value on 7d click + 1d view; falls back to `value` on rows without the window keys. */
+export function windowedActionValue(a: FacebookActionValue): number {
+  if (a['7d_click'] !== undefined || a['1d_view'] !== undefined) {
+    return (parseFloat(a['7d_click'] ?? '0') || 0) + (parseFloat(a['1d_view'] ?? '0') || 0)
+  }
+  return parseFloat(a.value) || 0
+}
+const windowedCount = (a: FacebookActionValue): number => Math.round(windowedActionValue(a))
 
 interface FacebookInsightRow {
   campaign_id?: string
@@ -31,7 +51,8 @@ interface FacebookInsightRow {
   video_p75_watched_actions?: FacebookActionValue[]
   video_p100_watched_actions?: FacebookActionValue[]
   // Meta's own reported purchases (count) and purchase value, per its
-  // attribution setting (default 7-day click / 1-day view).
+  // window. Since 2026-12-14 Kado always asks for 7-day click + 1-day view
+  // (action_attribution_windows), not each ad set's own setting.
   actions?: FacebookActionValue[]
   action_values?: FacebookActionValue[]
 }
@@ -264,6 +285,7 @@ export async function fetchFacebookAdCosts(
         'video_play_actions,video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions,' +
         'actions,action_values'
     )}` +
+    attributionWindowParam() +
     `&limit=500` +
     `&access_token=${encodeURIComponent(accessToken)}`
 
@@ -300,6 +322,7 @@ export async function fetchFacebookAdCosts(
         platform_leads: leadCount(r.actions),
         platform_schedules: scheduleCount(r.actions),
         video_3s_views: videoViewCount(r.actions),
+        platform_attribution: META_ATTRIBUTION_LABEL,
       })
     }
 
@@ -363,9 +386,9 @@ interface FacebookBreakdownResponse {
 function purchaseCount(actions?: FacebookActionValue[]): number {
   if (!actions || actions.length === 0) return 0
   const omni = actions.find((a) => a.action_type === 'omni_purchase')
-  if (omni) return parseInt(omni.value, 10) || 0
+  if (omni) return windowedCount(omni)
   const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_purchase')
-  return pixel ? parseInt(pixel.value, 10) || 0 : 0
+  return pixel ? windowedCount(pixel) : 0
 }
 
 // Same omni-first rule as purchaseCount, for add to carts (creative testing,
@@ -373,9 +396,9 @@ function purchaseCount(actions?: FacebookActionValue[]): number {
 export function addToCartCount(actions?: FacebookActionValue[]): number {
   if (!actions || actions.length === 0) return 0
   const omni = actions.find((a) => a.action_type === 'omni_add_to_cart')
-  if (omni) return parseInt(omni.value, 10) || 0
+  if (omni) return windowedCount(omni)
   const pixel = actions.find((a) => a.action_type === 'offsite_conversion.fb_pixel_add_to_cart')
-  return pixel ? parseInt(pixel.value, 10) || 0 : 0
+  return pixel ? windowedCount(pixel) : 0
 }
 
 // Leads and booked calls (2026-12-11), for lead gen, local service and info
@@ -385,7 +408,7 @@ function firstAction(actions: FacebookActionValue[] | undefined, types: string[]
   if (!actions || actions.length === 0) return 0
   for (const t of types) {
     const a = actions.find((x) => x.action_type === t)
-    if (a) return parseInt(a.value, 10) || 0
+    if (a) return windowedCount(a)
   }
   return 0
 }
@@ -405,9 +428,9 @@ export const scheduleCount = (actions?: FacebookActionValue[]) =>
 function purchaseValue(values?: FacebookActionValue[]): number {
   if (!values || values.length === 0) return 0
   const omni = values.find((a) => a.action_type === 'omni_purchase')
-  if (omni) return parseFloat(omni.value) || 0
+  if (omni) return windowedActionValue(omni)
   const pixel = values.find((a) => a.action_type === 'offsite_conversion.fb_pixel_purchase')
-  return pixel ? parseFloat(pixel.value) || 0 : 0
+  return pixel ? windowedActionValue(pixel) : 0
 }
 
 // The `breakdowns` query param sent to Meta — NOT the same as the value read
@@ -445,6 +468,7 @@ async function fetchFacebookBreakdown(
     `&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}` +
     `&breakdowns=${BREAKDOWN_QUERY_PARAM[type]}` +
     `&fields=${encodeURIComponent('campaign_id,campaign_name,ad_id,ad_name,actions')}` +
+    attributionWindowParam() +
     `&limit=500` +
     `&access_token=${encodeURIComponent(accessToken)}`
 
@@ -671,6 +695,13 @@ export interface DeliveryStatusRow {
   reach7d: number | null
   frequency7d: number | null
   impressions7d: number | null
+  // Learning inputs (2026-12-14, migration 125, lib/metrics/learning.ts).
+  lastSigEditAt?: string | null
+  createdTime?: string | null
+  /** Daily budget in account currency (Meta sends cents). Null: lifetime budget or the campaign holds it. */
+  dailyBudget?: number | null
+  budgetLevel?: 'campaign' | 'adset' | null
+  attributionSpec?: unknown
 }
 
 // Lookalikes are listed under custom_audiences too, but they're cold
@@ -703,7 +734,16 @@ async function graphPages<T>(firstUrl: string, what: string, maxPages = 10): Pro
   return out
 }
 
-export async function fetchFacebookDeliveryStatus(accessToken: string, adAccountId: string): Promise<DeliveryStatusRow[]> {
+// Ad set statuses read for learning (2026-12-14): active ones, plus paused
+// ones that spent in the last 30 days (spentAdsetIds) so a just-paused ad set
+// still has its learning history.
+const ADSET_STATUSES = ['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'IN_PROCESS', 'WITH_ISSUES']
+
+export async function fetchFacebookDeliveryStatus(
+  accessToken: string,
+  adAccountId: string,
+  spentAdsetIds: Set<string> = new Set()
+): Promise<DeliveryStatusRow[]> {
   const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
   const base = `https://graph.facebook.com/${GRAPH_VERSION}/${account}`
   const token = `&access_token=${encodeURIComponent(accessToken)}`
@@ -713,9 +753,13 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
     campaign_id?: string
     campaign?: { name?: string }
     effective_status?: string
-    learning_stage_info?: { status?: string }
+    learning_stage_info?: { status?: string; last_sig_edit_ts?: number | string }
     targeting?: Parameters<typeof targetsWarmAudience>[0]
+    created_time?: string
+    daily_budget?: string
+    attribution_spec?: unknown
   }
+  type Campaign = { id: string; name?: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string }
   type Insight = {
     campaign_id?: string
     campaign_name?: string
@@ -725,11 +769,14 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
     frequency?: string
     impressions?: string
   }
-  const adsets = await graphPages<Adset>(
-    `${base}/adsets?fields=${encodeURIComponent('id,name,campaign_id,campaign{name},effective_status,learning_stage_info,targeting')}` +
-      `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}&limit=200${token}`,
-    'ad sets'
-  )
+  const adsets = (
+    await graphPages<Adset>(
+      `${base}/adsets?fields=${encodeURIComponent(
+        'id,name,campaign_id,campaign{name},effective_status,learning_stage_info,targeting,created_time,daily_budget,attribution_spec'
+      )}` + `&effective_status=${encodeURIComponent(JSON.stringify(ADSET_STATUSES))}&limit=200${token}`,
+      'ad sets'
+    )
+  ).filter((s) => s.effective_status === 'ACTIVE' || spentAdsetIds.has(s.id))
   const insights = (level: 'adset' | 'campaign') =>
     graphPages<Insight>(
       `${base}/insights?level=${level}&date_preset=last_7d` +
@@ -753,6 +800,7 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
   })
   const rows = new Map<string, DeliveryStatusRow>()
   for (const s of adsets) {
+    const daily = Number(s.daily_budget) || 0
     rows.set(`adset:${s.id}`, {
       ...blank('adset', s.id),
       name: s.name ?? null,
@@ -761,6 +809,11 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
       effectiveStatus: s.effective_status ?? null,
       learningStatus: s.learning_stage_info?.status ?? null,
       usesCustomAudience: targetsWarmAudience(s.targeting),
+      lastSigEditAt: sigEditIso(s.learning_stage_info?.last_sig_edit_ts),
+      createdTime: s.created_time ?? null,
+      dailyBudget: daily > 0 ? daily / 100 : null,
+      budgetLevel: daily > 0 ? 'adset' : null,
+      attributionSpec: s.attribution_spec ?? null,
     })
   }
   for (const i of await insights('adset')) {
@@ -784,10 +837,70 @@ export async function fetchFacebookDeliveryStatus(accessToken: string, adAccount
       impressions7d: num(i.impressions),
     })
   }
+  // Campaign budgets (CBO) and status, for the account run rate. Best effort.
+  try {
+    const campaigns = await graphPages<Campaign>(
+      `${base}/campaigns?fields=${encodeURIComponent('id,name,effective_status,daily_budget,lifetime_budget')}` +
+        `&effective_status=${encodeURIComponent(JSON.stringify(['ACTIVE']))}&limit=200${token}`,
+      'campaigns'
+    )
+    for (const c of campaigns) {
+      const daily = Number(c.daily_budget) || 0
+      const lifetime = Number(c.lifetime_budget) || 0
+      const r = rows.get(`campaign:${c.id}`) ?? { ...blank('campaign', c.id), name: c.name ?? null, campaignId: c.id, campaignName: c.name ?? null }
+      r.effectiveStatus = c.effective_status ?? null
+      r.budgetLevel = daily > 0 || lifetime > 0 ? 'campaign' : 'adset'
+      r.dailyBudget = daily > 0 ? daily / 100 : null
+      rows.set(`campaign:${c.id}`, r)
+      if (r.budgetLevel === 'campaign') {
+        for (const s of rows.values()) if (s.level === 'adset' && s.campaignId === c.id) s.budgetLevel = 'campaign'
+      }
+    }
+  } catch (err) {
+    console.warn('[adCosts] campaign budgets not read:', (err as Error).message)
+  }
   return [...rows.values()]
+}
+
+// Meta sends last_sig_edit_ts as unix seconds.
+function sigEditIso(v: number | string | undefined): string | null {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString() : null
 }
 
 /** Meta's "Learning limited": learning_stage_info.status FAIL (or any LIMITED status). */
 export function isLearningLimited(status: string | null | undefined): boolean {
   return !!status && (status === 'FAIL' || /LIMITED/i.test(status))
+}
+
+// The ad account's own time zone and currency (2026-12-14). Meta's daily rows
+// are days in this time zone; a non-ET account's days don't line up with ET.
+export interface MetaAccountInfo {
+  accountId: string
+  name: string | null
+  timezoneName: string | null
+  timezoneOffsetHours: number | null
+  currency: string | null
+}
+export async function fetchFacebookAccountInfo(accessToken: string, adAccountId: string): Promise<MetaAccountInfo> {
+  const account = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${account}?fields=${encodeURIComponent('name,timezone_name,timezone_offset_hours_utc,currency')}` +
+      `&access_token=${encodeURIComponent(accessToken)}`
+  )
+  const body = (await res.json()) as {
+    name?: string
+    timezone_name?: string
+    timezone_offset_hours_utc?: number
+    currency?: string
+    error?: { message?: string }
+  }
+  if (!res.ok || body.error) throw new Error(`Facebook account request failed: ${body.error?.message ?? res.statusText}`)
+  return {
+    accountId: account,
+    name: body.name ?? null,
+    timezoneName: body.timezone_name ?? null,
+    timezoneOffsetHours: typeof body.timezone_offset_hours_utc === 'number' ? body.timezone_offset_hours_utc : null,
+    currency: body.currency ?? null,
+  }
 }

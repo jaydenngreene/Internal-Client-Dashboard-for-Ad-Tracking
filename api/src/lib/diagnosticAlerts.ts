@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { ROAS_LABEL } from './metrics/roas'
 import { addDays, normPlatform, todayIn } from './recommendations/performance'
 import { BusinessType, CONVERSION_WORD, ConversionEvent, TestingProfile, testingProfile } from './creativeTesting/businessType'
 import { getSlackConfig } from './slackUpdates'
@@ -393,7 +394,7 @@ export function warmIssues(rows: DayRow[], status: StatusRow[], today: string, p
           rule: 'warm_vs_cold',
           key: 'roas',
           title: 'Warm is not beating cold',
-          detail: `Last 7 days on Meta: warm ROAS ${wr.toFixed(2)}x vs cold ${cr.toFixed(2)}x (Meta-reported, ${money(warm.spend)} warm and ${money(cold.spend)} cold spend).`,
+          detail: `Last 7 days: warm ${ROAS_LABEL.meta} ${wr.toFixed(2)}x vs cold ${cr.toFixed(2)}x (Meta-reported, ${money(warm.spend)} warm and ${money(cold.spend)} cold spend).`,
           means: 'People who already know the brand should buy more cheaply than strangers. When they don\'t, the warm offer or creative isn\'t giving them a reason to come back, or the audience is overlapping with cold.',
           todo: 'Give warm a different job than cold: an offer, reviews, answers to objections. Exclude recent buyers, and check warm frequency.',
         })
@@ -475,7 +476,6 @@ export function formatIssues(clientName: string, issues: DiagIssue[]): { title: 
 export interface DiagClient {
   id: string
   name: string
-  timezone: string | null
 }
 
 export async function loadDiagnosticData(clientId: string, today: string): Promise<{ rows: DayRow[]; status: StatusRow[]; profile: TestingProfile; enabled: boolean }> {
@@ -571,7 +571,7 @@ export async function sendDiagnosticAlertsFor(
 ): Promise<number> {
   const cfg = await getSlackConfig(client.id)
   if (!cfg.teamUrl) return 0
-  const today = todayIn(client.timezone)
+  const today = todayIn()
   const data = await loadDiagnosticData(client.id, today)
   if (!data.enabled) return 0
   const week = mondayOf(today)

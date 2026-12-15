@@ -1,4 +1,6 @@
 import { db } from '../../db'
+import { etDayRangeUtc } from '../../lib/metrics/etDate'
+import { windowEndingYesterday } from '../../lib/metrics/windows'
 import { GUARDRAIL_CONFIG, ConversionEvent } from '../../config/recommendationGuardrails'
 import { benchmarkForNiche } from '../../config/industryBenchmarks'
 
@@ -25,10 +27,13 @@ interface ConversionResult {
 // data) falls through to raw lead count, and finally to this niche's industry-
 // benchmark figure (config/industryBenchmarks.ts) if even that's too thin.
 async function resolveConversionCount(clientId: string, niche: string, lookbackDays: number): Promise<ConversionResult> {
+  // ET days ending ET yesterday (2026-12-14), the same window as the spend below.
+  const w = windowEndingYesterday(lookbackDays)
+  const { start, end } = etDayRangeUtc(w.from, w.to)
   const { rows: purchaseRows } = await db.query<{ count: string }>(
     `SELECT COUNT(*) AS count FROM purchases
-     WHERE client_id = $1 AND NOT refunded AND purchased_at >= NOW() - ($2 || ' days')::interval`,
-    [clientId, lookbackDays]
+     WHERE client_id = $1 AND NOT refunded AND purchased_at >= $2 AND purchased_at < $3`,
+    [clientId, start, end]
   )
   const purchaseCount = parseInt(purchaseRows[0].count, 10)
   if (purchaseCount > 0) return { event: 'purchase', count: purchaseCount }
@@ -37,8 +42,8 @@ async function resolveConversionCount(clientId: string, niche: string, lookbackD
     const { rows } = await db.query<{ count: string }>(
       `SELECT COUNT(*) AS count FROM subscription_events
        WHERE client_id = $1 AND event_type IN ('trial_converted', 'activated')
-         AND occurred_at >= NOW() - ($2 || ' days')::interval`,
-      [clientId, lookbackDays]
+         AND occurred_at >= $2 AND occurred_at < $3`,
+      [clientId, start, end]
     )
     const count = parseInt(rows[0].count, 10)
     if (count > 0) return { event: 'subscription_conversion', count }
@@ -48,8 +53,8 @@ async function resolveConversionCount(clientId: string, niche: string, lookbackD
     const { rows } = await db.query<{ count: string }>(
       `SELECT COUNT(*) AS count FROM calls
        WHERE client_id = $1 AND qualified = TRUE
-         AND started_at >= NOW() - ($2 || ' days')::interval`,
-      [clientId, lookbackDays]
+         AND started_at >= $2 AND started_at < $3`,
+      [clientId, start, end]
     )
     const count = parseInt(rows[0].count, 10)
     if (count > 0) return { event: 'qualified_call', count }
@@ -57,8 +62,8 @@ async function resolveConversionCount(clientId: string, niche: string, lookbackD
 
   const { rows: leadRows } = await db.query<{ count: string }>(
     `SELECT COUNT(*) AS count FROM leads
-     WHERE client_id = $1 AND created_at >= NOW() - ($2 || ' days')::interval`,
-    [clientId, lookbackDays]
+     WHERE client_id = $1 AND created_at >= $2 AND created_at < $3`,
+    [clientId, start, end]
   )
   return { event: 'lead', count: parseInt(leadRows[0].count, 10) }
 }
@@ -73,11 +78,12 @@ export async function refreshCostPerPurchase(): Promise<number> {
   const { rows: clients } = await db.query<ClientRow>(`SELECT id, niche FROM clients`)
 
   let updated = 0
+  const spendWindow = windowEndingYesterday(lookbackDays)
   for (const client of clients) {
     const { rows: spendRows } = await db.query<{ spend: string }>(
       `SELECT COALESCE(SUM(spend), 0) AS spend FROM ad_costs
-       WHERE client_id = $1 AND date >= NOW() - ($2 || ' days')::interval`,
-      [client.id, lookbackDays]
+       WHERE client_id = $1 AND date BETWEEN $2 AND $3`,
+      [client.id, spendWindow.from, spendWindow.to]
     )
     const spend = parseFloat(spendRows[0].spend)
 

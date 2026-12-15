@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { etToday } from './metrics/etDate'
 
 export interface IncrementalityTest {
   id: string
@@ -36,7 +37,7 @@ function normalizeSource(s: string): string {
 }
 
 export async function computeIncrementalityResult(test: IncrementalityTest): Promise<IncrementalityResult> {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = etToday()
   const status: IncrementalityResult['status'] =
     today < test.pause_start ? 'pending' : today <= test.pause_end ? 'running' : 'completed'
 

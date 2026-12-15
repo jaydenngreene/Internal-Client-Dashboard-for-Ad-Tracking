@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { etToday } from './metrics/etDate'
 import { fetchAdObjectFallback } from '../jobs/adCosts/facebook'
 import { upsertAdCosts } from '../jobs/adCosts/upsert'
 
@@ -39,7 +40,7 @@ export async function resolveAdObjectFallback(clientId: string, adId: string): P
   }
   if (!result) return // deleted, or any other failure — caller's existing raw-id display stands
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = etToday()
   await upsertAdCosts(clientId, 'facebook_ads', [
     {
       date: today,

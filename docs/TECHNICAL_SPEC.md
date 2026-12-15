@@ -142,21 +142,44 @@ Route catalog highlights (non-exhaustive — see `api/src/routes/`):
 
 No OS-level cron — `node-cron` schedules run inside the long-lived API process (`api/src/lib/scheduler.ts`), which is why the API must run on something that stays up continuously (Railway), not a machine that sleeps.
 
-| Cadence | Job | Purpose |
+Every cron runs on **America/New_York** (2026-12-14): one table in `scheduler.ts` (`ET_JOBS`), one wrapper (`scheduleEt`), and a test that every job is ET and the morning order holds. All times below are ET.
+
+| ET | Job | Purpose |
 |---|---|---|
-| Every 6h | `sync:ad-costs` | Pulls trailing 3-day spend/impressions/clicks from all 8 ad platforms (re-pulls the window to catch platforms' late-finalized numbers) |
-| Every 6h (offset) | Klaviyo sync | Email/SMS campaign performance |
-| Every 2 min | Outbound webhook retry | Backoff-scheduled redelivery of failed client webhook subscriptions |
-| Every 15 min | Call transcription | Requests/polls Twilio async transcription |
-| Nightly 2am | LTV refresh | Recomputes `customer_ltv` rolling windows |
-| Nightly 3am | Audience sync | Refreshes Custom Audience/Customer Match exports |
-| Nightly 4am | (reserved slot) | — |
-| Daily 7:00am | Anomaly detection | Reads previous day's finalized `ad_costs` |
-| Daily 7:05am | Creative fatigue detection | Same daily-health-check family |
-| Daily 7:10am | Pause-candidate / budget-reallocation detection | Same family |
-| Daily 7:15am | Tracking health detection | Pixel-silent, traffic-drop, orphaned-platform-spend checks |
-| Weekly, Mon 8am | Scheduled report emails | Per-client opt-in performance summary |
-| Monthly, 1st 8am | Monthly report emails | Same, monthly cadence |
+| 2:00 AM | bug-fix (cloud task) | Checks the previous day's runs |
+| 3:30 AM | Cost per purchase, LTV refresh | Recommendation gate figure; `customer_ltv` windows |
+| 3:45 AM | Shopify analytics; decision attribution | ShopifyQL sessions; recompute last paid click for the last 10 days |
+| 3:55 AM | Klaviyo sync | Per ET day per campaign message (`basis = 'daily'`), last 30 days |
+| 4:00 AM | Ad cost sync | Trailing 3 ET days ending ET yesterday, Meta on 7-day click + 1-day view |
+| 4:20 AM | Ad fatigue sync | Meta's real trailing 7-day frequency, reach and link CTR per ad per day (`ad_fatigue_daily`), last 3 days |
+| 4:45 AM | Rulebook evaluate (fix/rules-engine) | That morning's verdicts. Reserved slot until that branch wires it |
+| 4:50 / 4:55 / 5:00 AM | Pause candidates, budget reallocation, creative fatigue | Cards |
+| 5:05 / 5:10 AM | Tracking health, anomaly detection | Pipeline and account checks on ET yesterday |
+| 5:15 AM | Creative results | Judges test ads on the same synced numbers |
+| 5:30 AM / 6:00 AM | Health check, morning brief (cloud tasks) | |
+| 8:00 AM | Slack updates (one daily run); weekly (Mon) and monthly (1st) report emails | |
+| 10 AM, 4 PM, 10 PM | Ad cost sync through ET today; Shopify at :05; Klaviyo at :10 | Intraday freshness |
+| 11 PM / 11:30 PM / midnight | Audience sync, warehouse export, recommendation outcomes | |
+| Intervals | Creative build, ICA, journey, close-off, calls, webhook retry | Same expressions as before, ET time zone set |
+
+### Dates, revenue and ROAS names (2026-12-14)
+
+- **Dates.** Every Kado date is an ET day (`lib/metrics/etDate`, `windows`). `clients.timezone` is not read; a grep-guard test enforces it. The DB session is ET; `assertDbTimezone()` runs at startup and shows on `/health` and `/agents/health` as `dbTimezone`.
+- **Meta attribution.** Every insights pull and breakdown sends `action_attribution_windows=["7d_click","1d_view"]` and stamps `ad_costs.platform_attribution`. `meta_account_info` holds each ad account's own time zone (a non-ET account's days are not ET days). When an account is not on America/New_York, `getMetaTimezone()` adds "Meta days are <zone> time, orders are Eastern." to the morning brief footer, the Overview spend and ROAS tooltips, and `/agents/daily` (`metaTimezone`, `metaTimezoneNote`). Meta can't change an existing ad account's time zone in place, so this is accepted.
+- **Decision attribution** (`decision_attributions`, `lib/decisionAttribution.ts`): the last paid click (click id, or utm_medium in paid, cpc, ppc, paid_social, paidsocial, paid-social, cpm, social_paid) within 7 days before the purchase; direct and organic never take credit. Matched by ad id, ad name inside its campaign, ad set, campaign, else `unmatched_paid`. Dashboard attribution models are unchanged.
+- **Revenue.** `purchases.revenue` is Shopify `total_price` (tax and shipping in). `purchases.net_sales` is line items after discounts, without tax, shipping or gift cards, less refunded items. Non-Shopify purchases store their processor amount as `net_sales` with `revenue_basis = 'processor_amount'`. Every purchase sum goes through `revenueSql()`. `METRICS_REVENUE_BASIS=net_sales` switches every report, for every past date at once (no start date, so every month compares on the same basis). The two are never mixed: one basis per process.
+- **Net sales guard.** With the flag set, the API checks coverage at startup and hourly: any purchase with `net_sales` NULL (or a non-Shopify purchase without `processor_amount`) keeps the effective basis on `total_price`, logs loudly, and shows on `/health` and `/agents/health` as `revenueBasisRequested`, `revenueBasisEffective`, `revenueBasisUncovered`. The since-GCG agency card always uses ShopifyQL `gross_sales`.
+- **Net sales switch runbook (Jan 1, 2027).**
+  1. `npm run backfill --workspace api -- net-sales` (dry run: what it would write).
+  2. `npm run backfill --workspace api -- net-sales --write`.
+  3. `npm run backfill --workspace api -- net-sales --coverage` and confirm `TOTAL: 0 ... uncovered`. Fix any client it lists (usually missing Shopify credentials) and repeat 2 and 3.
+  4. After the December monthly report goes out (Jan 1, 8 AM ET), set `METRICS_REVENUE_BASIS=net_sales` on Railway.
+  5. Confirm `/health` shows `revenueBasisEffective: "net_sales"` and `revenueBasisUncovered: 0`.
+  Manual ROAS targets are on the old basis: lower them by each client's net/old ratio at the same time (CPA targets are unaffected).
+- **ROAS names.** Only three: **Kado ROAS** (decision-attributed revenue / ad spend), **Meta ROAS** (Meta's own 7dc+1dv value / ad spend), **MER** (store revenue / ad spend). Ad spend excludes custom costs; profit includes them. Purchases are whole numbers (`formatPurchases`).
+- **Klaviyo.** `email_campaign_stats` rows with `basis = 'daily'` are real per-day numbers. Old `basis = 'window30'` rows (30-day totals stamped on a sync date) are never summed. To retire them: run `npm run backfill --workspace api -- klaviyo` (dry run), compare the reconcile line for one campaign, then `--write`, then delete `basis = 'window30'` rows by hand.
+- **Fatigue data** (`ad_fatigue_daily`, `jobs/adCosts/fatigue.ts`): one row per Meta ad per day (the ad account's day; ET for Eastern accounts). `*_7d` columns are Meta's own numbers for the 7 days ending that day, pulled with `time_ranges` (one range per day, since = day - 6), so `frequency_7d` is real 7-day frequency; reach is never summed. Day columns (impressions, reach, link clicks, spend) let link CTR be worked out for any window. `getDailyAdRows` returns `frequency7d`, `linkCtr`, `linkCtr7d`; `getAdDecisionStats` uses `frequency_7d` on the window's last day.
+- **Backfills** (`api/scripts/backfill.ts`, dry run by default, `--write` to save): `meta` (180 days), `decisions` (180), `klaviyo` (90), `net-sales`, `fatigue` (from the first month with delivery, at most 37 months back, Meta's insights limit; `--csv <dir>` saves files; calls are paced under Meta's usage headers with back-off).
 
 Every job is wrapped in per-client try/catch isolation and recorded in `job_runs` — one client's bad credentials or one platform's outage never blocks the run for anyone else, and `GET /jobs/status` surfaces last-run/last-error per job.
 

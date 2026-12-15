@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { revenueSql } from './metrics/storeRevenue'
 import { computeTrueProfit, MarginConfig } from './margin'
 import { addDays, todayIn } from './recommendations/performance'
 
@@ -120,16 +121,16 @@ function profitOf(margin: MarginConfig, v: Omit<Values, 'profit'>): number {
 
 export async function getPaceReport(clientId: string, from: string, to: string, mode: PaceMode): Promise<PaceReport> {
   const { rows: clientRows } = await db.query<
-    MarginConfig & { timezone: string | null; monthly_revenue_goal: string | null }
+    MarginConfig & { monthly_revenue_goal: string | null }
   >(
-    `SELECT timezone, monthly_revenue_goal, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+    `SELECT monthly_revenue_goal, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = clientRows[0]
   if (!client) throw new Error('Client not found')
   const margin: MarginConfig = client
   const monthlyGoal = Number(client.monthly_revenue_goal) || 0
-  const today = todayIn(client.timezone)
+  const today = todayIn()
 
   const spans = buildPeriods(from, to, mode)
   const start = spans[0].from
@@ -149,7 +150,7 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
        FROM purchases WHERE client_id = $1 AND NOT refunded AND COALESCE(NULLIF(email, ''), phone) IS NOT NULL GROUP BY 1
      ),
      store AS (
-       SELECT p.purchased_at::date AS d, SUM(p.revenue) rev, COUNT(*) o,
+       SELECT p.purchased_at::date AS d, SUM(${revenueSql('p')}) rev, COUNT(*) o,
               COUNT(*) FILTER (WHERE f.first_at = p.purchased_at) nc,
               COUNT(*) FILTER (WHERE f.first_at < p.purchased_at) rc
        FROM purchases p LEFT JOIN firsts f ON f.ckey = COALESCE(NULLIF(p.email, ''), p.phone)

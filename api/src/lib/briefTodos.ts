@@ -102,8 +102,7 @@ export async function setTodoStatus(
            resolved_at = CASE WHEN $2 = 'open' THEN NULL ELSE NOW() END
      WHERE id = $1
      RETURNING t.id, t.who, t.text, to_char(t.first_brief_date, 'YYYY-MM-DD') AS first_brief_date, t.priority, t.off_targets,
-       (SELECT to_char((NOW() AT TIME ZONE COALESCE(c.timezone, 'America/New_York'))::date - 1, 'YYYY-MM-DD')
-          FROM clients c WHERE c.id = t.client_id) AS latest_brief_date`,
+       to_char((NOW() AT TIME ZONE 'America/New_York')::date - 1, 'YYYY-MM-DD') AS latest_brief_date`,
     [id, status, slackUserId]
   )
   return rows[0] ?? null

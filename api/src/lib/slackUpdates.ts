@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { ROAS_LABEL } from './metrics/roas'
 import { clientMention } from './slackChannels'
 import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
@@ -7,7 +8,7 @@ import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } fr
 import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
 import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
 
-// Slack updates (2026-12-08). Every Monday at 8am (client's timezone):
+// Slack updates (2026-12-08). Every Monday at 8 AM ET:
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
 //     carts, cart abandonment, top/losing ads, open recommendations, results
 //     of confirmed ones, tracking problems.
@@ -124,14 +125,14 @@ export interface WeeklyUpdate {
 }
 
 export async function buildWeeklyUpdate(clientId: string, todayOverride?: string): Promise<WeeklyUpdate> {
-  const { rows } = await db.query<MarginConfig & { name: string; timezone: string | null }>(
-    `SELECT name, timezone, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+  const { rows } = await db.query<MarginConfig & { name: string }>(
+    `SELECT name, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = rows[0]
   if (!client) throw new Error('Client not found')
   const margin: MarginConfig = client
-  const today = todayOverride ?? todayIn(client.timezone)
+  const today = todayOverride ?? todayIn()
   const to = addDays(today, -1)
   const from = addDays(to, -6)
   const prevFrom = addDays(from, -7)
@@ -176,7 +177,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   t.push('*Last 7 days vs the 7 days before*')
   t.push(`• Revenue: *${money(w.totals.revenue)}*${delta(week.change.revenue)}`)
   t.push(`• Profit (after ad spend + margins): *${money(w.totals.profit)}*${delta(week.change.profit)}`)
-  t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}  ·  Blended ROAS: *${roasX(w.blendedRoas)}* (was ${roasX(pw.blendedRoas)})`)
+  t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}  ·  ${ROAS_LABEL.mer}: *${roasX(w.blendedRoas)}* (was ${roasX(pw.blendedRoas)})`)
   t.push(`• Orders: ${count(w.totals.orders)}${delta(week.change.orders)}  ·  AOV: ${aov(w) !== null ? money(aov(w)!) : 'n/a'}`)
   t.push(`• New customers: ${count(w.totals.newCustomers)}${delta(week.change.newCustomers)}  ·  Returning: ${count(w.totals.returningCustomers)}${delta(week.change.returningCustomers)}`)
   const pct1 = (v: number | null) => (v === null ? 'n/a' : `${v.toFixed(v < 10 ? 2 : 0)}%`)
@@ -207,7 +208,7 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
     t.push('')
     t.push(`*${monthName(monthStart)} so far* (${m.completeDays} of ${m.days} days)`)
     t.push(`• Revenue ${money(m.totals.revenue)} so far, on pace for *${money(mProj.revenue)}*  ·  per day vs last month${delta(month.change.revenue)}`)
-    t.push(`• Profit on pace for *${money(mProj.profit)}*  ·  Blended ROAS on pace for ${roasX(m.projectedBlendedRoas)}`)
+    t.push(`• Profit on pace for *${money(mProj.profit)}*  ·  ${ROAS_LABEL.mer} on pace for ${roasX(m.projectedBlendedRoas)}`)
     if (month.goal) {
       const g = month.goal
       t.push(
@@ -344,10 +345,10 @@ export interface MonthlyRecap {
 
 /** The previous calendar month vs the month before it (e.g. on Mar 1: Feb 1-28 vs January). */
 export async function buildMonthlyRecap(clientId: string, todayOverride?: string): Promise<MonthlyRecap> {
-  const { rows } = await db.query<{ name: string; timezone: string | null }>(`SELECT name, timezone FROM clients WHERE id = $1`, [clientId])
+  const { rows } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])
   const client = rows[0]
   if (!client) throw new Error('Client not found')
-  const today = todayOverride ?? todayIn(client.timezone)
+  const today = todayOverride ?? todayIn()
   const to = addDays(`${today.slice(0, 7)}-01`, -1)
   const from = `${to.slice(0, 7)}-01`
   const recap = await getPaceReport(clientId, from, to, 'months')
@@ -357,7 +358,7 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
   const rt: string[] = []
   rt.push(`_${shortDate(from)} to ${shortDate(to)} vs ${monthName(rp.from)}, per day_`)
   rt.push(`• Revenue *${money(r.totals.revenue)}*${delta(recap.change.revenue)}  ·  Profit *${money(r.totals.profit)}*${delta(recap.change.profit)}`)
-  rt.push(`• Spend ${money(r.totals.spend)}  ·  Blended ROAS ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
+  rt.push(`• Spend ${money(r.totals.spend)}  ·  ${ROAS_LABEL.mer} ${roasX(r.blendedRoas)} (was ${roasX(rp.blendedRoas)})`)
   rt.push(`• Orders ${count(r.totals.orders)}  ·  New ${count(r.totals.newCustomers)}  ·  Returning ${count(r.totals.returningCustomers)}`)
   if (r.revenueGoal) rt.push(`• Goal ${money(r.revenueGoal)}: ${r.totals.revenue >= r.revenueGoal ? '✅ hit' : '❌ missed'} (${((r.totals.revenue / r.revenueGoal) * 100).toFixed(0)}%)`)
   if (dashboard) rt.push('', `<${dashboard}/overview|Open in Kado>`)

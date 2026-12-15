@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../../lib/metrics/storeRevenue'
 import { sendAlert } from '../../lib/alerts'
 import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
@@ -7,8 +8,9 @@ import { addDays, getDaysLiveMaps, getWindowPerformance, revenueOf, roasOf, sale
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
 import { hasSpend } from '../../lib/liveAds'
 import { sendDiagnosticAlertsFor } from '../../lib/diagnosticAlerts'
+import { etClock } from '../../lib/metrics/etDate'
 
-// 8am (each client's own timezone) Slack runner, checked hourly (2026-12-08):
+// 8 AM ET Slack runner, one daily cron (2026-12-14; was hourly per client time zone):
 //   - Mondays: weekly update (team message + client-ready message).
 //   - The 1st: last calendar month recap (team message + client-ready message).
 //   - Every day: alerts. Goal hit, record day / record week and new winning
@@ -33,15 +35,7 @@ const WIN_KINDS = /^(goal_hit|record_day|record_week|winning_ad:)/
 
 const money = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`
 
-function localHourAndDay(timeZone: string | null): { hour: number; weekday: string } {
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC', hour: '2-digit', hour12: false, weekday: 'short' }).formatToParts(new Date())
-    return { hour: Number(parts.find((p) => p.type === 'hour')?.value) % 24, weekday: parts.find((p) => p.type === 'weekday')?.value ?? '' }
-  } catch {
-    const d = new Date()
-    return { hour: d.getUTCHours(), weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] }
-  }
-}
+const ET_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 // Insert-first dedupe: true if this key hasn't fired before.
 export async function claim(clientId: string, kind: string, periodStart: string, message: string): Promise<boolean> {
@@ -68,14 +62,13 @@ export interface TeamAlert {
 interface ClientRow {
   id: string
   name: string
-  timezone: string | null
   monthly_revenue_goal: string | null
   monthly_budget_target: string | null
 }
 
 // Pure evaluation (no writes, no sends) so it can be dry-run.
 export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: string): Promise<TeamAlert[]> {
-  const today = todayOverride ?? todayIn(client.timezone)
+  const today = todayOverride ?? todayIn()
   const yesterday = addDays(today, -1)
   const monthStart = `${today.slice(0, 7)}-01`
   const alerts: TeamAlert[] = []
@@ -110,7 +103,7 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
 
   // Record day / record week (revenue, last 90 days).
   const { rows: days } = await db.query<{ date: string; revenue: string }>(
-    `SELECT d::date::text AS date, COALESCE(SUM(p.revenue), 0) AS revenue
+    `SELECT d::date::text AS date, COALESCE(SUM(${revenueSql('p')}), 0) AS revenue
      FROM generate_series($2::date - 89, $2::date, '1 day') d
      LEFT JOIN purchases p ON p.client_id = $1 AND p.purchased_at::date = d::date AND NOT p.refunded
      GROUP BY d ORDER BY d`,
@@ -176,14 +169,15 @@ export async function evaluateTeamAlerts(client: ClientRow, todayOverride?: stri
 
 export async function runSlackUpdates(): Promise<number> {
   const { rows: clients } = await db.query<ClientRow>(
-    `SELECT c.id, c.name, c.timezone, c.monthly_revenue_goal, c.monthly_budget_target
+    `SELECT c.id, c.name, c.monthly_revenue_goal, c.monthly_budget_target
      FROM clients c JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'`
   )
   let sent = 0
   for (const client of clients) {
-    const { hour, weekday } = localHourAndDay(client.timezone)
-    if (hour !== 8) continue
-    const today = todayIn(client.timezone)
+    // Runs once a day at 8 AM ET (lib/scheduler.ts); claim() keeps a rerun from posting twice.
+    const clock = etClock()
+    const weekday = ET_WEEKDAYS[clock.weekday]
+    const today = clock.date
     try {
       const cfg = await getSlackConfig(client.id)
 

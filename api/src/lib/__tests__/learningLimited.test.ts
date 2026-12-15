@@ -15,7 +15,7 @@ describe("Kado's suggestion", () => {
   it('raise when it beats the target', () => {
     const s = suggestFix(base, target) // 3.0x vs 2.0x
     expect(s.fix).toBe('raise')
-    expect(s.why).toContain('3.00x ROAS vs your 2.00x target')
+    expect(s.why).toContain('3.00x Meta ROAS vs your 2.00x target')
   })
   it('combine when under target', () => {
     expect(suggestFix({ ...base, value: 300 }, target).fix).toBe('combine')

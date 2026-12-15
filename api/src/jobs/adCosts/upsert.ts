@@ -12,8 +12,10 @@ export async function upsertDeliveryStatus(clientId: string, rows: DeliveryStatu
     await db.query(
       `INSERT INTO meta_delivery_status
          (client_id, level, entity_id, name, campaign_id, campaign_name, effective_status, learning_status,
-          learning_limited_since, uses_custom_audience, reach_7d, frequency_7d, impressions_7d, checked_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::boolean THEN CURRENT_DATE END, $10, $11, $12, $13, NOW())
+          learning_limited_since, uses_custom_audience, reach_7d, frequency_7d, impressions_7d,
+          last_sig_edit_at, created_time, daily_budget, budget_level, attribution_spec, checked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::boolean THEN CURRENT_DATE END, $10, $11, $12, $13,
+               $14, $15, $16, $17, $18, NOW())
        ON CONFLICT (client_id, level, entity_id) DO UPDATE SET
          name                   = COALESCE(EXCLUDED.name, meta_delivery_status.name),
          campaign_id            = COALESCE(EXCLUDED.campaign_id, meta_delivery_status.campaign_id),
@@ -25,6 +27,16 @@ export async function upsertDeliveryStatus(clientId: string, rows: DeliveryStatu
          reach_7d               = EXCLUDED.reach_7d,
          frequency_7d           = EXCLUDED.frequency_7d,
          impressions_7d         = EXCLUDED.impressions_7d,
+         last_sig_edit_at       = COALESCE(EXCLUDED.last_sig_edit_at, meta_delivery_status.last_sig_edit_at),
+         created_time           = COALESCE(EXCLUDED.created_time, meta_delivery_status.created_time),
+         -- An Ads Manager budget edit shows up as a different daily_budget between syncs.
+         budget_changed_at      = CASE
+                                    WHEN EXCLUDED.daily_budget IS NOT NULL AND meta_delivery_status.daily_budget IS NOT NULL
+                                         AND EXCLUDED.daily_budget <> meta_delivery_status.daily_budget THEN NOW()
+                                    ELSE meta_delivery_status.budget_changed_at END,
+         daily_budget           = EXCLUDED.daily_budget,
+         budget_level           = COALESCE(EXCLUDED.budget_level, meta_delivery_status.budget_level),
+         attribution_spec       = COALESCE(EXCLUDED.attribution_spec, meta_delivery_status.attribution_spec),
          checked_at             = NOW()`,
       [
         clientId,
@@ -40,9 +52,29 @@ export async function upsertDeliveryStatus(clientId: string, rows: DeliveryStatu
         r.reach7d,
         r.frequency7d,
         r.impressions7d,
+        r.lastSigEditAt ?? null,
+        r.createdTime ?? null,
+        r.dailyBudget ?? null,
+        r.budgetLevel ?? null,
+        r.attributionSpec === undefined || r.attributionSpec === null ? null : JSON.stringify(r.attributionSpec),
       ]
     )
   }
+}
+
+// Meta account time zone and currency (2026-12-14, migration 125).
+export async function upsertMetaAccountInfo(
+  clientId: string,
+  info: { accountId: string; name: string | null; timezoneName: string | null; timezoneOffsetHours: number | null; currency: string | null }
+): Promise<void> {
+  await db.query(
+    `INSERT INTO meta_account_info (client_id, account_id, name, timezone_name, timezone_offset_hours, currency, checked_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW())
+     ON CONFLICT (client_id, account_id) DO UPDATE SET
+       name = EXCLUDED.name, timezone_name = EXCLUDED.timezone_name, timezone_offset_hours = EXCLUDED.timezone_offset_hours,
+       currency = EXCLUDED.currency, checked_at = NOW()`,
+    [clientId, info.accountId, info.name, info.timezoneName, info.timezoneOffsetHours, info.currency]
+  )
 }
 
 // Step 48 — an ad account has one fixed currency; declared by the user per
@@ -79,8 +111,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
           creative_thumbnail_url, creative_asset_url, creative_type,
           creative_headline, creative_primary_text, creative_description, creative_landing_page_url,
           video_plays, video_p25_watched, video_p50_watched, video_p75_watched, video_p100_watched, frequency,
-          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules, video_3s_views)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules, video_3s_views, platform_attribution)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
        ON CONFLICT (client_id, platform, ad_id, date)
        DO UPDATE SET
          campaign_id               = EXCLUDED.campaign_id,
@@ -110,7 +142,8 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
          add_to_carts              = EXCLUDED.add_to_carts,
          platform_leads            = EXCLUDED.platform_leads,
          platform_schedules        = EXCLUDED.platform_schedules,
-         video_3s_views            = EXCLUDED.video_3s_views`,
+         video_3s_views            = EXCLUDED.video_3s_views,
+         platform_attribution      = EXCLUDED.platform_attribution`,
       [
         clientId,
         platform,
@@ -144,6 +177,7 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
         row.platform_leads ?? null,
         row.platform_schedules ?? null,
         row.video_3s_views ?? null,
+        row.platform_attribution ?? null,
       ]
     )
   }

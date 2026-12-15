@@ -53,7 +53,18 @@ type OverviewView = "basic" | "pro";
 // there was never a realistic path to a session match. Hidden for those goals
 // rather than shown-and-caveated - a permanently-misleading number, even with
 // a tooltip explaining it, isn't worth the tile.
-function HeroKpiRow({ data, goal }: { data: OverviewReport; goal: "leads" | "sales" }) {
+// 2026-12-14: three ROAS names only. Kado ROAS = revenue traced to an ad by
+// last paid click within 7 days / ad spend. MER = all store revenue / ad
+// spend (custom costs not included). The dashboard's attribution model numbers
+// stay, labelled "Attributed revenue (model)". Fields are optional so an
+// older API still renders.
+type RoasNames = { kadoRoas?: number | null; kadoRevenue?: number; mer?: number | null; adSpend?: number; metaTimezoneNote?: string | null };
+
+// A non-Eastern Meta ad account (e.g. "Meta days are Pacific time, orders are Eastern.").
+const withTz = (tip: string, note: string | null | undefined) => (note ? `${tip} ${note}` : tip);
+
+function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads" | "sales" }) {
+  const data = report as OverviewReport & RoasNames;
   const showAttributedRoas = goal === "sales";
   const dates = data.series.map((p) => p.date);
   return (
@@ -75,7 +86,7 @@ function HeroKpiRow({ data, goal }: { data: OverviewReport; goal: "leads" | "sal
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-2 lg:grid-cols-3">
         <KpiTile
           label="Ad Spend"
-          tooltip="Total ad spend across every connected platform in this date range, plus any manually-added custom costs."
+          tooltip={withTz("Total ad spend across every connected platform in this date range, plus any manually-added custom costs.", data.metaTimezoneNote)}
           value={formatCurrency(data.cost)}
           fromDate={data.from}
           color="var(--color-chart-2)"
@@ -85,7 +96,7 @@ function HeroKpiRow({ data, goal }: { data: OverviewReport; goal: "leads" | "sal
         />
         <KpiTile
           label="Total Revenue"
-          tooltip="Every purchase recorded in this date range, whether or not it could be matched back to an ad-driven session. See Blended ROAS below for this figure's ROAS."
+          tooltip="Every purchase recorded in this date range, whether or not it could be matched back to an ad-driven session. See MER below for this figure's ROAS."
           value={formatCurrency(data.revenue)}
           fromDate={data.from}
           color="var(--color-chart-1)"
@@ -106,27 +117,27 @@ function HeroKpiRow({ data, goal }: { data: OverviewReport; goal: "leads" | "sal
         />
         {showAttributedRoas && (
           <KpiTile
-            label="ROAS"
-            tooltip="Attributed revenue ÷ ad spend: revenue the dashboard could actually trace back to your ads, per dollar spent."
-            value={formatRoas(data.roas)}
+            label="Kado ROAS"
+            tooltip={withTz("Revenue Kado traced to an ad (last paid click within 7 days) ÷ ad spend. The number ad decisions use.", data.metaTimezoneNote)}
+            value={formatRoas(data.kadoRoas !== undefined ? data.kadoRoas : data.roas)}
             fromDate={data.from}
             color="var(--color-chart-4)"
             sparkline={data.series.map((p) => (p.cost > 0 ? p.attributedRevenue / p.cost : 0))}
             dates={dates}
             formatValue={(v) => formatRoas(v)}
-            sublabel={`of ${formatCurrency(data.attributedRevenue)} attributed`}
+            sublabel={`Attributed revenue (model): ${formatCurrency(data.attributedRevenue)}`}
           />
         )}
         <KpiTile
-          label="Blended ROAS"
-          tooltip="Total revenue ÷ ad spend, counting every sale regardless of attribution. Runs higher than ROAS whenever revenue can't be matched to a session."
-          value={formatRoas(data.blendedRoas)}
+          label="MER"
+          tooltip={withTz("All store revenue ÷ ad spend (custom costs not included), counting every sale regardless of attribution.", data.metaTimezoneNote)}
+          value={formatRoas(data.mer !== undefined ? data.mer : data.blendedRoas)}
           fromDate={data.from}
           color="var(--color-chart-1)"
           sparkline={data.series.map((p) => (p.cost > 0 ? p.revenue / p.cost : 0))}
           dates={dates}
           formatValue={(v) => formatRoas(v)}
-          sublabel="total revenue ÷ ad spend, all sources"
+          sublabel="store revenue ÷ ad spend"
         />
         <KpiTile
           label="Attribution Rate"

@@ -1,4 +1,10 @@
 import { getLateBuyShare, getPeopleStats } from '../lib/storefrontStats'
+import { getMetaTimezone } from '../lib/metrics/metaTimezone'
+import { getAccountDecisionTotals } from '../lib/metrics/adStats'
+import { getAdSpend } from '../lib/metrics/spend'
+import { makeWindow } from '../lib/metrics/windows'
+import { revenueSql } from '../lib/metrics/storeRevenue'
+import { addDays, etToday, monthEnd as etMonthEnd, monthStart as etMonthStart } from '../lib/metrics/etDate'
 import { FastifyInstance } from 'fastify'
 import { accessibleClientsWhere } from '../lib/access'
 import { db } from '../db'
@@ -21,10 +27,10 @@ import { fetchFacebookAccountSpend } from '../jobs/adCosts/facebook'
 
 export function defaultRange(from?: string, to?: string): { from: string; to: string } {
   if (from && to) return { from, to }
-  const toDate = new Date()
-  const fromDate = new Date(toDate)
-  fromDate.setUTCDate(fromDate.getUTCDate() - 29)
-  return { from: fromDate.toISOString().slice(0, 10), to: toDate.toISOString().slice(0, 10) }
+  // The 30 ET days ending ET today (2026-12-14; was UTC, which after 7 PM ET
+  // already showed tomorrow).
+  const today = etToday()
+  return { from: addDays(today, -29), to: today }
 }
 
 // Same-length window immediately preceding [from, to] — for period-over-period deltas.
@@ -362,7 +368,7 @@ export async function reportRoutes(app: FastifyInstance) {
       const clientId = req.params.id
       const { from, to } = defaultRange(req.query.from, req.query.to)
 
-      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay] = await Promise.all([
+      const [summary, marginConfig, costByDay, revenueByDay, attributedRevenueByDay, salesByDay, attributedSalesByDay, decision, adSpend, metaTz] = await Promise.all([
         getOverviewSummary(clientId, from, to),
         db.query<MarginConfig>(
           `SELECT cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
@@ -382,7 +388,7 @@ export async function reportRoutes(app: FastifyInstance) {
         // attribution-only figure. Attributed-only revenue is still the campaign/
         // creative breakdown pages' job, not this account-wide trend chart's.
         db.query<{ date: string; total: string }>(
-          `SELECT purchased_at::date::text AS date, SUM(revenue) AS total FROM purchases
+          `SELECT purchased_at::date::text AS date, SUM(${revenueSql()}) AS total FROM purchases
            WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded
            GROUP BY purchased_at::date`,
           [clientId, from, to]
@@ -412,6 +418,11 @@ export async function reportRoutes(app: FastifyInstance) {
            GROUP BY p.purchased_at::date`,
           [clientId, from, to]
         ),
+        // The three ROAS names (2026-12-14): Kado ROAS from decision
+        // attribution; MER on ad spend only (custom costs are not ad spend).
+        getAccountDecisionTotals(clientId, makeWindow(from, to)),
+        getAdSpend(clientId, makeWindow(from, to)),
+        getMetaTimezone(clientId),
       ])
 
       const {
@@ -473,6 +484,12 @@ export async function reportRoutes(app: FastifyInstance) {
         attributedSales,
         attributionRate,
         series,
+        adSpend,
+        mer: adSpend > 0 ? revenue / adSpend : null,
+        kadoRevenue: decision.kadoRevenue,
+        kadoPurchases: decision.kadoPurchases,
+        kadoRoas: adSpend > 0 ? decision.kadoRevenue / adSpend : null,
+        metaTimezoneNote: metaTz.note,
       })
     }
   )
@@ -592,7 +609,7 @@ export async function reportRoutes(app: FastifyInstance) {
           // model a purchase can have several attribution rows, which would fragment
           // and double-count order value here.
           db.query<{ utm_source: string | null; aov: string; sales: string }>(
-            `SELECT src.utm_source, AVG(p.revenue) AS aov, COUNT(*) AS sales
+            `SELECT src.utm_source, AVG(${revenueSql('p')}) AS aov, COUNT(*) AS sales
              FROM purchases p
              JOIN identities i ON i.client_id = p.client_id AND i.email = p.email
              JOIN LATERAL (
@@ -807,7 +824,7 @@ export async function reportRoutes(app: FastifyInstance) {
             [clientId, from, to]
           ),
           db.query<{ orders: string; revenue: string }>(
-            `SELECT COUNT(*) AS orders, COALESCE(SUM(revenue), 0) AS revenue FROM purchases
+            `SELECT COUNT(*) AS orders, COALESCE(SUM(${revenueSql()}), 0) AS revenue FROM purchases
              WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT refunded`,
             [clientId, from, to]
           ),
@@ -1079,18 +1096,18 @@ export async function reportRoutes(app: FastifyInstance) {
     if (clientRows.length === 0) return reply.code(404).send({ error: 'Not found' })
     const target = clientRows[0].monthly_budget_target === null ? null : parseFloat(clientRows[0].monthly_budget_target)
 
-    const now = new Date()
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
-    const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0))
-    const daysInMonth = monthEnd.getUTCDate()
-    const dayOfMonth = now.getUTCDate()
+    // ET month (2026-12-14). Custom costs are not ad spend for ROAS, but the
+    // monthly budget covers both, so pacing keeps them in.
+    const today = etToday()
+    const daysInMonth = Number(etMonthEnd(today).slice(8, 10))
+    const dayOfMonth = Number(today.slice(8, 10))
 
     const { rows: spendRows } = await db.query<{ total: string }>(
       `SELECT
          (SELECT COALESCE(SUM(spend), 0) FROM ad_costs WHERE client_id = $1 AND date >= $2 AND date <= $3) +
          (SELECT COALESCE(SUM(spend), 0) FROM custom_costs WHERE client_id = $1 AND date >= $2 AND date <= $3)
          AS total`,
-      [clientId, monthStart.toISOString().slice(0, 10), now.toISOString().slice(0, 10)]
+      [clientId, etMonthStart(today), today]
     )
     const spendToDate = parseFloat(spendRows[0].total)
     const expectedSpendToDate = target === null ? null : (target / daysInMonth) * dayOfMonth
@@ -1105,7 +1122,7 @@ export async function reportRoutes(app: FastifyInstance) {
             : 'on_track'
 
     return reply.send({
-      month: monthStart.toISOString().slice(0, 7),
+      month: today.slice(0, 7),
       daysInMonth,
       dayOfMonth,
       target,
@@ -1120,7 +1137,11 @@ export async function reportRoutes(app: FastifyInstance) {
   // (opens/clicks/revenue per campaign), previously nowhere in this app — the
   // existing 'klaviyo' integration (Step 12) only ever added a person to a list,
   // no visibility into campaign performance existed at all.
-  app.get<{ Params: { id: string } }>('/clients/:id/reports/email-sms', async (req, reply) => {
+  // 2026-12-14: daily rows only (basis = 'daily'), summed over the date range.
+  // The old rows were 30-day totals stamped on each sync date; summing them
+  // counted the same sends many times.
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string } }>('/clients/:id/reports/email-sms', async (req, reply) => {
+    const { from, to } = defaultRange(req.query.from, req.query.to)
     const { rows } = await db.query<{
       campaign_id: string
       campaign_name: string | null
@@ -1134,10 +1155,10 @@ export async function reportRoutes(app: FastifyInstance) {
       `SELECT campaign_id, campaign_name, channel,
               SUM(recipients) AS recipients, SUM(opens) AS opens, SUM(clicks) AS clicks,
               SUM(revenue) AS revenue, SUM(orders) AS orders
-       FROM email_campaign_stats WHERE client_id = $1
+       FROM email_campaign_stats WHERE client_id = $1 AND basis = 'daily' AND date BETWEEN $2 AND $3
        GROUP BY campaign_id, campaign_name, channel
        ORDER BY SUM(revenue) DESC`,
-      [req.params.id]
+      [req.params.id, from, to]
     )
 
     const campaigns = rows.map((r) => {
@@ -1180,11 +1201,10 @@ export async function reportRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/clients/:id/reports/forecast', async (req, reply) => {
     const clientId = req.params.id
     const LOOKBACK_DAYS = 60
-    const until = new Date()
-    const since = new Date(until)
-    since.setUTCDate(since.getUTCDate() - (LOOKBACK_DAYS - 1))
-    const sinceStr = since.toISOString().slice(0, 10)
-    const untilStr = until.toISOString().slice(0, 10)
+    const untilStr = etToday()
+    const sinceStr = addDays(untilStr, -(LOOKBACK_DAYS - 1))
+    const until = new Date(`${untilStr}T00:00:00Z`)
+    const since = new Date(`${sinceStr}T00:00:00Z`)
 
     const [costByDay, revenueByDay, customersByDay] = await Promise.all([
       db.query<{ date: string; total: string }>(
@@ -2036,13 +2056,13 @@ export async function reportRoutes(app: FastifyInstance) {
        -- the store actually recognizes - worse than an ad platform's own
        -- under-tracking, not a fix for it.
        LEFT JOIN (
-         SELECT client_id, SUM(revenue) AS total, COUNT(*) AS sales
+         SELECT client_id, SUM(${revenueSql()}) AS total, COUNT(*) AS sales
          FROM purchases
          WHERE purchased_at::date BETWEEN $1 AND $2 AND NOT refunded
          GROUP BY client_id
        ) rev ON rev.client_id = c.id
        LEFT JOIN (
-         SELECT client_id, SUM(revenue) AS total
+         SELECT client_id, SUM(${revenueSql()}) AS total
          FROM purchases
          WHERE purchased_at::date BETWEEN $3 AND $4 AND NOT refunded
          GROUP BY client_id
@@ -2086,7 +2106,9 @@ export async function reportRoutes(app: FastifyInstance) {
 
     // Revenue since GCG (2026-12-10): all-time, not the date picker. Each
     // client counts only from their GCG start date, so sales from before they
-    // signed never inflate the number.
+    // signed never inflate the number. Stays on gross (Shopify gross_sales, or
+    // Kado's total_price revenue as the fallback) whatever METRICS_REVENUE_BASIS
+    // says (2026-12-14, decided with Jayden).
     const { rows: sinceRows } = await db.query<{ id: string; name: string; gcg_start_date: string | null; revenue: string; orders: string }>(
       `SELECT c.id, c.name, to_char(c.gcg_start_date, 'YYYY-MM-DD') AS gcg_start_date,
               COALESCE(SUM(p.revenue), 0) AS revenue, COUNT(p.id) AS orders

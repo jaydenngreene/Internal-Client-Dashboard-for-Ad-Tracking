@@ -1,6 +1,9 @@
 import { timingSafeEqual } from 'node:crypto'
+import { getMetaTimezone } from '../lib/metrics/metaTimezone'
+import { revenueBasisStatus } from '../lib/metrics/storeRevenue'
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { db } from '../db'
+import { assertDbTimezone, db } from '../db'
+import { wholePurchases } from '../lib/metrics/roas'
 import { getPaceReport } from '../lib/pace'
 import { addDays, cpaOf, getWindowPerformance, revenueOf, roasOf, salesOf, todayIn } from '../lib/recommendations/performance'
 import { getClientTarget } from '../lib/recommendations/targets'
@@ -78,7 +81,8 @@ function adRow(e: Parameters<typeof revenueOf>[0], liveMeta: LiveMeta | null) {
     adsetId: e.adsetId,
     spend: round(e.spend),
     revenue: round(revenueOf(e)),
-    purchases: round(salesOf(e), 1),
+    // Whole purchases (2026-12-14): blended model credit is rounded, never 2.4 sales.
+    purchases: wholePurchases(salesOf(e)),
     roas: nullableRound(roasOf(e)),
     costPerPurchase: nullableRound(cpaOf(e)),
     impressions: e.impressions,
@@ -234,7 +238,7 @@ export async function agentRoutes(app: FastifyInstance) {
     const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean; page_names: string[] | null; page_id: string | null }>(
       // pre_launch: set in Settings. tracking_muted: pre-launch AND no ad spend
       // in 7 days (lib/prelaunch.ts); skip tracking problems for these.
-      `SELECT c.id, c.name, c.timezone,
+      `SELECT c.id, c.name, 'America/New_York' AS timezone,
               c.pre_launch, ${trackingMutedSql('c')} AS tracking_muted,
               COALESCE(NULLIF(TRIM(ci.config->>'slack_webhook_url'), ''), NULLIF(TRIM(ci.config->>'slack_team_channel_id'), '')) IS NOT NULL AS has_team_channel,
               c.ad_page_names AS page_names, NULLIF(TRIM(cs.page_id), '') AS page_id
@@ -253,8 +257,8 @@ export async function agentRoutes(app: FastifyInstance) {
 
   // Everything a morning brief needs for one client, as raw numbers.
   app.get<{ Params: { id: string }; Querystring: { date?: string } }>('/clients/:id/daily', async (req, reply) => {
-    const { rows } = await db.query<{ name: string; timezone: string | null }>(
-      `SELECT name, timezone FROM clients WHERE id = $1`,
+    const { rows } = await db.query<{ name: string }>(
+      `SELECT name FROM clients WHERE id = $1`,
       [req.params.id]
     )
     const client = rows[0]
@@ -263,7 +267,7 @@ export async function agentRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'date must be YYYY-MM-DD' })
     }
     const id = req.params.id
-    const day = req.query.date ?? addDays(todayIn(client.timezone), -1)
+    const day = req.query.date ?? addDays(todayIn(), -1)
     const weekFrom = addDays(day, -6)
     const monthStart = `${day.slice(0, 7)}-01`
 
@@ -323,6 +327,7 @@ export async function agentRoutes(app: FastifyInstance) {
       metaSetsError = err instanceof Error ? err.message.slice(0, 200) : 'Meta request failed'
     }
 
+    const metaTz = await getMetaTimezone(id)
     const pace = (p: Awaited<ReturnType<typeof getPaceReport>>) => ({
       current: p.current,
       previous: p.previous,
@@ -330,12 +335,16 @@ export async function agentRoutes(app: FastifyInstance) {
     })
 
     return reply.send({
-      client: { id, name: client.name, timezone: client.timezone },
+      client: { id, name: client.name, timezone: 'America/New_York' },
       date: day,
+      // Non-ET Meta ad accounts (2026-12-14): Meta's days of spend are in
+      // these zones, orders are ET. Repeat metaTimezoneNote when it isn't null.
+      metaTimezone: metaTz.zones,
+      metaTimezoneNote: metaTz.note,
       // True = no ad spend in the 7 days: Kado won't post a brief for this client.
       skipBrief: !spending,
       notes: [
-        'Revenue and ROAS are blended (store revenue / ad spend). Ad-level revenue and purchases are scaled to match store totals.',
+        'Account ROAS is MER (store revenue / ad spend, custom costs not included). Ad-level revenue is still the scaled (blended) estimate until the rulebook lands; say Kado ROAS only for decision numbers. Purchases are whole numbers.',
         'yesterday.previous is the day before; last7Days.previous is the 7 days before that.',
         'An ad with little spend has not been tested; do not call it a loser.',
       ],
@@ -390,7 +399,7 @@ export async function agentRoutes(app: FastifyInstance) {
          ORDER BY j.job_name`
       ),
       db.query(
-        `SELECT c.id, c.name, c.timezone,
+        `SELECT c.id, c.name, 'America/New_York' AS timezone,
                 c.pre_launch, ${trackingMutedSql('c')} AS tracking_muted,
                 (SELECT MAX(started_at) FROM sessions s WHERE s.client_id = c.id) AS last_session_at,
                 (SELECT MAX(purchased_at) FROM purchases p WHERE p.client_id = c.id) AS last_purchase_at,
@@ -409,7 +418,8 @@ export async function agentRoutes(app: FastifyInstance) {
          ORDER BY c.name`
       ),
     ])
-    return reply.send({ now: new Date().toISOString(), jobs: jobs.rows, clients: clients.rows })
+    const tz = await assertDbTimezone()
+    return reply.send({ now: new Date().toISOString(), dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus(), jobs: jobs.rows, clients: clients.rows })
   })
 
   // Post to the client's TEAM channel only. There is deliberately no way to
@@ -441,9 +451,9 @@ export async function agentRoutes(app: FastifyInstance) {
       const { teamUrl } = await getSlackConfig(req.params.id)
       if (!teamUrl) return reply.code(409).send({ error: 'No team Slack channel set for this client' })
       // Not running ads: a brief would be zeros and empty charts, so none is posted.
-      const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [req.params.id])
+      const { rows } = await db.query<{ id: string }>(`SELECT id FROM clients WHERE id = $1`, [req.params.id])
       if (!rows[0]) return reply.code(404).send({ error: 'Client not found' })
-      const day = req.body.date ?? addDays(todayIn(rows[0].timezone), -1)
+      const day = req.body.date ?? addDays(todayIn(), -1)
       if (!(await hasSpend(req.params.id, addDays(day, -6), day))) return reply.send({ posted: false, skipped: 'no_ad_spend' })
       const brief = await buildDailyBrief(req.params.id, req.body, { persist: true })
       if (!brief) return reply.code(404).send({ error: 'Client not found' })

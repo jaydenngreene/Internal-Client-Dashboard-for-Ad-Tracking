@@ -6,9 +6,10 @@ dotenv.config({ path: path.join(__dirname, '../../../.env') })
 
 // 2026-12-08: every `::date` in SQL buckets timestamps by the connection's
 // time zone. It was UTC, so evening orders (New York time) landed on the next
-// day in every daily chart. Every client is on New York time; APP_TIMEZONE
-// overrides it if that ever changes.
-export const APP_TIMEZONE = process.env.APP_TIMEZONE ?? 'America/New_York'
+// day in every daily chart. Every client is on New York time.
+// 2026-12-14: hardcoded (the APP_TIMEZONE override is gone): every Kado date
+// is an ET day, and assertDbTimezone() checks the session really is ET.
+export const APP_TIMEZONE = 'America/New_York'
 
 // The Supabase pooler (session mode) allows 15 clients in total, shared by every
 // process that connects (including the old instance during a deploy overlap).
@@ -46,6 +47,36 @@ const setTimeZone = timeZoneSql(APP_TIMEZONE)
 db.on('connect', (client) => {
   client.query(setTimeZone).catch((err) => console.error('[db] could not set time zone', err))
 })
+
+export interface DbTimezoneCheck {
+  ok: boolean
+  dbTimezone: string | null
+  expected: string
+  error?: string
+}
+
+let lastTzCheck: DbTimezoneCheck | null = null
+
+/**
+ * Reads SHOW TIME ZONE on a pooled connection. Runs at startup (logged loudly
+ * when wrong) and on /health and /agents/health, so a pooler that drops the
+ * per-connection SET is visible instead of silently shifting every day.
+ */
+export async function assertDbTimezone(): Promise<DbTimezoneCheck> {
+  try {
+    const { rows } = await db.query<{ TimeZone?: string; timezone?: string }>('SHOW TIME ZONE')
+    const tz = rows[0]?.TimeZone ?? rows[0]?.timezone ?? null
+    lastTzCheck = { ok: tz === APP_TIMEZONE, dbTimezone: tz, expected: APP_TIMEZONE }
+  } catch (err) {
+    lastTzCheck = { ok: false, dbTimezone: null, expected: APP_TIMEZONE, error: err instanceof Error ? err.message : String(err) }
+  }
+  if (!lastTzCheck.ok) console.error(`[db] session time zone is ${lastTzCheck.dbTimezone ?? 'unknown'}, expected ${APP_TIMEZONE}`)
+  return lastTzCheck
+}
+
+export function lastDbTimezoneCheck(): DbTimezoneCheck | null {
+  return lastTzCheck
+}
 
 db.on('error', (err) => {
   console.error('Unexpected DB error', err)

@@ -78,6 +78,11 @@ describe('diagnostic fields from Meta', () => {
         reach7d: 1000,
         frequency7d: 5.6,
         impressions7d: 5600,
+        lastSigEditAt: null,
+        createdTime: null,
+        dailyBudget: null,
+        budgetLevel: null,
+        attributionSpec: null,
       },
       {
         level: 'campaign',
@@ -93,5 +98,40 @@ describe('diagnostic fields from Meta', () => {
         impressions7d: 6100,
       },
     ])
+  })
+
+  it('reads learning inputs and campaign budgets, and keeps paused ad sets that spent', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [
+            { id: 's1', campaign_id: 'c1', effective_status: 'ACTIVE', learning_stage_info: { status: 'LEARNING', last_sig_edit_ts: 1765700000 }, created_time: '2026-12-01T10:00:00-0500', daily_budget: '5000', attribution_spec: [{ event_type: 'CLICK_THROUGH', window_days: 7 }] },
+            { id: 's2', campaign_id: 'c2', effective_status: 'PAUSED' },
+            { id: 's3', campaign_id: 'c2', effective_status: 'PAUSED' },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse({ data: [] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: 'c2', name: 'CBO', effective_status: 'ACTIVE', daily_budget: '20000' }] }))
+    const rows = await fetchFacebookDeliveryStatus('token', '123', new Set(['s2']))
+    expect(fetchMock.mock.calls[0][0]).toContain('PAUSED')
+    expect(rows.map((r) => r.entityId)).toEqual(['s1', 's2', 'c2'])
+    expect(rows[0]).toMatchObject({ dailyBudget: 50, budgetLevel: 'adset', lastSigEditAt: new Date(1765700000 * 1000).toISOString() })
+    expect(rows[1]).toMatchObject({ budgetLevel: 'campaign' })
+    expect(rows[2]).toMatchObject({ level: 'campaign', dailyBudget: 200, budgetLevel: 'campaign', effectiveStatus: 'ACTIVE' })
+  })
+
+  it('asks Meta for 7-day click + 1-day view and stores it on each row', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [{ ad_id: 'ad1', date_start: '2026-12-10', actions: [{ action_type: 'omni_purchase', value: '9', '7d_click': '3', '1d_view': '1' }], action_values: [{ action_type: 'omni_purchase', value: '900', '7d_click': '300', '1d_view': '100' }] }],
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse({ creative: null }))
+    const rows = await fetchFacebookAdCosts('token', '1', '2026-12-10', '2026-12-10')
+    expect(decodeURIComponent(fetchMock.mock.calls[0][0])).toContain('action_attribution_windows=["7d_click","1d_view"]')
+    expect(rows[0]).toMatchObject({ platform_purchases: 4, platform_purchase_value: 400, platform_attribution: '7d_click,1d_view' })
   })
 })

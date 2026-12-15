@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { revenueSql } from '../../lib/metrics/storeRevenue'
 
 // Recomputes revenue_30d/60d/90d/180d for every customer_ltv row in one pass, as of
 // now — these are trailing-window snapshots, not cumulative totals, so a customer
@@ -18,10 +19,10 @@ export async function refreshCustomerLtv(): Promise<number> {
        SELECT
          client_id,
          email,
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at >= NOW() - INTERVAL '30 days' AND NOT refunded), 0)  AS revenue_30d,
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at >= NOW() - INTERVAL '60 days' AND NOT refunded), 0)  AS revenue_60d,
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at >= NOW() - INTERVAL '90 days' AND NOT refunded), 0)  AS revenue_90d,
-         COALESCE(SUM(revenue) FILTER (WHERE purchased_at >= NOW() - INTERVAL '180 days' AND NOT refunded), 0) AS revenue_180d
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at >= NOW() - INTERVAL '30 days' AND NOT refunded), 0)  AS revenue_30d,
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at >= NOW() - INTERVAL '60 days' AND NOT refunded), 0)  AS revenue_60d,
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at >= NOW() - INTERVAL '90 days' AND NOT refunded), 0)  AS revenue_90d,
+         COALESCE(SUM(${revenueSql()}) FILTER (WHERE purchased_at >= NOW() - INTERVAL '180 days' AND NOT refunded), 0) AS revenue_180d
        FROM purchases
        GROUP BY client_id, email
      ) agg

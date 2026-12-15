@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { etToday } from './metrics/etDate'
 import { fitMultipleRegression, rSquared } from './linearAlgebra'
 
 // Media Mix Modeling — deliberately a straightforward multiple linear regression
@@ -31,7 +32,8 @@ export interface MmmResult {
 }
 
 export async function computeMMM(clientId: string): Promise<MmmResult> {
-  const until = new Date()
+  // ET today, noon-anchored so the UTC calendar math below stays on ET days.
+  const until = new Date(`${etToday()}T12:00:00Z`)
   const since = new Date(until)
   since.setUTCDate(since.getUTCDate() - (LOOKBACK_DAYS - 1))
   const sinceStr = since.toISOString().slice(0, 10)

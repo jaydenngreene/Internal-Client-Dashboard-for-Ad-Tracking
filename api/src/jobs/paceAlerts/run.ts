@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { ROAS_LABEL } from '../../lib/metrics/roas'
 import { sendAlert } from '../../lib/alerts'
 import { getPaceReport } from '../../lib/pace'
 import { addDays, todayIn } from '../../lib/recommendations/performance'
@@ -43,8 +44,8 @@ export interface PaceAlert {
 }
 
 // Pure: which alerts apply to a client right now (no writes, no sends).
-export async function evaluatePaceAlerts(client: { id: string; name: string; timezone: string | null }): Promise<PaceAlert[]> {
-  const today = todayIn(client.timezone)
+export async function evaluatePaceAlerts(client: { id: string; name: string }): Promise<PaceAlert[]> {
+  const today = todayIn()
   const monthStart = `${today.slice(0, 7)}-01`
   const r = await getPaceReport(client.id, monthStart, today, 'months')
   const cur = r.current
@@ -82,17 +83,17 @@ export async function evaluatePaceAlerts(client: { id: string; name: string; tim
       title: 'Profit pacing negative',
       message:
         `${client.name}'s profit is on pace for ${money(cur.projected.profit)} this month after ad spend and margins ` +
-        `(${money(cur.projected.revenue)} revenue on ${money(cur.projected.spend)} spend, blended ROAS ${cur.projectedBlendedRoas?.toFixed(2) ?? 'n/a'}x), ${left}.`,
+        `(${money(cur.projected.revenue)} revenue on ${money(cur.projected.spend)} spend, ${ROAS_LABEL.mer} ${cur.projectedBlendedRoas?.toFixed(2) ?? 'n/a'}x), ${left}.`,
     })
   }
   return alerts
 }
 
 // Sends this client's pace alerts (each kind once a week). Called from the
-// 8am-local Slack runner (jobs/slackUpdates), so alerts land with the updates.
-export async function sendPaceAlertsFor(client: { id: string; name: string; timezone: string | null }): Promise<number> {
+// 8 AM ET Slack runner (jobs/slackUpdates), so alerts land with the updates.
+export async function sendPaceAlertsFor(client: { id: string; name: string }): Promise<number> {
   let sent = 0
-  const week = weekStart(todayIn(client.timezone))
+  const week = weekStart(todayIn())
   for (const a of await evaluatePaceAlerts(client)) {
     if (await record(client.id, a.kind, week, a.message)) {
       await sendAlert(client.id, a.title, a.message)

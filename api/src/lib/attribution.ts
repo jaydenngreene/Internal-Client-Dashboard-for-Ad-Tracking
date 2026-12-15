@@ -5,6 +5,8 @@ import { convertToBaseCurrency, getClientCurrency } from './currency'
 import { parseAdParamsFromLandingSite } from './session'
 import { resolveVisitor } from './visitorResolution'
 import { normalizePhone, phoneFromKey, realEmail } from './customerKey'
+import { recordDecisionAttribution } from './decisionAttribution'
+import { SalesBreakdown } from './metrics/storeRevenue'
 
 
 export interface NormalizedConversion {
@@ -38,6 +40,10 @@ export interface NormalizedConversion {
   // independent of whether that pixel's code is correct or freshly deployed.
   source_name?: string | null
   referring_site?: string | null
+  // Net sales breakdown (2026-12-14, migration 127), in the order's currency.
+  // Shopify orders carry it; other processors leave it out and reports fall
+  // back to revenue.
+  sales?: SalesBreakdown | null
 }
 
 type AttributionModel = 'first_click' | 'last_click' | 'linear' | 'time_decay' | 'u_shaped'
@@ -448,9 +454,15 @@ export async function recordPurchase(clientId: string, conv: NormalizedConversio
   const baseCurrency = await getClientCurrency(clientId)
   const revenue = await convertToBaseCurrency(conv.revenue, conv.currency, baseCurrency)
 
+  // The breakdown is converted with the same rate as revenue.
+  const rate = conv.revenue ? revenue / conv.revenue : 1
+  const sales = conv.sales ?? null
+  const money = (v: number | undefined) => (sales && v !== undefined ? Math.round(v * rate * 100) / 100 : null)
+
   const { rows: purchaseRows } = await db.query(
-    `INSERT INTO purchases (client_id, email, revenue, product, order_id, processor, purchased_at, source_name, referring_site, phone)
-     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, NOW()), $8, $9, $10)
+    `INSERT INTO purchases (client_id, email, revenue, product, order_id, processor, purchased_at, source_name, referring_site, phone,
+                            net_sales, gross_sales, discounts, tax, shipping, taxes_included, revenue_basis)
+     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, NOW()), $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
      ON CONFLICT (client_id, order_id) WHERE order_id IS NOT NULL DO NOTHING
      RETURNING id`,
     [
@@ -464,6 +476,15 @@ export async function recordPurchase(clientId: string, conv: NormalizedConversio
       conv.source_name ?? null,
       conv.referring_site ?? null,
       phone,
+      // Non-Shopify: the processor's amount is accepted as net sales
+      // (revenue_basis 'processor_amount'), so net-sales coverage stays 0.
+      sales ? money(sales.netSales) : conv.processor === 'shopify' ? null : revenue,
+      money(sales?.grossSales),
+      money(sales?.discounts),
+      money(sales?.tax),
+      money(sales?.shipping),
+      sales ? sales.taxesIncluded : null,
+      sales ? 'net_sales' : conv.processor === 'shopify' ? 'total_price' : 'processor_amount',
     ]
   )
   if (purchaseRows.length === 0) return false // duplicate (webhook retry)
@@ -481,6 +502,7 @@ export async function recordPurchase(clientId: string, conv: NormalizedConversio
     product: conv.product ?? null,
     processor: conv.processor,
   }, phone)
+  await recordDecisionAttribution(clientId, purchaseId)
 
   return true
 }
@@ -535,6 +557,7 @@ export async function attemptRetroactiveAttribution(clientId: string, email: str
       product: p.product,
       processor: p.processor,
     }, p.phone)
+    await recordDecisionAttribution(clientId, p.id)
   }
 }
 
@@ -555,12 +578,17 @@ export async function recordRefund(
   // 2026-12-08: refundKey makes a retried webhook count once. cumulative means
   // refundAmount is the order's TOTAL refunded so far (Stripe's
   // amount_refunded, Shopify's export column), so only the increase applies.
-  opts: { refundKey?: string; cumulative?: boolean } = {}
+  // netReduction (2026-12-14): how much the refund takes off net sales, in the
+  // refund's currency (lib/metrics/storeRevenue shopifyRefundNetReduction).
+  opts: { refundKey?: string; cumulative?: boolean; netReduction?: number } = {}
 ): Promise<void> {
   if (refundAmount <= 0) return
 
   const baseCurrency = await getClientCurrency(clientId)
+  const originalAmount = refundAmount
   refundAmount = await convertToBaseCurrency(refundAmount, currency, baseCurrency)
+  const netReduction =
+    opts.netReduction !== undefined ? Math.round(opts.netReduction * (refundAmount / originalAmount) * 100) / 100 : null
 
   const { rows: current } = await db.query<{ id: string; email: string; gross: string; refunded_amount: string; refunded: boolean }>(
     `SELECT id, email, COALESCE(gross_revenue, revenue) AS gross, refunded_amount, refunded
@@ -591,9 +619,10 @@ export async function recordRefund(
          gross_revenue = $3::numeric,
          revenue = CASE WHEN $4::boolean THEN $3::numeric ELSE $3::numeric - $2::numeric END,
          refunded = $4::boolean,
-         refunded_at = NOW()
+         refunded_at = NOW(),
+         net_sales = CASE WHEN net_sales IS NOT NULL AND $5::numeric IS NOT NULL THEN GREATEST(0, net_sales - $5::numeric) ELSE net_sales END
      WHERE id = $1`,
-    [purchaseId, total, gross, full]
+    [purchaseId, total, gross, full, netReduction]
   )
   const applied = total - already
 

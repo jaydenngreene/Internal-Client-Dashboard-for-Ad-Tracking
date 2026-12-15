@@ -1,4 +1,6 @@
 import { db } from '../../db'
+import { revenueSql } from '../metrics/storeRevenue'
+import { addDays as metricsAddDays, ET_TZ, etDateOf, etToday } from '../metrics/etDate'
 
 // Shared performance engine for every recommendation job (pause candidates,
 // budget recommendations, creative fatigue, outcome tracking). Before this
@@ -315,7 +317,7 @@ export async function getWindowPerformance(clientId: string, from: string, to: s
       [clientId, from, to]
     ),
     db.query<{ revenue: string; orders: string }>(
-      `SELECT COALESCE(SUM(revenue), 0) AS revenue, COUNT(*) AS orders FROM purchases
+      `SELECT COALESCE(SUM(${revenueSql()}), 0) AS revenue, COUNT(*) AS orders FROM purchases
        WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 AND NOT COALESCE(refunded, false)`,
       [clientId, from, to]
     ),
@@ -368,42 +370,39 @@ export async function getWindowPerformance(clientId: string, from: string, to: s
   }
 }
 
-// Dates: windows always end yesterday (UTC) — today's spend is still live.
+// Dates (2026-12-14): every helper below is an ET shim over lib/metrics/etDate.
+// The timeZone arguments are kept so existing callers (including Phase 2
+// creative testing files) compile unchanged, but they are ignored: every
+// Kado day is a New York day, and clients.timezone is no longer read.
+// New code should import from lib/metrics directly.
+
+/** The ET calendar day of an instant (was: the UTC day). */
 export function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10)
+  return etDateOf(d)
 }
+/** `days` ET days ending `endOffsetDays` before ET today. */
 export function windowEndingYesterday(days: number, endOffsetDays = 1): { from: string; to: string } {
-  const end = new Date()
-  end.setUTCDate(end.getUTCDate() - endOffsetDays)
-  const start = new Date(end)
-  start.setUTCDate(start.getUTCDate() - (days - 1))
-  return { from: isoDate(start), to: isoDate(end) }
+  const to = metricsAddDays(etToday(), -endOffsetDays)
+  return { from: metricsAddDays(to, -(days - 1)), to }
 }
 export function addDays(iso: string, days: number): string {
-  const d = new Date(`${iso}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return isoDate(d)
+  return metricsAddDays(iso, days)
 }
 
-// The client's own calendar date today. Windows must end on the CLIENT's
-// yesterday: ending on UTC-yesterday in a US evening includes the client's
-// still-partial today (same bug fixed on the date presets 2026-11-04).
-export function todayIn(timeZone: string | null | undefined): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-  } catch {
-    return isoDate(new Date())
-  }
+/** ET today. The time zone argument is ignored (ET shim). */
+export function todayIn(_timeZone?: string | null): string {
+  return etToday()
 }
 
-export function clientWindow(days: number, timeZone: string | null | undefined): { from: string; to: string } {
-  const to = addDays(todayIn(timeZone), -1)
-  return { from: addDays(to, -(days - 1)), to }
+/** `days` ET days ending ET yesterday. The time zone argument is ignored. */
+export function clientWindow(days: number, _timeZone?: string | null): { from: string; to: string } {
+  const to = metricsAddDays(etToday(), -1)
+  return { from: metricsAddDays(to, -(days - 1)), to }
 }
 
-export async function getClientTimezone(clientId: string): Promise<string | null> {
-  const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
-  return rows[0]?.timezone ?? null
+/** Always America/New_York; kept for callers that still ask. */
+export async function getClientTimezone(_clientId?: string): Promise<string> {
+  return ET_TZ
 }
 
 // Clients with any spend in the window — the jobs iterate these.

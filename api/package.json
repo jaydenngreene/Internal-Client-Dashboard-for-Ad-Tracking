@@ -12,6 +12,7 @@
     "refresh:ltv": "node -r tsx/cjs src/jobs/ltv/run.ts",
     "sync:audiences": "node -r tsx/cjs src/jobs/audienceSync/run.ts",
     "archive-creatives": "node -r tsx/cjs scripts/archiveCreatives.ts",
+    "backfill": "node -r tsx/cjs scripts/backfill.ts",
     "test": "vitest run"
   },
   "dependencies": {

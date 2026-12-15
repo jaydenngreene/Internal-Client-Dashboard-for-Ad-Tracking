@@ -61,6 +61,8 @@ import { uploadRoutes, uploadServeRoutes } from './routes/uploads'
 import { authenticate } from './lib/auth'
 import { requireOwnership } from './lib/ownership'
 import { startScheduledJobs } from './lib/scheduler'
+import { assertDbTimezone } from './db'
+import { revenueBasisStatus, startRevenueBasisGuard } from './lib/metrics/storeRevenue'
 import { logAction } from './lib/auditLog'
 
 dotenv.config({ path: path.join(__dirname, '../../../.env') })
@@ -157,7 +159,10 @@ app.setErrorHandler((error: FastifyError, request, reply) => {
 process.on('unhandledRejection', (reason) => Sentry.captureException(reason))
 process.on('uncaughtException', (err) => Sentry.captureException(err))
 
-app.get('/health', async () => ({ status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null }))
+app.get('/health', async () => {
+  const tz = await assertDbTimezone()
+  return { status: 'ok', version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null, dbTimezone: tz.dbTimezone, dbTimezoneOk: tz.ok, ...revenueBasisStatus() }
+})
 
 // Pixel-facing routes — called via fetch/sendBeacon from arbitrary client
 // websites, authenticated by pixel_key rather than by origin. Covered by the
@@ -291,6 +296,9 @@ const start = async () => {
     const port = Number(process.env.PORT ?? 3001)
     await app.listen({ port, host: '0.0.0.0' })
     console.log(`API running on port ${port}`)
+    await assertDbTimezone()
+    // Net sales only takes effect once every purchase has it (startup + hourly).
+    startRevenueBasisGuard()
     // Ad-cost sync, LTV refresh, and audience sync only ever run while this
     // process is alive — there's no OS-level cron here. In production that means
     // this API needs to run on something that stays up continuously (a VPS,

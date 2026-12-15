@@ -1,3 +1,4 @@
+import { etToday } from '../metrics/etDate'
 import { describe, it, expect } from 'vitest'
 import { defaultRange, previousPeriod } from '../../routes/reports'
 
@@ -10,7 +11,7 @@ describe('defaultRange', () => {
     const { from, to } = defaultRange()
     const days = (new Date(to).getTime() - new Date(from).getTime()) / 86400000
     expect(days).toBe(29)
-    expect(to).toBe(new Date().toISOString().slice(0, 10))
+    expect(to).toBe(etToday()) // ET today, not UTC (2026-12-14)
   })
 })
 

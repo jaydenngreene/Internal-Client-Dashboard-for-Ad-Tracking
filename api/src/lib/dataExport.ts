@@ -1,4 +1,5 @@
 import AdmZip from 'adm-zip'
+import { revenueSql } from './metrics/storeRevenue'
 import { createHash } from 'crypto'
 import { db } from '../db'
 import { getWindowPerformance, EntityPerf, revenueOf, salesOf, roasOf, cpaOf } from './recommendations/performance'
@@ -94,13 +95,12 @@ export async function buildClientExport(
     name: string
     niche: string
     currency: string | null
-    timezone: string | null
     attribution_model: string
     cogs_percent: string | null
     payment_fee_percent: string | null
     fulfillment_cost_flat: string | null
   }>(
-    `SELECT name, niche, currency, timezone, attribution_model, cogs_percent, payment_fee_percent, fulfillment_cost_flat
+    `SELECT name, niche, currency, attribution_model, cogs_percent, payment_fee_percent, fulfillment_cost_flat
      FROM clients WHERE id = $1`,
     [clientId]
   )
@@ -115,7 +115,7 @@ export async function buildClientExport(
     db.query(
       `WITH days AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS date),
        spend AS (SELECT date, SUM(spend) s, SUM(impressions) i, SUM(clicks) c FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 GROUP BY date),
-       store AS (SELECT purchased_at::date d, SUM(revenue) FILTER (WHERE NOT COALESCE(refunded,false)) rev,
+       store AS (SELECT purchased_at::date d, SUM(${revenueSql()}) FILTER (WHERE NOT COALESCE(refunded,false)) rev,
                         COUNT(*) FILTER (WHERE NOT COALESCE(refunded,false)) o, COUNT(*) FILTER (WHERE refunded) ref
                  FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3 GROUP BY 1),
        traced AS (SELECT p.purchased_at::date d, SUM(a.attributed_revenue) rev, SUM(a.credit_fraction) s
@@ -174,7 +174,7 @@ export async function buildClientExport(
     ),
     db.query(
       `SELECT COALESCE(product, '(unknown)') AS product, COUNT(*) FILTER (WHERE NOT COALESCE(refunded,false)) AS orders,
-              COALESCE(SUM(revenue) FILTER (WHERE NOT COALESCE(refunded,false)), 0) AS revenue,
+              COALESCE(SUM(${revenueSql()}) FILTER (WHERE NOT COALESCE(refunded,false)), 0) AS revenue,
               COUNT(*) FILTER (WHERE refunded) AS refunded_orders
        FROM purchases WHERE client_id = $1 AND purchased_at::date BETWEEN $2 AND $3
        GROUP BY 1 ORDER BY revenue DESC`,
@@ -187,8 +187,10 @@ export async function buildClientExport(
       [clientId, from, to]
     ),
     db.query(
-      `SELECT date::text AS date, channel, campaign_id, campaign_name, recipients, opens, clicks, revenue, orders
-       FROM email_campaign_stats WHERE client_id = $1 AND date BETWEEN $2 AND $3 ORDER BY date, channel`,
+      `SELECT date::text AS date, channel, campaign_id, campaign_name, SUM(recipients) AS recipients, SUM(opens) AS opens,
+              SUM(clicks) AS clicks, SUM(revenue) AS revenue, SUM(orders) AS orders
+       FROM email_campaign_stats WHERE client_id = $1 AND basis = 'daily' AND date BETWEEN $2 AND $3
+       GROUP BY date, channel, campaign_id, campaign_name ORDER BY date, channel`,
       [clientId, from, to]
     ),
     db.query(
@@ -343,7 +345,7 @@ export async function buildClientExport(
   const readme = `# ${client.name}: Kado data export
 
 Date range: **${from} to ${to}** (inclusive). Generated ${new Date().toISOString()}.
-Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: ${client.timezone ?? 'UTC'}. Attribution model: ${client.attribution_model}.
+Niche: ${client.niche}. Currency: ${client.currency ?? 'USD'}. Timezone: America/New_York (every Kado date is a New York day). Attribution model: ${client.attribution_model}.
 
 ## Headline numbers for this range
 
@@ -392,7 +394,7 @@ ${breakdowns.rows.length > 0 ? "- **meta_breakdowns.csv**: Meta's own reported p
 
 ## Notes for analysis
 
-- Every ROAS in this export is **blended ROAS** (store revenue / ad spend), never the ad platform's own reported ROAS.
+- ROAS names: **MER** = all store revenue / all ad spend (custom costs not included). **Kado ROAS** = revenue Kado traced to an ad (last paid click within 7 days) / its spend. **Meta ROAS** = Meta's own purchase value (7-day click, 1-day view) / spend. Account totals in this export are MER.
 - A **new customer** is an order that was that customer's first ever non-refunded order (matched by email/phone, never exported).
 
 - Platform-reported numbers (e.g. Meta's own purchase counts) usually exceed Kado's traced numbers; store totals in daily.csv are the ground truth.

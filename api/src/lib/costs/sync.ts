@@ -68,8 +68,11 @@ export async function syncVariantCosts(clientId: string, auth: ShopifyAuth, f?: 
 // found now as their cost at sale. cost_source 'shopify' lines are never
 // touched. Only lines whose cost or source changes are written.
 export const REFRESH_LINE_COSTS_SQL = `WITH r AS (
-  SELECT l.id, l.purchased_at,
+  SELECT l.id, l.purchased_at, l.cost_source AS old_source, l.unit_cost_at_sale AS old_cost,
          COALESCE(vc.unit_cost, vt.unit_cost) AS cur,
+         -- No variant_costs row at all for the line's variant (stores without
+         -- read_products): an estimate already saved is kept, not wiped.
+         (vc.variant_id IS NULL AND vt.unit_cost IS NULL) AS no_variant_data,
          pm.cost AS pm,
          CASE WHEN l.product_id IS NULL THEN tc.unit_cost END AS manual
   FROM order_line_items l
@@ -79,14 +82,23 @@ export const REFRESH_LINE_COSTS_SQL = `WITH r AS (
     WHERE l.variant_id IS NULL AND v2.client_id = l.client_id AND v2.unit_cost IS NOT NULL
       AND kado_title_key(v2.product_title) = kado_title_key(l.title) AND kado_variant_key(v2.variant_title) = kado_variant_key(l.variant_title)
     ORDER BY v2.updated_at DESC LIMIT 1) vt ON TRUE
-  LEFT JOIN LATERAL (SELECT CASE WHEN l.product_id IS NOT NULL THEN (${PRODUCT_MEDIAN_LOOKUP('l.client_id', 'l.product_id')}) END AS cost) pm ON TRUE
+  -- The product estimate only when the variant is gone (no variant_costs row for it).
+  LEFT JOIN LATERAL (SELECT CASE WHEN l.product_id IS NOT NULL AND vc.variant_id IS NULL
+                                 THEN (${PRODUCT_MEDIAN_LOOKUP('l.client_id', 'l.product_id')}) END AS cost) pm ON TRUE
   LEFT JOIN LATERAL (${TITLE_COST_LOOKUP('l.client_id', 'l.title', 'l.variant_title')}) tc ON TRUE
   WHERE l.client_id = $1 AND l.cost_source <> 'shopify'
 ), n AS (
-  SELECT id, COALESCE(cur, pm, manual) AS cost,
+  SELECT id,
+         CASE WHEN cur IS NOT NULL THEN cur
+              WHEN old_source = 'estimated_current' AND no_variant_data AND old_cost IS NOT NULL THEN old_cost
+              WHEN pm IS NOT NULL THEN pm
+              WHEN old_source = 'estimated_product' AND old_cost IS NOT NULL THEN old_cost
+              ELSE manual END AS cost,
          CASE WHEN cur IS NOT NULL AND purchased_at >= NOW() - interval '${SALE_WINDOW_HOURS} hours' THEN 'shopify'
               WHEN cur IS NOT NULL THEN 'estimated_current'
+              WHEN old_source = 'estimated_current' AND no_variant_data AND old_cost IS NOT NULL THEN 'estimated_current'
               WHEN pm IS NOT NULL THEN 'estimated_product'
+              WHEN old_source = 'estimated_product' AND old_cost IS NOT NULL THEN 'estimated_product'
               WHEN manual IS NOT NULL THEN 'manual_title'
               ELSE 'fallback_pct' END AS source
   FROM r

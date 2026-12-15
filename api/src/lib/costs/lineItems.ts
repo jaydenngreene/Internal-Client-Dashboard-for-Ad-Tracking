@@ -161,9 +161,23 @@ export const TITLE_COST_LOOKUP = (client: string, title: string, variant: string
  * variants deleted in Shopify are left out. $client, $product.
  */
 export const PRODUCT_MEDIAN_LOOKUP = (client: string, product: string) =>
-  `SELECT ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY pm.unit_cost))::numeric, 4) FROM variant_costs pm
-     WHERE pm.client_id = ${client} AND pm.product_id = ${product} AND pm.unit_cost IS NOT NULL
-       AND pm.updated_at >= (SELECT MAX(z.updated_at) FROM variant_costs z WHERE z.client_id = ${client}) - interval '1 day'`
+  `SELECT COALESCE(
+     (SELECT ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY pm.unit_cost))::numeric, 4) FROM variant_costs pm
+       WHERE pm.client_id = ${client} AND pm.product_id = ${product} AND pm.unit_cost IS NOT NULL
+         AND pm.updated_at >= (SELECT MAX(z.updated_at) FROM variant_costs z WHERE z.client_id = ${client}) - interval '1 day'),
+     ${PRODUCT_LINES_MEDIAN(client, product)})`
+
+/**
+ * Second source for the product estimate, when variant_costs has nothing
+ * for the product (stores without read_products): the median unit cost of
+ * the product's other order lines that have a cost at sale or a variant
+ * estimate. Product and manual estimates are not inputs, so the refresh
+ * stays idempotent.
+ */
+export const PRODUCT_LINES_MEDIAN = (client: string, product: string) =>
+  `(SELECT ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY k.unit_cost_at_sale))::numeric, 4) FROM order_line_items k
+     WHERE k.client_id = ${client} AND k.product_id = ${product} AND k.unit_cost_at_sale IS NOT NULL
+       AND k.cost_source IN ('shopify', 'estimated_current'))`
 
 // Precedence (lineCost.ts resolveLineCost): cost at sale (a Shopify cost read
 // within SALE_WINDOW_HOURS of the order) > the variant's current cost
@@ -186,7 +200,9 @@ export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
         $14::timestamptz
  FROM (SELECT ($14::timestamptz >= NOW() - interval '${SALE_WINDOW_HOURS} hours') AS at_sale,
               (SELECT unit_cost FROM variant_costs vc WHERE vc.client_id = $2::uuid AND vc.variant_id = $5::text) AS vc,
-              CASE WHEN $4::text IS NOT NULL THEN (${PRODUCT_MEDIAN_LOOKUP('$2::uuid', '$4::text')}) END AS pm,
+              -- The product estimate only when the variant is gone (no variant_costs row for it).
+              CASE WHEN $4::text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM variant_costs ve WHERE ve.client_id = $2::uuid AND ve.variant_id = $5::text)
+                   THEN (${PRODUCT_MEDIAN_LOOKUP('$2::uuid', '$4::text')}) END AS pm,
               CASE WHEN $4::text IS NULL THEN (${TITLE_COST_LOOKUP('$2::uuid', '$7::text', '$8::text')}) END AS manual) x
  ON CONFLICT (client_id, shopify_line_id) DO UPDATE SET
    purchase_id = EXCLUDED.purchase_id,
@@ -194,8 +210,16 @@ export const UPSERT_LINE_SQL = `INSERT INTO order_line_items
    variant_id = COALESCE(EXCLUDED.variant_id, order_line_items.variant_id),
    sku = EXCLUDED.sku, title = EXCLUDED.title, variant_title = EXCLUDED.variant_title,
    quantity = EXCLUDED.quantity, unit_price = EXCLUDED.unit_price, line_discount = EXCLUDED.line_discount, gift_card = EXCLUDED.gift_card,
-   unit_cost_at_sale = CASE WHEN order_line_items.cost_source = 'shopify' THEN order_line_items.unit_cost_at_sale ELSE EXCLUDED.unit_cost_at_sale END,
-   cost_source = CASE WHEN order_line_items.cost_source = 'shopify' THEN 'shopify' ELSE EXCLUDED.cost_source END,
+   -- A cost at sale is kept. A saved estimate is kept when nothing as good is
+   -- found now (no variant data): the 3:50 AM ET refresh settles it with full data.
+   unit_cost_at_sale = CASE WHEN order_line_items.cost_source = 'shopify'
+                              OR (order_line_items.cost_source = 'estimated_current' AND EXCLUDED.cost_source IN ('estimated_product', 'manual_title', 'fallback_pct'))
+                              OR (order_line_items.cost_source = 'estimated_product' AND EXCLUDED.cost_source = 'fallback_pct')
+                            THEN order_line_items.unit_cost_at_sale ELSE EXCLUDED.unit_cost_at_sale END,
+   cost_source = CASE WHEN order_line_items.cost_source = 'shopify'
+                        OR (order_line_items.cost_source = 'estimated_current' AND EXCLUDED.cost_source IN ('estimated_product', 'manual_title', 'fallback_pct'))
+                        OR (order_line_items.cost_source = 'estimated_product' AND EXCLUDED.cost_source = 'fallback_pct')
+                      THEN order_line_items.cost_source ELSE EXCLUDED.cost_source END,
    updated_at = NOW()`
 
 /** Save an order's lines. Idempotent: re-saving the same order updates in place. A saved cost at sale is kept. */

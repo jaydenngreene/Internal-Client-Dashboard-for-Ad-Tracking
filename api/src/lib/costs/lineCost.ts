@@ -36,8 +36,18 @@ export interface LineCostInputs {
   hoursSinceSale: number
   /** The variant's current Shopify cost (variant_costs), if any. */
   currentVariantCost?: number | null
-  /** Median of the product's current variant costs (variant_costs), if any. Used when the line's variant has none. */
+  /**
+   * Median of the product's current variant costs (variant_costs), else of
+   * the product's other lines with a cost at sale or a variant estimate.
+   * Used when the line's variant has none.
+   */
   productMedianCost?: number | null
+  /**
+   * variant_costs has no row for the line's variant (deleted, variant_id NULL,
+   * or no read_products). Only then is the product estimate used, and a saved
+   * estimate is kept instead of being wiped.
+   */
+  noVariantData?: boolean
   /** The line has a Shopify product id. Manual title costs are only for lines without one. */
   hasProductId: boolean
   /** The manual cost for the line's title (exact variant first, then the whole title), if any. */
@@ -46,7 +56,11 @@ export interface LineCostInputs {
 
 const ok = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v) && v >= 0
 
-/** The line's unit cost and its source, in precedence order. A saved cost at sale is never replaced. */
+/**
+ * The line's unit cost and its source, in precedence order. A saved cost at
+ * sale is never replaced; a saved estimate is not wiped when no variant data
+ * is available now.
+ */
 export function resolveLineCost(i: LineCostInputs): { unitCost: number | null; source: CostSource } {
   if (i.saved?.source === 'shopify' && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'shopify' }
   const atSale = i.hoursSinceSale <= SALE_WINDOW_HOURS
@@ -54,7 +68,9 @@ export function resolveLineCost(i: LineCostInputs): { unitCost: number | null; s
   if (atSale && ok(i.currentVariantCost)) return { unitCost: i.currentVariantCost, source: 'shopify' }
   if (ok(i.currentVariantCost)) return { unitCost: i.currentVariantCost, source: 'estimated_current' }
   if (ok(i.readNow)) return { unitCost: i.readNow, source: 'estimated_current' }
-  if (i.hasProductId && ok(i.productMedianCost)) return { unitCost: i.productMedianCost, source: 'estimated_product' }
+  if (i.saved?.source === 'estimated_current' && i.noVariantData && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'estimated_current' }
+  if (i.hasProductId && i.noVariantData && ok(i.productMedianCost)) return { unitCost: i.productMedianCost, source: 'estimated_product' }
+  if (i.saved?.source === 'estimated_product' && ok(i.saved.unitCost)) return { unitCost: i.saved.unitCost, source: 'estimated_product' }
   if (!i.hasProductId && ok(i.manualTitleCost)) return { unitCost: i.manualTitleCost, source: 'manual_title' }
   return { unitCost: null, source: 'fallback_pct' }
 }

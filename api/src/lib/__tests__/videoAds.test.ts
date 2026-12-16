@@ -6,7 +6,7 @@ vi.mock('../../db', () => ({ db: { query: vi.fn() } }))
 
 import { db } from '../../db'
 import { STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
-import { adsetBlockId, buildVideoModal, ModalData, ModalMeta, validateSubmission, ViewState, VAD_OPEN, VIDEO_VIEW } from '../videoAds/modal'
+import { adsetBlockId, buildVideoModal, currentChoice, MAX_VIDEOS, ModalData, ModalMeta, validateSubmission, vid, ViewState, VAD_OPEN, VIDEO_VIEW } from '../videoAds/modal'
 import { clientForChannel, CLIENT_CHANNEL, kadoUserFor, NOT_GCG_CHANNEL } from '../videoAds/gate'
 import { audienceText, clearVideoAdCache, launchVideoAd, onAppMention } from '../videoAds/flow'
 import { videoAdsetParams, VideoContext, videoTiming } from '../videoAds/meta'
@@ -47,16 +47,18 @@ type Call = { url: string; method: string; body: unknown }
 let calls: Call[]
 let metaFailOn: string | null
 
-function slackJson(method: string, body: Record<string, unknown>): Record<string, unknown> {
+function slackJson(method: string, body: Record<string, unknown>, bigFile = false): Record<string, unknown> {
   if (method === 'users.info') return { ok: true, user: { is_restricted: fake.guest, profile: { email: fake.email } } }
   if (method === 'views.open') return { ok: true, view: { id: 'V1' } }
   if (method === 'chat.postMessage') return { ok: true, ts: '111.222' }
-  if (method === 'files.info') return { ok: true, file: { url_private_download: 'https://files.slack.com/files-pri/T/F/video.mp4', size: 1000, name: 'clip.mp4' } }
+  if (method === 'files.info') return { ok: true, file: { url_private_download: 'https://files.slack.com/files-pri/T/F/video.mp4', size: bigFile ? 900 * 1024 * 1024 : 1000, name: 'clip.mp4' } }
   return { ok: true, body }
 }
 
 function fakeFetch() {
   let polls = 0
+  let creatives = 0
+  let ads = 0
   return vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
@@ -67,16 +69,17 @@ function fakeFetch() {
     calls.push({ url, method, body })
     const json = (j: unknown, status = 200) => new Response(JSON.stringify(j), { status, headers: { 'content-type': 'application/json' } })
     const slack = /^https:\/\/slack\.com\/api\/([a-zA-Z.]+)/.exec(url)
-    if (slack) return json(slackJson(slack[1], body as Record<string, unknown>))
+    if (slack) return json(slackJson(slack[1], body as Record<string, unknown>, url.includes('FBIG') || JSON.stringify(body ?? '').includes('FBIG')))
     if (url.startsWith('https://files.slack.com/')) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
     if (url.includes('graph')) {
       if (metaFailOn && url.includes(metaFailOn)) return json({ error: { message: 'Invalid parameter', error_user_msg: 'The budget is too low', code: 100 } }, 400)
       if (url.includes('/advideos')) return json({ id: 'VID1' })
       if (url.includes('/VID1/thumbnails')) return json({ data: [{ uri: 'https://x/t1.jpg' }, { uri: 'https://x/t2.jpg', is_preferred: true }] })
       if (url.includes('/VID1?')) return json({ status: { video_status: polls++ ? 'ready' : 'processing' } })
-      if (url.includes('/adcreatives')) return json({ id: 'CR1' })
+      if (url.includes('/adcreatives')) return json({ id: `CR${++creatives}` })
+      if (method === 'POST' && url.includes('/campaigns')) return json({ id: 'CAMP_NEW' })
       if (url.includes('/adsets')) return json({ id: 'AS_NEW' })
-      if (url.includes('/ads')) return json({ id: 'AD1' })
+      if (url.includes('/ads')) return json({ id: `AD${++ads}` })
       if (url.includes('/campaigns')) return json({ data: [{ id: 'C1', name: 'Prospecting', effective_status: 'ACTIVE' }, { id: 'C2', name: 'CBO Scale', effective_status: 'ACTIVE', daily_budget: '10000' }] })
       if (url.includes('/customaudiences')) return json({ data: [{ id: 'A1', name: 'Website visitors 30d', subtype: 'WEBSITE' }, { id: 'A2', name: 'Purchasers 180d', subtype: 'WEBSITE' }] })
     }
@@ -202,7 +205,8 @@ describe('validateSubmission', () => {
     const v = validateSubmission(state({ ...base, campaign: { selected_option: { value: 'C1' } }, [adsetBlockId('C1')]: { selected_option: { value: 'AS1' } } }), meta(), data)
     expect(v.ok).toBe(true)
     if (!v.ok) return
-    expect(v.req).toMatchObject({ video: { kind: 'url', url: 'https://cdn.test/clip.mp4' }, campaignId: 'C1', campaignName: 'Prospecting', adsetId: 'AS1', adsetName: 'Broad US', status: 'ACTIVE', landingUrl: 'https://oko.test/products/gummies' })
+    expect(v.req).toMatchObject({ campaignId: 'C1', campaignName: 'Prospecting', adsetId: 'AS1', adsetName: 'Broad US', status: 'ACTIVE' })
+    expect(v.req.videos).toEqual([{ video: { kind: 'url', url: 'https://cdn.test/clip.mp4' }, adName: 'VID_OKO_1', primaryText: 'Creatine without the bloat.', headline: 'Try OKO', description: '', landingUrl: 'https://oko.test/products/gummies' }])
   })
 
   it('new ad set: budget unless CBO, and audiences that match the ticks', () => {
@@ -325,10 +329,15 @@ describe('channel and user gating', () => {
 
 const ctx: VideoContext = { token: 't', account: 'act_123', pixelId: 'PIX', pageId: 'PAGE', instagramId: 'IG', countries: ['US'], minAge: 18, metaEvent: 'PURCHASE', brand: 'OKO' }
 
+const item = (n = 1, over: Partial<VideoAdRequest['videos'][number]> = {}): VideoAdRequest['videos'][number] => ({
+  video: { kind: 'url', url: `https://cdn.test/clip${n === 1 ? '' : n}.mp4` }, adName: n === 1 ? 'VID_OKO_1' : `VID_OKO_${n}`, primaryText: n === 1 ? 'Body' : `Body ${n}`,
+  headline: n === 1 ? 'Head' : `Head ${n}`, description: 'Desc', landingUrl: n === 1 ? 'https://oko.test/p' : `https://oko.test/p${n}`, ...over,
+})
+
 function req(r: Partial<VideoAdRequest> = {}): VideoAdRequest {
   return {
-    clientId: CLIENT, channelId: TEAM_CH, video: { kind: 'url', url: 'https://cdn.test/clip.mp4' }, adName: 'VID_OKO_1', primaryText: 'Body', headline: 'Head', description: 'Desc',
-    cta: 'SHOP_NOW', landingUrl: 'https://oko.test/p', urlTags: STANDARD_URL_TAGS, placement: 'new_adset', campaignId: 'C1', campaignName: 'Prospecting', adsetId: null,
+    clientId: CLIENT, channelId: TEAM_CH, videos: [item()], stage: null,
+    cta: 'SHOP_NOW', urlTags: STANDARD_URL_TAGS, placement: 'new_adset', campaignId: 'C1', campaignName: 'Prospecting', adsetId: null,
     adsetName: 'VID_Adset', adsetPaused: false, cbo: false, dailyBudget: 50, cold: true, retargetIds: ['A1'], excludeIds: ['A2'], rtAll: false, exAll: false, audienceNames: { A1: 'Visitors', A2: 'Purchasers' }, status: 'PAUSED', ...r,
   }
 }
@@ -339,6 +348,7 @@ describe('launchVideoAd', () => {
   it('new ad set from a link: upload, wait, thumbnail, creative, ad set, ad, then confirms', async () => {
     expect(await launchVideoAd(req(), 'U1')).toBe('live')
     expect(graphCalls()).toEqual(['POST act_123/advideos', 'GET VID1', 'GET VID1', 'GET VID1/thumbnails', 'POST act_123/adcreatives', 'POST act_123/adsets', 'POST act_123/ads'])
+    expect(graphCalls()).not.toContain('POST act_123/campaigns')
     expect(bodyOf('/advideos').file_url).toBe('https://cdn.test/clip.mp4')
     const spec = JSON.parse(bodyOf('/adcreatives').object_story_spec)
     expect(spec).toMatchObject({ page_id: 'PAGE', instagram_user_id: 'IG', video_data: { video_id: 'VID1', image_url: 'https://x/t2.jpg', message: 'Body', title: 'Head', link_description: 'Desc', call_to_action: { type: 'SHOP_NOW', value: { link: 'https://oko.test/p' } } } })
@@ -359,7 +369,7 @@ describe('launchVideoAd', () => {
   })
 
   it('existing ad set from a Slack upload: downloads with the bot token, multipart upload, no ad set made', async () => {
-    expect(await launchVideoAd(req({ placement: 'existing_adset', adsetId: 'AS1', video: { kind: 'slack', fileId: 'F1', filename: 'clip.mp4' }, status: 'ACTIVE' }), 'U1')).toBe('live')
+    expect(await launchVideoAd(req({ placement: 'existing_adset', adsetId: 'AS1', videos: [item(1, { video: { kind: 'slack', fileId: 'F1', filename: 'clip.mp4' } })], status: 'ACTIVE' }), 'U1')).toBe('live')
     const dl = calls.find((c) => c.url.startsWith('https://files.slack.com/'))
     expect(dl).toBeTruthy()
     const upload = calls.find((c) => c.url.startsWith('https://graph-video.facebook.com/'))!
@@ -480,5 +490,145 @@ describe('video ad form submit via /slack/interactions', () => {
     const res = await app.inject({ method: 'POST', url: '/slack/interactions', payload: body, headers: signed(body) })
     expect(res.json().response_action).toBe('errors')
     expect(Object.keys(res.json().errors)).toEqual(expect.arrayContaining(['video_file', 'primary_text', 'headline']))
+  })
+})
+
+
+// ---------- several videos and new campaigns (2026-12-16) ----------
+
+describe('several videos in one form', () => {
+  it('asks how many, and gives each video its own copy and landing page', () => {
+    const v = buildVideoModal(meta({ count: 3 }), data)
+    const all = ids(v)
+    for (const b of ['video_file', 'video_url', 'ad_name', 'primary_text', 'headline', 'description', 'landing_url']) {
+      expect(all).toEqual(expect.arrayContaining([b, `${b}_2`, `${b}_3`]))
+    }
+    expect(all).toContain('video_count')
+    expect(all.filter((id) => id === 'cta')).toHaveLength(1)
+    const blocks = v.blocks as Block[]
+    expect(blocks.find((b) => b.block_id === 'ad_name_3')!.element!.initial_value).toBe('VID_OKO_2026_12_11_3')
+    expect(blocks.find((b) => b.block_id === 'landing_url_2')!.element!.initial_value).toBe('https://oko.test/products/gummies')
+    expect(JSON.stringify(blocks)).toContain('Video 2 of 3')
+    expect((v as { submit: { text: string } }).submit.text).toBe('Make the 3 ads')
+  })
+
+  it('caps at the most videos, and stays under Slack\'s 100 blocks with everything showing', () => {
+    const many = Array.from({ length: 150 }, (_, i) => ({ id: `W${i}`, name: `Visitors ${i}`, group: 'website' as const }))
+    const v = buildVideoModal(meta({ count: 99, placement: 'new_campaign' }), { ...data, audiences: [...many, { id: 'P1', name: 'Purchasers', group: 'customers' }] })
+    expect(ids(v)).toContain(`video_file_${MAX_VIDEOS}`)
+    expect(ids(v)).not.toContain(`video_file_${MAX_VIDEOS + 1}`)
+    expect(v.blocks.length).toBeLessThanOrEqual(100)
+  })
+
+  it('reads each video with its own copy; flags the exact field on the video that is missing it', () => {
+    const two = {
+      ...base, video_count: { selected_option: { value: '2' } }, campaign: { selected_option: { value: 'C1' } }, [adsetBlockId('C1')]: { selected_option: { value: 'AS1' } },
+      video_url_2: { value: 'https://cdn.test/clip2.mp4' }, ad_name_2: { value: 'VID_OKO_2' }, primary_text_2: { value: 'Second body' }, headline_2: { value: '' }, landing_url_2: { value: 'https://oko.test/collections/all' },
+    }
+    const missing = validateSubmission(state(two), meta(), data)
+    expect(missing.ok).toBe(false)
+    if (missing.ok) return
+    expect(Object.keys(missing.errors)).toEqual(['headline_2'])
+
+    const good = validateSubmission(state({ ...two, headline_2: { value: 'Second head' }, description_2: { value: 'D2' } }), meta(), data)
+    expect(good.ok).toBe(true)
+    if (!good.ok) return
+    expect(good.req.videos.map((x) => [x.adName, x.primaryText, x.headline, x.landingUrl])).toEqual([
+      ['VID_OKO_1', 'Creatine without the bloat.', 'Try OKO', 'https://oko.test/products/gummies'],
+      ['VID_OKO_2', 'Second body', 'Second head', 'https://oko.test/collections/all'],
+    ])
+    expect(good.req.videos[1].description).toBe('D2')
+  })
+
+  it('each ad needs its own name', () => {
+    const v = validateSubmission(
+      state({ ...base, video_count: { selected_option: { value: '2' } }, campaign: { selected_option: { value: 'C1' } }, [adsetBlockId('C1')]: { selected_option: { value: 'AS1' } },
+        video_url_2: { value: 'https://cdn.test/b.mp4' }, ad_name_2: { value: 'vid_oko_1' }, primary_text_2: { value: 'x' }, headline_2: { value: 'y' }, landing_url_2: { value: 'https://oko.test/p' } }),
+      meta(), data
+    )
+    expect(!v.ok && v.errors.ad_name_2).toMatch(/own name/)
+  })
+
+  it('the form remembers how many videos and the funnel stage when it rebuilds', () => {
+    expect(currentChoice(state({ video_count: { selected_option: { value: '4' } }, placement: { selected_option: { value: 'new_campaign' } }, funnel: { selected_option: { value: 'BOF' } } }), meta())).toEqual({
+      placement: 'new_campaign', campaignId: null, count: 4, stage: 'BOF',
+    })
+    expect(currentChoice(state({}), meta({ count: 2, stage: 'MOF' }))).toMatchObject({ count: 2, stage: 'MOF' })
+    expect(vid('headline', 0)).toBe('headline')
+    expect(vid('headline', 2)).toBe('headline_3')
+  })
+})
+
+describe('new campaign from the form', () => {
+  it('TOF: funnel stage, campaign and ad set names, budget, Cold ticked; no campaign picker', () => {
+    const v = buildVideoModal(meta({ placement: 'new_campaign' }), data)
+    const all = ids(v)
+    expect(all).toEqual(expect.arrayContaining(['funnel', 'campaign_name_TOF', 'adset_name_TOF', 'daily_budget', 'audience_TOF']))
+    expect(all).not.toContain('campaign')
+    const blocks = v.blocks as Block[]
+    expect(blocks.find((b) => b.block_id === 'campaign_name_TOF')!.element!.initial_value).toBe('OKO_TOF_VID_2026_12_11')
+    expect(blocks.find((b) => b.block_id === 'audience_TOF')!.element!.initial_options.map((o: { value: string }) => o.value)).toEqual(['cold'])
+    expect(JSON.parse(v.private_metadata)).toMatchObject({ placement: 'new_campaign', stage: 'TOF' })
+  })
+
+  it('MOF and BOF start on retargeting, with new names', () => {
+    const mof = buildVideoModal(meta({ placement: 'new_campaign', stage: 'MOF' }), data).blocks as Block[]
+    expect(mof.find((b) => b.block_id === 'audience_MOF')!.element!.initial_options.map((o: { value: string }) => o.value)).toEqual(['retargeting', 'exclude_purchasers'])
+    const bof = buildVideoModal(meta({ placement: 'new_campaign', stage: 'BOF' }), data).blocks as Block[]
+    expect(bof.find((b) => b.block_id === 'campaign_name_BOF')!.element!.initial_value).toBe('OKO_BOF_VID_2026_12_11')
+  })
+
+  it('a new campaign needs a name and budget, and returns no campaign id (Kado makes it)', () => {
+    const nc = { ...base, placement: { selected_option: { value: 'new_campaign' } }, funnel: { selected_option: { value: 'TOF' } }, audience_TOF: { selected_options: [{ value: 'cold' }] } }
+    const bad = validateSubmission(state({ ...nc, campaign_name_TOF: { value: '' }, adset_name_TOF: { value: 'A' }, daily_budget: { value: '' } }), meta({ placement: 'new_campaign' }), data)
+    expect(!bad.ok && Object.keys(bad.errors)).toEqual(expect.arrayContaining(['campaign_name_TOF', 'daily_budget']))
+    const good = validateSubmission(state({ ...nc, campaign_name_TOF: { value: 'DW_TOF_VID_2026_12_17' }, adset_name_TOF: { value: 'DW_TOF_VID_2026_12_17_Adset' }, daily_budget: { value: '30' } }), meta({ placement: 'new_campaign' }), data)
+    expect(good.ok).toBe(true)
+    if (!good.ok) return
+    expect(good.req).toMatchObject({ placement: 'new_campaign', campaignId: null, campaignName: 'DW_TOF_VID_2026_12_17', stage: 'TOF', adsetName: 'DW_TOF_VID_2026_12_17_Adset', dailyBudget: 30, cbo: false, cold: true })
+  })
+})
+
+describe('launching several videos', () => {
+  const nc = (r: Partial<VideoAdRequest> = {}) => req({ placement: 'new_campaign', campaignId: null, campaignName: 'OKO_TOF_VID_2026_12_17', stage: 'TOF', adsetName: 'OKO_TOF_VID_2026_12_17_Adset', retargetIds: [], excludeIds: [], videos: [item(1), item(2)], ...r })
+
+  it('uploads every video first, then the campaign, the ad set, and one ad per video with its own copy and link', async () => {
+    expect(await launchVideoAd(nc(), 'U1')).toBe('live')
+    const posts = graphCalls().filter((c) => c.startsWith('POST'))
+    expect(posts).toEqual(['POST act_123/advideos', 'POST act_123/adcreatives', 'POST act_123/advideos', 'POST act_123/adcreatives', 'POST act_123/campaigns', 'POST act_123/adsets', 'POST act_123/ads', 'POST act_123/ads'])
+    const camp = bodyOf('/campaigns')
+    expect(camp).toMatchObject({ name: 'OKO_TOF_VID_2026_12_17', objective: 'OUTCOME_SALES', buying_type: 'AUCTION' })
+    expect(bodyOf('/adsets')).toMatchObject({ campaign_id: 'CAMP_NEW', name: 'OKO_TOF_VID_2026_12_17_Adset', daily_budget: '5000' })
+    const creatives = calls.filter((c) => c.method === 'POST' && c.url.includes('/adcreatives')).map((c) => JSON.parse((c.body as Record<string, string>).object_story_spec).video_data)
+    expect(creatives.map((v) => [v.message, v.title, v.call_to_action.value.link])).toEqual([['Body', 'Head', 'https://oko.test/p'], ['Body 2', 'Head 2', 'https://oko.test/p2']])
+    const ads = calls.filter((c) => c.method === 'POST' && /\/ads$/.test(new URL(c.url).pathname)).map((c) => c.body as Record<string, string>)
+    expect(ads.map((a) => [a.name, JSON.parse(a.creative).creative_id, a.adset_id])).toEqual([['VID_OKO_1', 'CR1', 'AS_NEW'], ['VID_OKO_2', 'CR2', 'AS_NEW']])
+    const done = calls.find((c) => c.url.endsWith('chat.update'))!.body as { text: string; attachments: { blocks: { text: { text: string } }[] }[] }
+    expect(done.text).toContain('2 video ads made in Meta')
+    const detail = done.attachments[0].blocks[0].text.text
+    expect(detail).toContain('new campaign OKO_TOF_VID_2026_12_17 (TOF)')
+    expect(detail).toContain('https://oko.test/p2')
+    expect(detail).toContain('selected_ad_ids=AD2')
+    const inserts = dbQuery.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO slack_video_ads'))
+    expect(inserts).toHaveLength(2)
+    expect(inserts[0][1][5]).toBe('new_campaign')
+    expect(inserts[0][1][14]).toBe('TOF')
+  })
+
+  it('one video fails: the others still go live, and it says which failed and why', async () => {
+    expect(await launchVideoAd(nc({ videos: [item(1), item(2, { video: { kind: 'slack', fileId: 'FBIG', filename: 'big.mp4' } })] }), 'U1')).toBe('partial')
+    expect(graphCalls().filter((c) => c === 'POST act_123/ads')).toHaveLength(1)
+    const done = calls.find((c) => c.url.endsWith('chat.update'))!.body as { text: string; attachments: { blocks: { text: { text: string } }[] }[] }
+    expect(done.text).toContain('1 of 2 video ads made')
+    expect(done.attachments[0].blocks[0].text.text).toMatch(/VID_OKO_2.*over 500MB/)
+    expect(dbQuery.mock.calls.some(([sql]) => String(sql).includes("status = 'failed'"))).toBe(true)
+  })
+
+  it('every video fails: no campaign or ad set is made', async () => {
+    expect(await launchVideoAd(nc({ videos: [item(1, { video: { kind: 'slack', fileId: 'FBIG', filename: 'a.mp4' } }), item(2, { video: { kind: 'slack', fileId: 'FBIG', filename: 'b.mp4' } })] }), 'U1')).toBe('failed')
+    expect(graphCalls()).not.toContain('POST act_123/campaigns')
+    expect(graphCalls()).not.toContain('POST act_123/adsets')
+    const done = calls.find((c) => c.url.endsWith('chat.update'))!.body as { text: string }
+    expect(done.text).toContain("Couldn't make the 2 video ads")
   })
 })

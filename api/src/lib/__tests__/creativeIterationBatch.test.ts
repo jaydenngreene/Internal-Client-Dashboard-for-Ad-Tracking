@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // Batch intake with iterations (2026-12-11), on a fake database: each query is
 // answered by what its SQL asks for.
 const state = {
+  // The rulebook target CPA getPlan reads for purchase clients (rulebook/target.ts).
+  rulebookCpa: 30 as number | null,
   settings: {} as Record<string, unknown>,
   niche: 'ecommerce' as string,
   winners: [] as Record<string, unknown>[],
@@ -25,7 +27,7 @@ vi.mock('../../db', () => ({
         return rows([])
       }
       if (sql.includes('SELECT * FROM creative_settings')) return rows([state.settings])
-      if (sql.includes('AS spend30')) return rows([{ spend30: '0', spend3: '0', purchases30: '0', first: null }])
+      if (sql.includes('AS spend30')) return rows([{ spend30: '0', spend3: '0', conv30: '0', first: null }])
       if (sql.includes('SELECT c.niche')) return rows([{ niche: state.niche, conversion_event: null, quality_tag: null }])
       if (sql.includes('c.scale_ad_id IS NOT NULL')) return rows(state.scale)
       if (sql.includes("c.result = 'winner' AND c.result_at")) return rows(state.winners)
@@ -45,7 +47,7 @@ vi.mock('../../db', () => ({
     }),
   },
 }))
-vi.mock('../recommendations/targets', () => ({ getClientTarget: async () => ({ targetCpa: null, targetRoas: null }) }))
+vi.mock('../recommendations/targets', () => ({ getClientTarget: async () => ({ targetCpa: state.rulebookCpa, targetRoas: null, label: 'the rulebook target' }) }))
 
 import { checkBatch, checkRedo, getPlan, getSettings, saveBatch, BatchAdInput, BatchInput } from '../creativeTesting/store'
 import { listIterationsDue } from '../creativeTesting/iterate'
@@ -81,6 +83,7 @@ const iteration = (k: number, o: Partial<BatchAdInput> = {}): BatchAdInput => ({
 const slot = (s: number, angle: string, count = 3) => ({ slot: s, angle, ads: Array.from({ length: count }, () => uniqueAd()) })
 
 beforeEach(() => {
+  state.rulebookCpa = 30
   // $150/day test budget at a $30 target CPA, ecommerce, Monday launches.
   state.settings = { enabled: true, cold_test_budget: 4560, cold_target_cpa: 30, launch_weekday: 1, test_mode: 'standard', target_roas: null, iterate_min_roas: '3.5' }
   state.niche = 'ecommerce'
@@ -260,7 +263,8 @@ describe('batch intake with iterations', () => {
   })
 
   it('iterations wait when the budget cannot cover them', async () => {
-    state.settings = { ...state.settings, cold_test_budget: 2200, cold_target_cpa: 40 }
+    state.settings = { ...state.settings, cold_test_budget: 2200 }
+    state.rulebookCpa = 40
     const r = await checkBatch('c1', batch({ adsets: [slot(1, 'Bloat Pain'), slot(2, 'Gym Bag')], iterations: [iteration(1), iteration(2)] }))
     expect(r.errors.join(' ')).toMatch(/Iterations can't run this week\. Iterations wait: 2 iteration ads plus the minimum unique test/)
   })

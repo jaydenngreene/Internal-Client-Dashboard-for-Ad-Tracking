@@ -86,33 +86,47 @@ export interface PlanView {
 }
 
 // Step 1 for one audience group, from settings with Kado's fallbacks.
-export async function getPlan(clientId: string, s: CreativeSettings, group: 'COLD' | 'RT'): Promise<PlanView> {
-  const [target, { profile }] = await Promise.all([getClientTarget(clientId), testingContext(clientId)])
-  // The 30-day CPA counts the client's own conversion: purchases, leads or
-  // booked calls by business type (whitelisted column, never user input).
+export async function getPlan(
+  clientId: string,
+  s: CreativeSettings,
+  group: 'COLD' | 'RT',
+  opts: { previewCpa?: number | null } = {}
+): Promise<PlanView> {
+  // COLD target (2026-12-16): for purchase clients, the rulebook target
+  // (manual ROAS or CPA, else the last 30 settled days without tests, else
+  // none), the same number every other Kado card uses; cold_target_cpa is not
+  // read. The rulebook counts purchases only, so lead and booked-call clients
+  // keep the 30-day CPA on their own conversion, then cold_target_cpa.
+  // Retargeting keeps its own rt_target_cpa. previewCpa = the settings page's
+  // "what if" CPA, never saved.
+  const { profile } = await testingContext(clientId)
+  const useRulebook = group === 'COLD' && profile.conversion === 'purchase'
+  const target = useRulebook ? await getClientTarget(clientId) : null
+  // Whitelisted column by business type, never user input.
   const conv = CONVERSION_COLUMN[profile.conversion]
   // ET windows ending yesterday (today's spend is still coming in): 30 days and 3 days.
   const w30 = windowEndingYesterday(30)
   const w3 = windowEndingYesterday(3)
-  const { rows } = await db.query<{ spend30: string; spend3: string; purchases30: string; first: string | null }>(
+  const { rows } = await db.query<{ spend30: string; spend3: string; conv30: string; first: string | null }>(
     `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= $2::date), 0) AS spend30,
             COALESCE(SUM(spend) FILTER (WHERE date >= $3::date), 0) AS spend3,
-            COALESCE(SUM(${conv}) FILTER (WHERE date >= $2::date), 0) AS purchases30,
+            COALESCE(SUM(${conv}) FILTER (WHERE date >= $2::date), 0) AS conv30,
             MIN(date) FILTER (WHERE spend > 0)::text AS first
      FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date <= $4::date`,
     [clientId, w30.from, w3.from, w30.to]
   )
   const r = rows[0]
   const spend30 = Number(r?.spend30 ?? 0)
-  const purchases30 = Number(r?.purchases30 ?? 0)
-  const hasThirty = !!r?.first && r.first <= w30.from && purchases30 > 0
+  const conv30 = Number(r?.conv30 ?? 0)
+  const preview = group === 'COLD' && opts.previewCpa ? opts.previewCpa : null
+  const oldWay = group === 'COLD' && !useRulebook && !preview
   const inputs = resolveInputs({
-    goalCpa: group === 'COLD' ? s.cold_target_cpa ?? target.targetCpa : s.rt_target_cpa,
-    // Retargeting has its own CPA; the account-wide 30-day CPA is a cold number.
-    actualCpa30d: group === 'COLD' && purchases30 > 0 ? spend30 / purchases30 : null,
-    hasThirtyDaysOfData: hasThirty,
+    goalCpa: group === 'COLD' ? preview ?? (useRulebook ? target?.targetCpa ?? null : s.cold_target_cpa) : s.rt_target_cpa,
+    actualCpa30d: oldWay && conv30 > 0 ? spend30 / conv30 : null,
+    hasThirtyDaysOfData: oldWay && !!r?.first && r.first <= w30.from && conv30 > 0,
     testBudget: group === 'COLD' ? s.cold_test_budget : s.rt_test_budget,
     dailySpendRecent: group === 'COLD' ? Number(r?.spend3 ?? 0) / 3 : null,
+    ...(preview ? { targetLabel: null } : useRulebook ? { targetLabel: target?.label ?? null } : {}),
   })
   if (!inputs.targetCpa || !inputs.testBudget) return { audience: group, inputs, plan: null, iterateDue: 0 }
   // Iterations are paid for first, in their own ad set (plan.ts monthlyPlan).

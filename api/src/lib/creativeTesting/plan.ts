@@ -263,6 +263,11 @@ export interface PlanInputs {
    * gets a test budget that matches what it spends now.
    */
   dailySpendRecent: number | null
+  /**
+   * Where goalCpa came from when it is the rulebook target (rulebook/target.ts
+   * label). Set = goalCpa is used as is, never replaced by the 30-day CPA.
+   */
+  targetLabel?: string | null
 }
 
 export interface ResolvedInputs {
@@ -280,7 +285,9 @@ export function resolveInputs(i: PlanInputs): ResolvedInputs {
   const notes: string[] = []
   const typed = i.goalCpa && i.goalCpa > 0 ? i.goalCpa : null
   let targetCpa = typed
-  if (i.hasThirtyDaysOfData && i.actualCpa30d && i.actualCpa30d > 0) {
+  if (i.targetLabel !== undefined) {
+    if (typed) notes.push(`Target CPA $${typed.toFixed(2)}: ${i.targetLabel ?? 'typed in for this preview'}.`)
+  } else if (i.hasThirtyDaysOfData && i.actualCpa30d && i.actualCpa30d > 0) {
     targetCpa = i.actualCpa30d
     notes.push(
       typed && Math.abs(typed - i.actualCpa30d) >= 0.01
@@ -298,7 +305,7 @@ export function resolveInputs(i: PlanInputs): ResolvedInputs {
       `No test budget set, so this assumes 25% of the current spend rate: $${Math.round(i.dailySpendRecent)}/day over the last 3 days, about $${Math.round(monthly)}/month.`
     )
   }
-  if (!targetCpa) notes.push('No target CPA: set one in Kado (Creative testing settings).')
+  if (!targetCpa) notes.push(i.targetLabel !== undefined ? 'No target CPA yet: set a target in Settings, or wait for 30 days of sales.' : 'No target CPA: set one in Kado (Creative testing settings).')
   if (!testBudget) notes.push('No test budget and no spend history: set one in Kado (Creative testing settings).')
   return { targetCpa: targetCpa ? round2(targetCpa) : null, testBudget, notes }
 }

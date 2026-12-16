@@ -46,7 +46,7 @@ export function versus(def: MetricDef, m: CreativeMetrics, avg: CreativeMetrics 
   return r <= 0.9 ? "good" : r >= 1.1 ? "bad" : null;
 }
 
-export const VS_CLASS = { good: "text-emerald-700 dark:text-emerald-400", bad: "text-red-700 dark:text-red-400" } as const;
+export const VS_CLASS = { good: "text-status-good", bad: "text-status-critical" } as const;
 export const VS_WORD = { good: "better than average", bad: "worse than average" } as const;
 
 export const SCORE_LABEL = { ctr: "CTR", atcRate: "Add-to-cart rate", hookRate: "Hook rate", holdRate: "Hold rate" } as const;
@@ -62,3 +62,6 @@ export function scoreWords(score: number | null): string {
 export function scoreBreakdown(parts: { key: keyof typeof SCORE_LABEL; weight: number; vsAverage: number }[]): string {
   return parts.map((p) => `${SCORE_LABEL[p.key]} ${p.vsAverage.toFixed(2)}x avg (counts ${Math.round(p.weight * 100)}%)`).join(" · ");
 }
+
+export const SCORE_INFO =
+  "How well this creative does against this client's average for this kind of ad. 1.00 = average, 1.18 = 18% better, 0.90 = 10% worse. Videos: CTR counts 30%, add-to-cart rate 30%, hook rate 20%, hold rate 20%. Statics and catalog ads: CTR and add-to-cart rate, 50% each. No single rate counts for more than 3x the average.";

@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { db } from '../../db'
 import { slackSend, SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -31,6 +32,9 @@ const MAX_IDEAS = 5
 const MAX_REBUILDS = 2
 const MAX_VIDEOS = 5
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+/** Bigger downloads are refused outright; anything between this and MAX_IMAGE_BYTES is shrunk. */
+const MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024
+const MAX_SIDE = 2048
 export const MIN_DAYS_RUNNING = 30
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -170,12 +174,18 @@ export function checkPost(p: Partial<CompetitorPost> | undefined, today: string 
 /** The Ad Library id in an ad_library_url (already checked by checkPost). */
 export const adIdOf = (url: string) => /[?&]id=(\d+)/.exec(url)?.[1] ?? ''
 
-type UsedAd = { ad_id: string; kind: string; brand: string; status: string; reason: string | null; posted_at: string }
+type TeamNote = { verdict: 'testing' | 'dismissed'; note: string | null; at: string }
+type UsedAd = { ad_id: string; kind: string; brand: string; status: string; reason: string | null; posted_at: string; team?: TeamNote[] }
 
 /** Every competitor ad already used for this client (posted, or made and dropped), newest first. */
 export async function postedAds(clientId: string): Promise<UsedAd[]> {
   const { rows } = await db.query<UsedAd>(
-    `SELECT ad_id, kind, brand, status, reason, posted_at FROM competitor_posted WHERE client_id = $1 ORDER BY posted_at DESC`,
+    `SELECT p.ad_id, p.kind, p.brand, p.status, p.reason, p.posted_at,
+            COALESCE((SELECT json_agg(json_build_object('verdict', r.status, 'note', r.feedback, 'at', r.decided_at) ORDER BY r.decided_at)
+                        FROM competitor_rebuilds r
+                       WHERE r.client_id = p.client_id AND r.status <> 'open'
+                         AND substring(r.competitor->>'ad_library_url' from '[?&]id=([0-9]+)') = p.ad_id), '[]'::json) AS team
+       FROM competitor_posted p WHERE p.client_id = $1 ORDER BY p.posted_at DESC`,
     [clientId]
   )
   return rows
@@ -246,6 +256,20 @@ function kadoBase(): string {
   return base
 }
 
+/**
+ * Keeps an image under Slack's and Kado's 10 MB limit (2026-12-15: a 10.7 MB
+ * generated PNG lost a whole rebuild). Small images pass untouched; a big one
+ * becomes a JPEG no wider or taller than 2048 px, then a smaller one if needed.
+ */
+export async function fitImage(data: Buffer, type: string): Promise<{ data: Buffer; type: string }> {
+  if (data.length <= MAX_IMAGE_BYTES) return { data, type }
+  for (const [side, quality] of [[MAX_SIDE, 85], [1600, 75], [1200, 70]] as const) {
+    const out = await sharp(data).rotate().resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality }).toBuffer()
+    if (out.length <= MAX_IMAGE_BYTES) return { data: out, type: 'image/jpeg' }
+  }
+  throw new Error('still over 10 MB')
+}
+
 /** Copies an image into Kado: Facebook's and the generator's links expire, Slack needs one that lasts. */
 async function keepImage(url: string, base: string): Promise<string> {
   if (url.startsWith(`${base}/uploads/`)) return url
@@ -264,9 +288,12 @@ async function keepImage(url: string, base: string): Promise<string> {
   if (!res.ok) throw new Error(`Couldn't download ${cut(url, 80)} (${res.status}).`)
   const type = res.headers.get('content-type') ?? ''
   if (!type.startsWith('image/')) throw new Error(`${cut(url, 80)} is not an image (${type || 'no type'}).`)
-  const data = Buffer.from(await res.arrayBuffer())
-  if (data.length > MAX_IMAGE_BYTES) throw new Error(`${cut(url, 80)} is over 10 MB.`)
-  const { rows } = await db.query<{ id: string }>(`INSERT INTO uploaded_images (content_type, data) VALUES ($1, $2) RETURNING id`, [type, data])
+  const raw = Buffer.from(await res.arrayBuffer())
+  if (raw.length > MAX_DOWNLOAD_BYTES) throw new Error(`${cut(url, 80)} is over 40 MB.`)
+  const img = await fitImage(raw, type).catch(() => {
+    throw new Error(`${cut(url, 80)} is over 10 MB and Kado couldn't shrink it.`)
+  })
+  const { rows } = await db.query<{ id: string }>(`INSERT INTO uploaded_images (content_type, data) VALUES ($1, $2) RETURNING id`, [img.type, img.data])
   return `${base}/uploads/${rows[0].id}`
 }
 
@@ -304,8 +331,16 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
         ),
       },
     })
+    const dismiss = {
+      type: 'button',
+      style: 'danger',
+      action_id: `${CMP_PREFIX}:dismiss:${clientId}:${r.id}`,
+      value: '0',
+      text: plain('Dismiss'),
+    }
     if (daily === null) {
       blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'No test button: this client has no target cost per purchase in Kado yet.' }] })
+      blocks.push({ type: 'actions', block_id: `cmpact:${r.id}`, elements: [dismiss] })
       return
     }
     blocks.push({
@@ -328,6 +363,8 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
             deny: plain('No'),
           },
         },
+        { type: 'button', action_id: `${CMP_PREFIX}:change:${clientId}:${r.id}`, value: String(daily), text: plain('Test with changes') },
+        dismiss,
       ],
     })
   })
@@ -459,24 +496,54 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
 // ---------- pressing "Test this" ----------
 
 export interface CompetitorClick { clientId: string; rebuildId: string; daily: number }
+export type CompetitorVerb = 'test' | 'change' | 'dismiss'
 
-export function decodeCompetitor(actionId: string, value: string | undefined): CompetitorClick | null {
+/** Test this and Test with changes carry the daily budget; Dismiss carries none. */
+export function decodeCompetitorAction(actionId: string, value: string | undefined): (CompetitorClick & { verb: CompetitorVerb }) | null {
   const [prefix, verb, clientId, rebuildId] = actionId.split(':')
+  if (prefix !== CMP_PREFIX || !['test', 'change', 'dismiss'].includes(verb) || !UUID_RE.test(clientId ?? '') || !UUID_RE.test(rebuildId ?? '')) return null
+  if (verb === 'dismiss') return { verb, clientId, rebuildId, daily: 0 }
   const daily = Number(value)
-  if (prefix !== CMP_PREFIX || verb !== 'test' || !UUID_RE.test(clientId ?? '') || !UUID_RE.test(rebuildId ?? '')) return null
   if (!(daily > 0) || daily > 1000) return null
-  return { clientId, rebuildId, daily }
+  return { verb: verb as CompetitorVerb, clientId, rebuildId, daily }
+}
+
+/** Test this only (kept for callers that only send to testing). */
+export function decodeCompetitor(actionId: string, value: string | undefined): CompetitorClick | null {
+  const a = decodeCompetitorAction(actionId, value)
+  if (!a || a.verb !== 'test') return null
+  return { clientId: a.clientId, rebuildId: a.rebuildId, daily: a.daily }
+}
+
+export const MAX_NOTE = 1500
+
+/** Dismiss: the rebuild is never tested, and the reason teaches later runs. */
+export async function dismissRebuild(clientId: string, rebuildId: string, slackUserId: string | null, reason: string): Promise<CompetitorResult> {
+  const note = reason.trim().slice(0, MAX_NOTE)
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE competitor_rebuilds SET status = 'dismissed', feedback = $3, decided_by = $4, decided_at = NOW()
+      WHERE id = $1 AND client_id = $2 AND status = 'open' RETURNING id`,
+    [rebuildId, clientId, note || null, slackUserId]
+  )
+  if (!rows[0]) return { ok: false, message: 'This version was already sent to testing or dismissed.' }
+  return {
+    ok: true,
+    requestId: '',
+    summary: `:no_entry_sign: Dismissed${slackUserId ? ` by <@${slackUserId}>` : ''}${note ? `. Why: ${esc(cut(note, 500))}` : ''}`,
+  }
 }
 
 export type CompetitorResult = { ok: true; summary: string; requestId: string } | { ok: false; message: string }
 
-export async function requestCompetitorTest(c: CompetitorClick, slackUserId: string | null): Promise<CompetitorResult> {
-  const { rows } = await db.query<{ competitor: CompetitorAd; rebuild: Rebuild }>(
-    `SELECT competitor, rebuild FROM competitor_rebuilds WHERE id = $1 AND client_id = $2`,
+export async function requestCompetitorTest(c: CompetitorClick, slackUserId: string | null, changes = ''): Promise<CompetitorResult> {
+  const note = changes.trim().slice(0, MAX_NOTE)
+  const { rows } = await db.query<{ competitor: CompetitorAd; rebuild: Rebuild; status?: string }>(
+    `SELECT competitor, rebuild, status FROM competitor_rebuilds WHERE id = $1 AND client_id = $2`,
     [c.rebuildId, c.clientId]
   )
   const row = rows[0]
   if (!row) return { ok: false, message: "That version isn't in Kado anymore. Nothing was started." }
+  if (row.status === 'dismissed') return { ok: false, message: 'This version was dismissed, so it was not sent to testing.' }
   const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
   if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
   const adId = `cmp_${c.rebuildId}`
@@ -492,6 +559,7 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
     image_url: row.rebuild.image_url,
     image_url_916: null,
     competitor: { brand: row.competitor.brand, ad_library_url: row.competitor.ad_library_url, image_url: row.competitor.image_url, angle: row.rebuild.angle },
+    ...(note ? { changes: note } : {}),
   }
   const name = `Competitor ${row.competitor.brand}`
   const { rows: made } = await db.query<{ id: string }>(
@@ -500,11 +568,17 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
     [c.clientId, adId, name, c.daily, cpa, JSON.stringify(source), slackUserId]
   )
   if (!made[0]) return { ok: false, message: 'This version was just sent to testing. Nothing was started twice.' }
+  await db.query(
+    `UPDATE competitor_rebuilds SET status = 'testing', feedback = $3, decided_by = $4, decided_at = NOW() WHERE id = $1 AND client_id = $2`,
+    [c.rebuildId, c.clientId, note || null, slackUserId]
+  )
   const when = await startAgent()
   return {
     ok: true,
     requestId: made[0].id,
-    summary: `:test_tube: Sent to testing${slackUserId ? ` by <@${slackUserId}>` : ''} · $${c.daily}/day for ${TEST_DAYS} days in its own ad set. The ad is posted here for approval ${when}.`,
+    summary:
+      `:test_tube: Sent to testing${note ? ' with changes' : ''}${slackUserId ? ` by <@${slackUserId}>` : ''} · $${c.daily}/day for ${TEST_DAYS} days in its own ad set. The ad is posted here for approval ${when}.` +
+      (note ? `\n*Changes:* ${esc(cut(note, 1200))}` : ''),
   }
 }
 

@@ -111,8 +111,10 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
           creative_thumbnail_url, creative_asset_url, creative_type,
           creative_headline, creative_primary_text, creative_description, creative_landing_page_url,
           video_plays, video_p25_watched, video_p50_watched, video_p75_watched, video_p100_watched, frequency,
-          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules, video_3s_views, platform_attribution)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
+          platform_purchases, platform_purchase_value, link_clicks, add_to_carts, platform_leads, platform_schedules, video_3s_views, platform_attribution,
+          video_thruplays, video_p95_watched, video_avg_watch_sec, outbound_clicks, creative_video_length_sec)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33,
+               $34, $35, $36, $37, $38)
        ON CONFLICT (client_id, platform, ad_id, date)
        DO UPDATE SET
          campaign_id               = EXCLUDED.campaign_id,
@@ -143,7 +145,12 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
          platform_leads            = EXCLUDED.platform_leads,
          platform_schedules        = EXCLUDED.platform_schedules,
          video_3s_views            = EXCLUDED.video_3s_views,
-         platform_attribution      = EXCLUDED.platform_attribution`,
+         platform_attribution      = EXCLUDED.platform_attribution,
+         video_thruplays           = EXCLUDED.video_thruplays,
+         video_p95_watched         = EXCLUDED.video_p95_watched,
+         video_avg_watch_sec       = EXCLUDED.video_avg_watch_sec,
+         outbound_clicks           = EXCLUDED.outbound_clicks,
+         creative_video_length_sec = COALESCE(EXCLUDED.creative_video_length_sec, ad_costs.creative_video_length_sec)`,
       [
         clientId,
         platform,
@@ -178,6 +185,11 @@ export async function upsertAdCosts(clientId: string, platform: string, rows: Ad
         row.platform_schedules ?? null,
         row.video_3s_views ?? null,
         row.platform_attribution ?? null,
+        row.video_thruplays ?? null,
+        row.video_p95_watched ?? null,
+        row.video_avg_watch_sec ?? null,
+        row.outbound_clicks ?? null,
+        row.creative_video_length_sec ?? null,
       ]
     )
   }

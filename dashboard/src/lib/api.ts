@@ -2965,3 +2965,101 @@ export function buildOnboardingChannel(files: File[]): Promise<{ channel: string
     return body;
   });
 }
+
+// ---------- Creative tab (2026-12-15) ----------
+
+export type CreativeKind = "video" | "static";
+export type RetentionPoint = { point: "Start" | "25%" | "50%" | "75%" | "95%" | "100%"; pct: number | null };
+
+export interface CreativeVideoMetrics {
+  plays: number;
+  views3s: number;
+  hookRate: number | null;
+  holdRate: number | null;
+  thruplays: number;
+  retention: RetentionPoint[];
+  bodyRetention: number | null;
+  avgWatchSec: number | null;
+  lengthSec: number | null;
+  avgPctWatched: number | null;
+}
+
+export interface CreativeMetrics {
+  spend: number;
+  impressions: number;
+  cpm: number | null;
+  linkClicks: number;
+  ctr: number | null;
+  cpc: number | null;
+  outboundClicks: number;
+  outboundCtr: number | null;
+  addToCarts: number;
+  atcRate: number | null;
+  purchases: number;
+  revenue: number;
+  roas: number | null;
+  cpa: number | null;
+  kadoPurchases: number;
+  kadoRoas: number | null;
+  metaPurchases: number;
+  metaRoas: number | null;
+  video: CreativeVideoMetrics | null;
+}
+
+export interface RankedCreative {
+  adId: string;
+  adName: string | null;
+  campaignName: string | null;
+  thumbnailUrl: string | null;
+  firstDate: string | null;
+  lastDate: string | null;
+  metrics: CreativeMetrics;
+}
+
+export interface CreativeTopList { ads: RankedCreative[]; ran: number; qualified: number; note: string | null }
+
+export interface CreativePeriod {
+  from: string;
+  to: string;
+  video: CreativeTopList;
+  static: CreativeTopList;
+  average: { video: CreativeMetrics | null; static: CreativeMetrics | null };
+}
+
+export interface CreativeOverview { source: "kado" | "meta"; rule: string; last90: CreativePeriod | null; allTime: CreativePeriod | null }
+
+export interface CreativeWeek {
+  week: string;
+  spend: number;
+  impressions: number;
+  ctr: number | null;
+  roas: number | null;
+  purchases: number;
+  hookRate: number | null;
+  holdRate: number | null;
+}
+
+export interface CreativeAdDetail {
+  adId: string;
+  adName: string | null;
+  campaignName: string | null;
+  adsetName: string | null;
+  kind: CreativeKind;
+  source: "kado" | "meta";
+  firstDate: string | null;
+  lastDate: string | null;
+  copy: { primaryText: string | null; headline: string | null; description: string | null; landingUrl: string | null };
+  media: { thumbnailUrl: string | null; assetUrl: string | null };
+  last90: CreativeMetrics | null;
+  allTime: CreativeMetrics;
+  average: CreativeMetrics | null;
+  weeks: CreativeWeek[];
+}
+
+export function getCreativeOverview(clientId: string): Promise<CreativeOverview> {
+  return fetchJson<CreativeOverview>(`/clients/${clientId}/creative-performance`);
+}
+
+export function getCreativeAdDetail(clientId: string, adId: string): Promise<CreativeAdDetail> {
+  return fetchJson<CreativeAdDetail>(`/clients/${clientId}/creative-performance/ads/${encodeURIComponent(adId)}`);
+}

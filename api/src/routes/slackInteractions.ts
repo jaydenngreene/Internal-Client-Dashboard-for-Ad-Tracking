@@ -4,6 +4,8 @@ import { isTodoId, openTodoBlocks, resolvedTodoBlock, setTodoStatus, StoredTodo,
 import { turnOffTodo } from '../lib/todoOff'
 import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
 import { canDecidePlan, planItemClient } from '../lib/creativeTesting/planAccess'
+import { decodeFunding, FUND_PREFIX } from '../lib/creativeTesting/funding'
+import { fundAndBuild } from '../lib/creativeTesting/fundingActions'
 import {
   addStrategistAngle, angleModal, approveAll, approveItem, decodeWP, editItem, editModal, loadPlan, Outcome, readAngle, readEdit, readReject, refreshedPlan,
   rejectItem, rejectModal, swapItem, WP_ANGLE_VIEW, WP_EDIT_VIEW, WP_PREFIX, WP_REJECT_VIEW,
@@ -353,6 +355,32 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
 
     // Creative test approvals (lib/creativeTesting/slackApproval.ts). Dropdown
     // changes also arrive here; only Approve / Reject do anything.
+    // The funding card (lib/creativeTesting/funding.ts): Move $X/day from <ad set> and build, or Raise monthly budget and build.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${FUND_PREFIX}:`)) {
+      const click = decodeFunding(payload.actions[0].action_id ?? '')
+      if (!click) return reply.send()
+      if (!(await isApprover(userId))) {
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can move budget or build creative tests.' })
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await fundAndBuild(click, payload.actions![0].value, userId).catch((err) => {
+          console.error('[creative] funding action failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Nothing was built. Try again, or tell #dev-internal.' }
+        })
+        if (!r.ok) {
+          const blocks = 'blocks' in r && r.blocks ? r.blocks : null
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: r.message, ...(blocks ? { blocks } : {}) })
+          if ('ping' in r && r.ping) await respond(payload.response_url, { response_type: 'in_channel', replace_original: false, text: r.ping })
+          return
+        }
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: true, text: r.summary })
+        const build = r.build.from === 'failed' ? buildAdset(r.build.adsetId, { from: 'failed', announce: true }) : buildAdset(r.build.adsetId)
+        await build.catch((err) => console.error('[creative] build after funding failed', err))
+      })
+      return reply.send()
+    }
+
     if ((payload.actions[0].action_id ?? '').startsWith(`${ACTION_PREFIX}:`)) {
       const d = decodeDecision(payload.actions[0].action_id ?? '', payload.state?.values)
       if (!d) return reply.send()
@@ -366,8 +394,11 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
           console.error('[slack] creative decision failed', err)
           return { ok: false as const, message: 'Kado hit an error saving that. Try again, or tell #dev-internal.' }
         })
-        if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
-        else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
+        if (!result.ok) {
+          // Not funded: the card with Move and Raise buttons, only for the person who pressed it.
+          const blocks = 'blocks' in result && result.blocks ? result.blocks : null
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message, ...(blocks ? { blocks } : {}) })
+        } else if (payload.message) await respond(payload.response_url, decidedMessage(payload.message, result.summary))
         // Build it in Meta now (the scheduler sweeps anything this misses).
         if (result.ok && d.kind === 'approve') await buildAdset(d.adsetId).catch((err) => console.error('[creative] build after approve failed', err))
       })

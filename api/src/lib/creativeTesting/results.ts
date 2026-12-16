@@ -1,4 +1,5 @@
 import { slackSend } from '../slackPost'
+import { checkFunding, fundingText, testTargetCpa } from './funding'
 import { etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
@@ -321,6 +322,9 @@ async function ensureScaleCampaign(clientId: string, ctx: BuildContext, startBud
     if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.scale_cold_campaign_id
   }
   const budget = r.scale_daily_budget ? Number(r.scale_daily_budget) : startBudget
+  // A new SCALE campaign is new daily spend: never make it underfunded (2026-12-16).
+  const fund = await checkFunding({ clientId, ads: 1, targetCpa: await testTargetCpa(clientId, 'COLD'), adsetDaily: budget })
+  if (!fund.ok) throw new MetaError(`there is no SCALE campaign yet and a new one isn't funded. ${fundingText(fund)}`, null, false)
   const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget, ctx.metaEvent))
   await db.query(`UPDATE creative_settings SET scale_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, made.id])
   return String(made.id)

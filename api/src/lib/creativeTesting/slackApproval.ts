@@ -1,4 +1,5 @@
 import { slackSend } from '../slackPost'
+import { checkFunding, fundingBlocks, testTargetCpa } from './funding'
 import { addDays, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
@@ -384,7 +385,7 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
   return { posted, skipped: null }
 }
 
-export type ApplyResult = { ok: true; summary: string } | { ok: false; message: string }
+export type ApplyResult = { ok: true; summary: string } | { ok: false; message: string; blocks?: Record<string, unknown>[] }
 
 /** Save an Approve or Reject. Approve only from pending_approval, in one statement. */
 export async function applyDecision(d: Decision, slackUserId: string): Promise<ApplyResult> {
@@ -428,6 +429,11 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
   const picked = typed ?? (d.launchDate && days.includes(d.launchDate) ? d.launchDate : a.launch_date)
   const launch = a.variation_request_id && picked < tomorrow ? tomorrow : picked
   const budget = a.daily_budget === null ? null : Math.round(a.daily_budget * d.budgetMultiplier * 100) / 100
+  // Never approve an ad set the budget can't pay for (2026-12-16): the card offers moves and a raise.
+  const fund = await checkFunding({ clientId: a.client_id, ads: a.ads.length, targetCpa: await testTargetCpa(a.client_id, a.audience), adsetDaily: budget })
+  if (!fund.ok) {
+    return { ok: false, message: fund.message, blocks: fundingBlocks(a.name, fund, { adsetId: a.id, decision: { m: d.budgetMultiplier, l: launch, h: d.landing } }) }
+  }
   const res = await db.query(
     `UPDATE creative_adsets SET status = 'approved', daily_budget = $2, launch_date = $3::date, decided_by = $4, decided_at = NOW()
      WHERE id = $1 AND status = 'pending_approval'`,

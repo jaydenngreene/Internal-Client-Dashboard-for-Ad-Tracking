@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { checkFunding, fundingText } from './funding'
 import { getLiveMeta, isOff, LiveMeta } from '../liveAds'
 import { adEvidence } from '../recommendations/adEvidence'
 import { statLines } from '../recommendations/budgetCard'
@@ -379,6 +380,9 @@ export async function requestVariations(c: Omit<VariationClick, 'verb'>, slackUs
   if (!raw.ok) return { ok: false, message: raw.why }
   const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
   if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
+  // The new versions' ad set must be funded before anything is made (2026-12-16).
+  const fund = await checkFunding({ clientId: c.clientId, ads: c.count, targetCpa: cpa, adsetDaily: c.daily })
+  if (!fund.ok) return { ok: false, message: `Not started: ${fundingText(fund)}` }
   const { hashes: _h, url: _u, ...keep } = raw.source
   const source: VariationSource = { ...keep, ...(await saveImages(cfg, raw.source)) }
   const { rows } = await db.query<{ id: string }>(

@@ -1,4 +1,5 @@
 import sharp from 'sharp'
+import { checkFunding, fundingText } from './funding'
 import { etDateOf, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { slackSend, SLACK_COLORS } from '../slackPost'
@@ -660,6 +661,9 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
   if (row.status === 'redo') return { ok: false, message: 'A new preview of this version is being made. Test the new one when it is posted.' }
   const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
   if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
+  // Its ad set must be funded before images are made (2026-12-16).
+  const fund = await checkFunding({ clientId: c.clientId, ads: 1, targetCpa: cpa, adsetDaily: c.daily })
+  if (!fund.ok) return { ok: false, message: `Not sent to testing: ${fundingText(fund)}` }
   const adId = `cmp_${c.rebuildId}`
   const { rows: asked } = await db.query(`SELECT 1 FROM ad_variation_requests WHERE client_id = $1 AND ad_id = $2 AND status IN ('queued', 'made')`, [c.clientId, adId])
   if (asked.length) return { ok: false, message: 'This version was already sent to testing. Nothing was started twice.' }

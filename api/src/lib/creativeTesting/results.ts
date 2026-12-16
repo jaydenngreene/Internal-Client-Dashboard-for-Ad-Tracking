@@ -1,8 +1,8 @@
 import { slackSend } from '../slackPost'
+import { etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
-import { todayIn } from '../recommendations/performance'
 import { nextAngleStatus, TEST_DAYS } from './decisions'
 import { BuildContext, buildContext, cleanLandingUrl, MetaError, metaGraph, verifyAd } from './metaBuilder'
 import { scaleCampaignName, winnerAdsetName } from './naming'
@@ -61,8 +61,7 @@ export interface JudgeSummary {
 /** Judge one client's live test ads and record the results. */
 export async function judgeClient(clientId: string, todayOverride?: string): Promise<JudgeSummary> {
   const out: JudgeSummary = { clientId, watch: [], killed: [], unread: [], winners: [], ended: [], revived: [], angles: [], errors: [] }
-  const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
-  const today = todayOverride ?? todayIn(cr[0]?.timezone ?? 'America/New_York')
+  const today = todayOverride ?? etToday()
   const s = await getSettings(clientId)
   const cold = await getPlan(clientId, s, 'COLD')
   const rt = s.rt_enabled ? await getPlan(clientId, s, 'RT') : null
@@ -381,7 +380,7 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
   }
   try {
     const ctx = await buildContext(w.client_id)
-    const today = todayIn('America/New_York')
+    const today = etToday()
     if (original) {
       const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {
         name: w.concept_id, adset_id: original.id, creative: { creative_id: w.meta_creative_id }, status: 'ACTIVE',

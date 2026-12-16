@@ -10,6 +10,7 @@
 // for leads and calls, and the wording per business type.
 
 import { QUALITY_LOW_RATIO, QUALITY_MIN_LEADS } from './businessType'
+import { addDays as addEtDays } from '../metrics/etDate'
 import { judgeTestAd } from '../rulebook/rules/test'
 import { verdictRuleLine, verdictSourceLine } from '../rulebook/cards'
 import { RULE_DEFAULTS, type RuleSettings } from '../rulebook/defaults'
@@ -114,7 +115,7 @@ export function judge(r: AdResult, bar: Bar): Decision {
   // Leads and booked calls arrive days after the click: no kill before the wait is up.
   const floor = bar.minDaysBeforeKill ?? 0
   if (floor > 0 && (d.verdict === 'kill' || d.verdict === 'early_kill') && r.launchDate && daysBetween(r.launchDate, bar.today) < floor) {
-    const earliest = new Date(Date.parse(`${r.launchDate}T00:00:00Z`) + floor * 86400000).toISOString().slice(0, 10)
+    const earliest = addEtDays(r.launchDate, floor)
     d = { verdict: 'pending', reason: `Would be a kill (${d.reason.replace(/\.$/, '')}), but conversions for this business come in late. Earliest kill ${earliest}.` }
   }
 

@@ -1,10 +1,10 @@
 import { slackSend } from '../slackPost'
+import { addDays as addEtDays, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
 import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from './businessType'
 import { addTodo, openTodoBlock, setTodoStatus, StoredTodo } from '../briefTodos'
-import { todayIn } from '../recommendations/performance'
 import { checkBuildSetup, gapLines } from './setupCheck'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -538,8 +538,8 @@ export function pausedForTracking(lastError: string | null | undefined, conceptI
 
 /** A retry after launch day: test days count from when the ads can really run. */
 async function moveLateLaunch(a: ApprovalAdset, adsetInMeta: boolean): Promise<void> {
-  const today = todayIn('America/New_York')
-  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10)
+  const today = etToday()
+  const tomorrow = addEtDays(today, 1)
   const launch = adsetInMeta ? today : tomorrow
   if (a.launch_date >= launch) return
   await db.query(`UPDATE creative_concepts SET launch_date = $2::date WHERE adset_id = $1 AND meta_ad_id IS NULL`, [a.id, launch])
@@ -686,7 +686,7 @@ export function failureBlocks(a: ApprovalAdset, r: BuildResult, urlTags: string,
 }
 
 async function failureMessage(clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string): Promise<Record<string, unknown>> {
-  const today = todayIn('America/New_York')
+  const today = etToday()
   const n = r.failed.some((f) => f.conceptId === null) ? a.ads.length : r.failed.length
   const text = `Get ${a.name} into Meta (${n} ad${n === 1 ? '' : 's'}): do the fix in the red creative post and press Try again, or upload by hand and tick Done.`
   // One to-do per ad set, however many tries it takes.

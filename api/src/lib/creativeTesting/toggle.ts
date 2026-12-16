@@ -1,8 +1,8 @@
 import { db } from '../../db'
+import { addDays, etToday } from '../metrics/etDate'
 import { buildContext, metaGraph } from './metaBuilder'
 import { nextLaunchDate } from './alerts'
 import { claimAlert } from './alertLog'
-import { todayIn } from '../recommendations/performance'
 
 // The creative testing switch (2026-12-11, Jayden). Off: no new batches, no
 // builds, no judging, and the TEST campaigns are paused in Meta. SCALE
@@ -22,15 +22,14 @@ export interface ToggleResult {
  */
 export function missedLaunch(today: string, launchWeekday: number): string | null {
   const launch = nextLaunchDate(today, launchWeekday)
-  const thursday = new Date(`${launch}T12:00:00Z`)
-  do thursday.setUTCDate(thursday.getUTCDate() - 1)
-  while (thursday.getUTCDay() !== 4)
-  return today > thursday.toISOString().slice(0, 10) ? launch : null
+  let thursday = addDays(launch, -1)
+  while (new Date(`${thursday}T12:00:00Z`).getUTCDay() !== 4) thursday = addDays(thursday, -1)
+  return today > thursday ? launch : null
 }
 
 /** So a client turned on mid-week never gets a "batch never arrived" alert for a batch nobody asked for. */
 async function skipMissedLaunch(clientId: string, launchWeekday: number): Promise<void> {
-  const launch = missedLaunch(todayIn('America/New_York'), launchWeekday)
+  const launch = missedLaunch(etToday(), launchWeekday)
   if (launch) await claimAlert(clientId, `batch_missing:${launch}`)
 }
 

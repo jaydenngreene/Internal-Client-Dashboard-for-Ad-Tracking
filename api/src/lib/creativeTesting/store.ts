@@ -1,4 +1,6 @@
 import { parseProductUrl } from './productImages'
+import { addDays, etToday } from '../metrics/etDate'
+import { windowEndingYesterday } from '../metrics/windows'
 import { CONVERSION_COLUMN, CONVERSION_WORD, ConversionEvent, QUALITY_MIN_LEADS, TestingProfile, testingProfile } from './businessType'
 import { checkElements, checkElementVariety } from './elements'
 import { db } from '../../db'
@@ -89,18 +91,21 @@ export async function getPlan(clientId: string, s: CreativeSettings, group: 'COL
   // The 30-day CPA counts the client's own conversion: purchases, leads or
   // booked calls by business type (whitelisted column, never user input).
   const conv = CONVERSION_COLUMN[profile.conversion]
+  // ET windows ending yesterday (today's spend is still coming in): 30 days and 3 days.
+  const w30 = windowEndingYesterday(30)
+  const w3 = windowEndingYesterday(3)
   const { rows } = await db.query<{ spend30: string; spend3: string; purchases30: string; first: string | null }>(
-    `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS spend30,
-            COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 3), 0) AS spend3,
-            COALESCE(SUM(${conv}) FILTER (WHERE date >= CURRENT_DATE - 30), 0) AS purchases30,
+    `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= $2::date), 0) AS spend30,
+            COALESCE(SUM(spend) FILTER (WHERE date >= $3::date), 0) AS spend3,
+            COALESCE(SUM(${conv}) FILTER (WHERE date >= $2::date), 0) AS purchases30,
             MIN(date) FILTER (WHERE spend > 0)::text AS first
-     FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,
-    [clientId]
+     FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date <= $4::date`,
+    [clientId, w30.from, w3.from, w30.to]
   )
   const r = rows[0]
   const spend30 = Number(r?.spend30 ?? 0)
   const purchases30 = Number(r?.purchases30 ?? 0)
-  const hasThirty = !!r?.first && Date.now() - Date.parse(`${r.first}T00:00:00Z`) >= 30 * 86400000 && purchases30 > 0
+  const hasThirty = !!r?.first && r.first <= w30.from && purchases30 > 0
   const inputs = resolveInputs({
     goalCpa: group === 'COLD' ? s.cold_target_cpa ?? target.targetCpa : s.rt_target_cpa,
     // Retargeting has its own CPA; the account-wide 30-day CPA is a cold number.
@@ -303,16 +308,16 @@ export async function listConcepts(clientId: string) {
      LEFT JOIN LATERAL (
        SELECT SUM(spend) AS spend, SUM(impressions) AS impressions, SUM(link_clicks) AS link_clicks,
               SUM(add_to_carts) AS add_to_carts, SUM(${conv}) AS purchases, SUM(platform_purchase_value) AS revenue,
-              SUM(spend) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_spend,
-              SUM(${conv}) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_purchases,
-              SUM(platform_purchase_value) FILTER (WHERE ac.date >= CURRENT_DATE - 3) AS recent_revenue
+              SUM(spend) FILTER (WHERE ac.date >= $2::date) AS recent_spend,
+              SUM(${conv}) FILTER (WHERE ac.date >= $2::date) AS recent_purchases,
+              SUM(platform_purchase_value) FILTER (WHERE ac.date >= $2::date) AS recent_revenue
        FROM ad_costs ac
        WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads'
          AND (ac.ad_id = c.meta_ad_id OR (c.meta_ad_id IS NULL AND LOWER(ac.ad_name) = LOWER(c.concept_id)))
      ) r ON TRUE
      WHERE c.client_id = $1
      ORDER BY c.created_at DESC`,
-    [clientId]
+    [clientId, addDays(etToday(), -3)]
   )
   return rows.map((r) => {
     const spend = Number(r.spend)

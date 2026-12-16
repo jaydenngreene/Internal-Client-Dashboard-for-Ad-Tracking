@@ -1,10 +1,10 @@
 import { slackSend } from '../slackPost'
+import { addDays, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { weekCode } from './naming'
 import { rejectAdset } from './store'
-import { todayIn } from '../recommendations/performance'
 import { checkBuildSetup, gapLines, SetupGap } from './setupCheck'
 
 // Creative testing approvals in Slack (2026-12-11). One post per ad set in the
@@ -67,11 +67,6 @@ export interface ApprovalAdset {
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
 const money = (n: number) => `$${n.toFixed(2)}`
-const addDays = (date: string, n: number) => {
-  const d = new Date(`${date}T12:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + n)
-  return d.toISOString().slice(0, 10)
-}
 export const dayLabel = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
 
@@ -91,7 +86,7 @@ export function launchChoices(planned: string): string[] {
  * names carry the version number, so they can start any of the next 7 days;
  * the week's batches stay in their planned week.
  */
-export function launchDays(a: Pick<ApprovalAdset, 'launch_date' | 'variation_request_id'>, tomorrow = addDays(todayIn('America/New_York'), 1)): string[] {
+export function launchDays(a: Pick<ApprovalAdset, 'launch_date' | 'variation_request_id'>, tomorrow = addDays(etToday(), 1)): string[] {
   if (!a.variation_request_id) return launchChoices(a.launch_date)
   const first = a.launch_date < tomorrow ? tomorrow : a.launch_date
   return Array.from({ length: 7 }, (_, i) => addDays(first, i))
@@ -417,7 +412,7 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
 
   // New versions are asked for any day, so a late approval starts tomorrow: the
   // test days count from when the ads really run.
-  const tomorrow = addDays(todayIn('America/New_York'), 1)
+  const tomorrow = addDays(etToday(), 1)
   const days = launchDays(a, tomorrow)
   const typed = d.note ? typedLaunchDay(d.note, days, tomorrow) : null
   // Never approve past a note Kado can't follow.

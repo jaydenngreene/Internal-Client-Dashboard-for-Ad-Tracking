@@ -1,7 +1,7 @@
 import { db } from '../../db'
+import { addDays, etToday } from '../metrics/etDate'
 import { postColored, SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
-import { todayIn } from '../recommendations/performance'
 import { batchAlertMessage, BatchAlert, claimAlert, releaseAlert, reviewFeedbackText } from './alertLog'
 import { buildContext, metaGraph } from './metaBuilder'
 import { getPlan, getSettings } from './store'
@@ -23,7 +23,8 @@ export const MIN_SCALE_REFRESH_DAYS = 14
 export const MAX_SCALE_REFRESH_DAYS = 28
 
 const DAY = 86400000
-const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10)
+/** "Still spending": the last 3 ET days plus today, as before. */
+const RECENT_DAYS = 3
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY)
 
 /** The next launch day on or after today (0 = Sunday). */
@@ -215,10 +216,10 @@ async function remindScaleRefresh(clientId: string, today: string, url: string, 
     `SELECT c.concept_id, c.scale_ad_id, c.graduated_at::date::text AS graduated_on,
             COALESCE((SELECT SUM(ac.spend) FROM ad_costs ac
                       WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads' AND ac.ad_id = c.scale_ad_id
-                        AND ac.date >= CURRENT_DATE - 3), 0) AS recent_spend
+                        AND ac.date BETWEEN $2::date AND $3::date), 0) AS recent_spend
      FROM creative_concepts c
      WHERE c.client_id = $1 AND c.graduated_at IS NOT NULL AND c.scale_ad_id IS NOT NULL`,
-    [clientId]
+    [clientId, addDays(today, -RECENT_DAYS), today]
   )
   for (const r of rows) {
     // Only ads still running in SCALE (spent in the last 3 days).
@@ -244,15 +245,15 @@ async function remindScaleRefresh(clientId: string, today: string, url: string, 
 /** One client's alerts. Each check runs on its own, so one failing never stops the others. */
 export async function runClientAlerts(clientId: string): Promise<AlertSummary> {
   const out: AlertSummary = { clientId, posted: [], errors: [] }
-  const { rows } = await db.query<{ name: string; timezone: string | null; enabled: boolean | null }>(
-    `SELECT c.name, c.timezone, s.enabled FROM clients c JOIN creative_settings s ON s.client_id = c.id WHERE c.id = $1`,
+  const { rows } = await db.query<{ name: string; enabled: boolean | null }>(
+    `SELECT c.name, s.enabled FROM clients c JOIN creative_settings s ON s.client_id = c.id WHERE c.id = $1`,
     [clientId]
   )
   const c = rows[0]
   if (!c?.enabled) return out // creative testing off: no alerts
   const url = (await getSlackConfig(clientId)).teamUrl
   if (!url) return out
-  const today = todayIn(c.timezone ?? 'America/New_York')
+  const today = etToday()
   const checks: [string, () => Promise<void>][] = [
     ['batch arrival', () => checkBatchArrival(clientId, c.name, today, url, out)],
     ['Meta rejections', () => checkMetaRejections(clientId, c.name, today, url, out)],

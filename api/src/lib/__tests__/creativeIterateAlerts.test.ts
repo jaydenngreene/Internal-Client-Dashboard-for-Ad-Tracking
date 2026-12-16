@@ -140,7 +140,7 @@ describe('SCALE ads proven over 14 days', () => {
     expect(scaleQualifies(good, bar)).toEqual({
       ok: true,
       reason:
-        'Proven in SCALE over the last 14 days: $450 spent (needs $90), 15 purchases at $30 CPA (target $30), conversion rate 3.75% (median 3.00%), link CTR 1.60% (median 1.20%), ROAS 4.00 (needs 3.50).',
+        'Proven in SCALE over the last 14 days: $450 spent (needs $90), 15 purchases at $30 CPA (target $30), conversion rate 3.75% (median 3.00%), link CTR 1.60% (median 1.20%), Meta ROAS 4.00 (needs 3.50).',
     })
   })
 
@@ -158,7 +158,7 @@ describe('SCALE ads proven over 14 days', () => {
     expect(scaleQualifies(good, { ...bar, medianConvRate: 3.75, medianLinkCtr: 1.6 }).ok).toBe(true)
   })
   it('purchase clients need ROAS of max(iterate_min_roas, target ROAS)', () => {
-    expect(scaleQualifies({ ...good, revenue: 1500 }, bar)).toMatchObject({ ok: false, reason: 'ROAS 3.33 is under 3.50.' })
+    expect(scaleQualifies({ ...good, revenue: 1500 }, bar)).toMatchObject({ ok: false, reason: 'Meta ROAS 3.33 is under 3.50.' })
     expect(scaleQualifies({ ...good, revenue: 1700 }, { ...bar, minRoas: 4 }).ok).toBe(false)
     expect(scaleQualifies({ ...good, revenue: 1575 }, { ...bar, minRoas: 3.5 }).ok).toBe(true)
   })

@@ -1,7 +1,7 @@
 import { listScanRuns, runScans, saveScan, ScanInput, SCAN_BODY_LIMIT } from '../lib/creativeTesting/competitorScans'
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
-import { todayIn } from '../lib/recommendations/performance'
+import { etToday } from '../lib/metrics/etDate'
 import {
   AngleInput, BatchAdInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
@@ -35,7 +35,7 @@ import sharp from 'sharp'
 
 export async function creativeAgentRoutes(app: FastifyInstance) {
   const clientExists = async (id: string) => {
-    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
+    const { rows } = await db.query<{ id: string }>(`SELECT id FROM clients WHERE id = $1`, [id])
     return rows[0] ?? null
   }
 
@@ -54,7 +54,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
         RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
-      todayIn(client.timezone),
+      etToday(),
       await testingContext(id)
     )
     const { rows: adsets } = await db.query(

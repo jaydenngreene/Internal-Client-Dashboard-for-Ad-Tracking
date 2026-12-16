@@ -1,4 +1,5 @@
 import { db } from '../../db'
+import { windowEndingYesterday } from '../metrics/windows'
 import { Audience } from './naming'
 import { CONVERSION_COLUMN, CONVERSION_WORD, ConversionEvent, QUALITY_MIN_LEADS } from './businessType'
 import { lowLeadQuality, median } from './decisions'
@@ -143,8 +144,8 @@ export function scaleQualifies(s: ScaleStats, bar: ScaleBar): { ok: boolean; rea
   let tail: string
   if (bar.conversion === 'purchase') {
     const roas = s.spend > 0 ? s.revenue / s.spend : 0
-    if (roas < bar.minRoas) return no(`ROAS ${roas.toFixed(2)} is under ${bar.minRoas.toFixed(2)}.`)
-    tail = `, ROAS ${roas.toFixed(2)} (needs ${bar.minRoas.toFixed(2)})`
+    if (roas < bar.minRoas) return no(`Meta ROAS ${roas.toFixed(2)} is under ${bar.minRoas.toFixed(2)}.`)
+    tail = `, Meta ROAS ${roas.toFixed(2)} (needs ${bar.minRoas.toFixed(2)})`
   } else {
     const low = lowLeadQuality(s.quality, bar.qualityRate, bar.qualityTag)
     if (low) return no(`Lead quality is low. ${low}`)
@@ -202,6 +203,8 @@ export async function listIterationsDue(clientId: string, t: IterateTargets, gro
 
   const groups = (['COLD', 'RT'] as const).filter((g) => (!group || g === group) && t.targetCpa[g])
   if (groups.length) {
+    // The last SCALE_LOOKBACK_DAYS ET days, ending yesterday.
+    const scaleWindow = windowEndingYesterday(SCALE_LOOKBACK_DAYS)
     const { rows: scale } = await db.query(
       `SELECT ${SOURCE_FIELDS}, c.scale_ad_id, r.spend, r.conversions, r.revenue, r.link_clicks, r.impressions
        FROM creative_concepts c LEFT JOIN creative_angles a ON a.id = c.angle_id
@@ -210,11 +213,11 @@ export async function listIterationsDue(clientId: string, t: IterateTargets, gro
                 COALESCE(SUM(ac.link_clicks), 0) AS link_clicks, COALESCE(SUM(ac.impressions), 0) AS impressions
          FROM ad_costs ac
          WHERE ac.client_id = c.client_id AND ac.platform = 'facebook_ads' AND ac.ad_id = c.scale_ad_id
-           AND ac.date >= CURRENT_DATE - $2::int AND ac.date < CURRENT_DATE
+           AND ac.date BETWEEN $2::date AND $3::date
        ) r ON TRUE
        WHERE c.client_id = $1 AND c.result = 'winner' AND c.graduated_at IS NOT NULL AND c.scale_ad_id IS NOT NULL AND ${NOT_RECENTLY_ITERATED}
        ORDER BY r.spend DESC`,
-      [clientId, SCALE_LOOKBACK_DAYS]
+      [clientId, scaleWindow.from, scaleWindow.to]
     )
     const candidates = scale.filter((r) => groups.includes(groupOf(r.audience)) && !seen.has(String(r.concept_id).toLowerCase()))
     if (candidates.length) {
@@ -222,9 +225,9 @@ export async function listIterationsDue(clientId: string, t: IterateTargets, gro
       const { rows: ads } = await db.query<{ spend: string; conversions: string; link_clicks: string; impressions: string }>(
         `SELECT SUM(spend) AS spend, COALESCE(SUM(${conv}), 0) AS conversions, COALESCE(SUM(link_clicks), 0) AS link_clicks, COALESCE(SUM(impressions), 0) AS impressions
          FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND ad_id IS NOT NULL
-           AND date >= CURRENT_DATE - $2::int AND date < CURRENT_DATE
+           AND date BETWEEN $2::date AND $3::date
          GROUP BY ad_id`,
-        [clientId, SCALE_LOOKBACK_DAYS]
+        [clientId, scaleWindow.from, scaleWindow.to]
       )
       const quality = profile.checksLeadQuality && qualityTag ? await leadQualityByAd(clientId, qualityTag) : null
       let qualityRate: number | null = null

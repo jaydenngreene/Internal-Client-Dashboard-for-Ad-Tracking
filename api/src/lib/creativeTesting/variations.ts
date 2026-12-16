@@ -2,7 +2,7 @@ import { db } from '../../db'
 import { getLiveMeta, isOff, LiveMeta } from '../liveAds'
 import { adEvidence } from '../recommendations/adEvidence'
 import { statLines } from '../recommendations/budgetCard'
-import { addDays, getClientTimezone, todayIn } from '../recommendations/performance'
+import { addDays, etToday } from '../metrics/etDate'
 import { getVerdicts } from '../rulebook/store'
 import { verdictRuleLine, verdictSourceLine } from '../rulebook/cards'
 import { ClientTarget, getClientTarget } from '../recommendations/targets'
@@ -520,7 +520,7 @@ export async function saveVariations(clientId: string, requestId: string, input:
   const ads = catalog ? input.map((a) => catalogAd(a, req.source)) : input
 
   const s = await getSettings(clientId)
-  const launch = addDays(todayIn(await getClientTimezone(clientId)), 1)
+  const launch = addDays(etToday(), 1)
   const { rows: old } = req.adset_id && !unposted
     ? await db.query<{ on_image_headline: string }>(`SELECT on_image_headline FROM creative_concepts WHERE adset_id = $1`, [req.adset_id])
     : { rows: [] }

@@ -1,4 +1,5 @@
 import sharp from 'sharp'
+import { etDateOf, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { slackSend, SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -201,7 +202,7 @@ export function checkFormat(f: Partial<AdFormat> | undefined, at: string, errors
  * Every problem with a post, or none. Nothing is downloaded or posted when
  * there's one. Fills in each ad's days_running from its start_date.
  */
-export function checkPost(p: Partial<CompetitorPost> | undefined, today: string = todayIn('America/New_York')): string[] {
+export function checkPost(p: Partial<CompetitorPost> | undefined, today: string = etToday()): string[] {
   const errors: string[] = []
   if (!p || typeof p !== 'object') return ['Body required.']
   if (!ISO_DATE_RE.test(str(p.week_of))) errors.push("week_of required: the run's date in ET, as YYYY-MM-DD.")
@@ -284,7 +285,7 @@ async function repeatErrors(clientId: string, p: CompetitorPost): Promise<string
   for (const it of items) {
     const was = before.get(it.id)
     if (!was) continue
-    const when = new Date(was.posted_at).toISOString().slice(0, 10)
+    const when = etDateOf(new Date(was.posted_at))
     errors.push(
       was.status === 'dropped'
         ? `${it.at}: ad ${it.id} was already made for this client and dropped (${when}). Pick another.`

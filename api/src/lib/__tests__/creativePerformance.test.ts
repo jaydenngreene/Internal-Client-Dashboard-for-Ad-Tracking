@@ -125,6 +125,17 @@ describe('the creative score', () => {
 })
 
 describe('the client average', () => {
+  it('shows spend, purchases and impressions per ad, not the total', () => {
+    const avg = kindAverage([ad({ spend: 100, kadoPurchases: 2 }), ad({ spend: 300, kadoPurchases: 6 })], 'video', 'kado')!
+    expect(avg.spend).toBe(200)
+    expect(avg.purchases).toBe(4)
+    expect(avg.impressions).toBe(10_000)
+    expect(avg.ctr).toBeCloseTo(0.015) // rates unchanged
+  })
+  it('works out hold rate only from ads Meta reported ThruPlays for', () => {
+    const avg = kindAverage([ad({ thruplays: 1000, views3s: 2000 }), ad({ thruplays: null, views3s: 8000 })], 'video', 'kado')!
+    expect(avg.video!.holdRate).toBeCloseTo(0.5)
+  })
   it('pools every ad of that kind with 1,000+ impressions', () => {
     const avg = kindAverage([ad({ views3s: 2000 }), ad({ views3s: 3000 }), ad({ views3s: 9000, impressions: 500 }), ad({ kind: 'static' })], 'video', 'kado')!
     expect(avg.video!.hookRate).toBeCloseTo(0.25)

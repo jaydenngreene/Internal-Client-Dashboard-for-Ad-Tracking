@@ -235,23 +235,34 @@ export function rankTop(sums: AdSums[], kind: AdKind, source: DecisionSource, av
 export function kindAverage(sums: AdSums[], kind: AdKind, source: DecisionSource): AdMetrics | null {
   const ofKind = sums.filter((s) => s.kind === kind && s.impressions >= AVG_MIN_IMPRESSIONS)
   if (!ofKind.length) return null
+  // Pool every ad, then divide by the number of ads: rates stay pooled (each ad
+  // weighted by its volume), and counts (spend, purchases, impressions) become
+  // the average per ad, not the client's total (fixed 2026-12-15).
+  const per = 1 / ofKind.length
   const total = ofKind.reduce<AdSums>(
     (t, s) => {
-      for (const k of NUMERIC) (t[k] as number) += (s[k] as number | null) ?? 0
+      for (const k of NUMERIC) (t[k] as number) += ((s[k] as number | null) ?? 0) * per
       return t
     },
     { ...ofKind[0], ...Object.fromEntries(NUMERIC.map((k) => [k, 0])), lengthSec: null } as AdSums
   )
-  // Only ads Meta reported ThruPlays / 95% for count toward those averages.
-  const known = (k: 'thruplays' | 'p95') => ofKind.filter((s) => s[k] !== null)
-  total.thruplays = known('thruplays').length ? known('thruplays').reduce((t, s) => t + s.thruplays!, 0) : null
-  total.p95 = known('p95').length ? known('p95').reduce((t, s) => t + s.p95!, 0) : null
-  // Average % watched: weight each video's own length by its plays.
-  const withLen = ofKind.filter((s) => s.lengthSec && s.watchSecPlays > 0)
   const m = computeMetrics(total, source)
-  if (m.video && withLen.length) {
-    const w = withLen.reduce((t, s) => t + s.watchSecPlays, 0)
-    m.video.avgPctWatched = withLen.reduce((t, s) => t + Math.min(1, s.watchSecTotal / s.watchSecPlays / s.lengthSec!) * s.watchSecPlays, 0) / w
+  if (m.video) {
+    // Hold rate and the 95% point only from ads Meta reported them for, against those same ads.
+    const held = ofKind.filter((s) => s.thruplays !== null)
+    const views = held.reduce((t, s) => t + s.views3s, 0)
+    m.video.holdRate = held.length && views > 0 ? held.reduce((t, s) => t + s.thruplays!, 0) / views : null
+    m.video.thruplays = held.length ? held.reduce((t, s) => t + s.thruplays!, 0) / held.length : 0
+    const at95 = ofKind.filter((s) => s.p95 !== null)
+    const plays95 = at95.reduce((t, s) => t + s.plays, 0)
+    const p95 = m.video.retention.find((r) => r.point === '95%')!
+    p95.pct = at95.length && plays95 > 0 ? (at95.reduce((t, s) => t + s.p95!, 0) / plays95) * 100 : null
+    // Average % watched: each video's own length, weighted by its plays.
+    const withLen = ofKind.filter((s) => s.lengthSec && s.watchSecPlays > 0)
+    if (withLen.length) {
+      const w = withLen.reduce((t, s) => t + s.watchSecPlays, 0)
+      m.video.avgPctWatched = withLen.reduce((t, s) => t + Math.min(1, s.watchSecTotal / s.watchSecPlays / s.lengthSec!) * s.watchSecPlays, 0) / w
+    }
   }
   return m
 }

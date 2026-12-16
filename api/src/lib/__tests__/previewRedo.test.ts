@@ -102,6 +102,15 @@ describe('the agent', () => {
     const buttons = blocks.find((b: any) => b.type === 'actions').elements.map((e: any) => e.text.text)
     expect(buttons).toEqual(['Test this ($30/day)', 'Redo preview', 'Dismiss'].map((t, i) => (i === 0 ? expect.stringContaining('Test this') : t)))
   })
+  it("keeps following the competitor's format: the new line if sent, else the old one (Step 4c)", async () => {
+    state.row = row({ rebuild: { ...rebuild, format_match: 'Same quote card layout' } })
+    await savePreviewRedo(CLIENT, REBUILD, newPreview)
+    expect(JSON.parse(state.writes.find((x) => x.sql.includes('history = history ||'))!.params[2] as string).format_match).toBe('Same quote card layout')
+    state.writes = []
+    state.row = row({ rebuild: { ...rebuild, format_match: 'Same quote card layout' } })
+    await savePreviewRedo(CLIENT, REBUILD, { ...newPreview, format_match: 'Quote card, green colorway' })
+    expect(JSON.parse(state.writes.find((x) => x.sql.includes('history = history ||'))!.params[2] as string).format_match).toBe('Quote card, green colorway')
+  })
   it('refuses a bad preview or one nobody asked for', async () => {
     const bad = await savePreviewRedo(CLIENT, REBUILD, { ...newPreview, ad_headline: 'x'.repeat(61) })
     expect(bad.ok === false && bad.errors).toEqual(['Preview: ad_headline is over 60 characters.'])

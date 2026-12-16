@@ -58,7 +58,31 @@ export interface CompetitorAd {
   headline: string
   /** One or two sentences: why this ad is a proven winner and what makes it work. */
   why: string
+  /** How the ad is built, so the client's version copies the format, not only the angle (Step 4c, 2026-12-15). */
+  format?: AdFormat
 }
+
+/**
+ * The competitor ad's format, broken down by the creative strategist (Step 4c,
+ * 2026-12-15, Jayden): the client's new ad is modeled on this, with the
+ * client's own brand, product, ICA and rules swapped in.
+ */
+export interface AdFormat {
+  /** e.g. listicle static, before/after, us vs them, testimonial quote card, meme, UGC talking head, founder story, product demo. */
+  type: string
+  /** The opening: the words or image that stop the scroll (for a video, the first 3 seconds). */
+  hook: string
+  /** Structure: where the text, product and proof sit; for a video, the scene order, length, cuts and on-screen text. */
+  layout: string
+  /** Look and feel: photo or graphic, colors, fonts, who is in it, setting. */
+  visual_style: string
+  /** The call to action and where it sits. */
+  cta: string
+  /** Why this format works for this ad. */
+  why_it_works: string
+}
+export const FORMAT_FIELDS = ['type', 'hook', 'layout', 'visual_style', 'cta', 'why_it_works'] as const
+const FORMAT_MAX = 500
 export interface Rebuild {
   image_url: string
   /** What was kept from the competitor's ad (angle, hook, layout), one sentence. */
@@ -67,6 +91,8 @@ export interface Rebuild {
   ad_headline: string
   ad_description: string
   landing_url: string
+  /** How this version follows the competitor's format: what it keeps, what it swaps for the client. One or two sentences. */
+  format_match?: string
 }
 export interface CompetitorIdea { competitor: CompetitorAd; rebuilds: Rebuild[] }
 export interface CompetitorVideo {
@@ -79,6 +105,8 @@ export interface CompetitorVideo {
   headline: string
   /** What the video seems to be, if the agent can tell from the copy and thumbnail. Optional. */
   note?: string
+  /** The video's format, as far as the agent can tell from the Ad Library (optional; same fields as an image ad's). */
+  format?: AdFormat
 }
 export interface CompetitorPost { week_of: string; ideas: CompetitorIdea[]; videos: CompetitorVideo[] }
 
@@ -139,10 +167,20 @@ export function checkRebuild(r: Partial<Rebuild> | undefined, rat: string, error
   for (const k of ['angle', 'primary_text', 'ad_headline', 'ad_description'] as const) if (!str(r?.[k])) errors.push(`${rat}: ${k} required.`)
   if (str(r?.ad_headline).length > 60) errors.push(`${rat}: ad_headline is over 60 characters.`)
   if (str(r?.primary_text).length > 2000) errors.push(`${rat}: primary_text is over 2,000 characters.`)
+  if (str(r?.format_match).length > FORMAT_MAX) errors.push(`${rat}: format_match is over ${FORMAT_MAX} characters.`)
   try {
     if (new URL(str(r?.landing_url)).protocol !== 'https:') throw new Error()
   } catch {
     errors.push(`${rat}: landing_url must be the client's https product or collection page.`)
+  }
+}
+
+/** Every problem with a format breakdown: all six parts, each a few sentences at most. */
+export function checkFormat(f: Partial<AdFormat> | undefined, at: string, errors: string[]): void {
+  if (!f || typeof f !== 'object') return void errors.push(`${at}: format required (${FORMAT_FIELDS.join(', ')}).`)
+  for (const k of FORMAT_FIELDS) {
+    if (!str(f[k])) errors.push(`${at}: format.${k} required.`)
+    else if (str(f[k]).length > FORMAT_MAX) errors.push(`${at}: format.${k} is over ${FORMAT_MAX} characters.`)
   }
 }
 
@@ -163,11 +201,18 @@ export function checkPost(p: Partial<CompetitorPost> | undefined, today: string 
     const at = `Idea ${i + 1}`
     checkCompetitor(idea?.competitor, `${at} competitor`, errors, true, today)
     if (!str(idea?.competitor?.why)) errors.push(`${at} competitor: why required (what proves it wins).`)
+    checkFormat(idea?.competitor?.format, `${at} competitor`, errors)
     const rebuilds = Array.isArray(idea?.rebuilds) ? idea.rebuilds : []
     if (rebuilds.length < 1 || rebuilds.length > MAX_REBUILDS) errors.push(`${at}: 1 to ${MAX_REBUILDS} rebuilds.`)
-    rebuilds.forEach((r, j) => checkRebuild(r, `${at} rebuild ${j + 1}`, errors))
+    rebuilds.forEach((r, j) => {
+      checkRebuild(r, `${at} rebuild ${j + 1}`, errors)
+      if (!str(r?.format_match)) errors.push(`${at} rebuild ${j + 1}: format_match required (how it follows the competitor's format).`)
+    })
   })
-  videos.forEach((v, i) => checkCompetitor(v, `Video ${i + 1}`, errors, false, today))
+  videos.forEach((v, i) => {
+    checkCompetitor(v, `Video ${i + 1}`, errors, false, today)
+    if (v?.format !== undefined) checkFormat(v.format, `Video ${i + 1}`, errors)
+  })
   return errors
 }
 
@@ -322,6 +367,7 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
   ]
   const copy = [c.headline && `*Headline:* ${esc(cut(c.headline, 150))}`, c.primary_text && `*Primary text:* ${esc(cut(c.primary_text, 500))}`].filter(Boolean)
   if (copy.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: copy.join('\n') }] })
+  if (c.format) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: formatText(c.format) } })
   rebuilds.forEach((r, i) => {
     blocks.push({ type: 'divider' })
     blocks.push(...rebuildBlocks(clientId, c.brand, r, daily, `Our version${rebuilds.length > 1 ? ` ${i + 1}` : ''}`))
@@ -329,10 +375,26 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
   return blocks
 }
 
+/** The format breakdown as Slack text (Step 4c). */
+export function formatText(f: AdFormat): string {
+  return cut(
+    [
+      `:triangular_ruler: *Format:* ${esc(f.type)}`,
+      `*Hook:* ${esc(f.hook)}`,
+      `*Layout:* ${esc(f.layout)}`,
+      `*Style:* ${esc(f.visual_style)}`,
+      `*CTA:* ${esc(f.cta)}`,
+      `*Why it works:* ${esc(f.why_it_works)}`,
+    ].join('\n'),
+    2900
+  )
+}
+
 /** One rebuild: its angle, preview, copy and buttons (Test this, Redo preview, Dismiss). */
 export function rebuildBlocks(clientId: string, brand: string, r: SavedRebuild, daily: number | null, label: string): unknown[] {
   const blocks: unknown[] = [
     { type: 'section', text: { type: 'mrkdwn', text: `:art: *${label}* · ${esc(cut(r.angle, 300))}` } },
+    ...(r.format_match ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: `*Follows the format:* ${esc(cut(r.format_match, 600))}` }] }] : []),
     { type: 'image', image_url: r.image_url, alt_text: cut(`Our version of the ${brand} ad`, 200) },
     {
       type: 'section',
@@ -390,6 +452,7 @@ export function videoBlocks(videos: CompetitorVideo[]): unknown[] {
       v.note && `_${esc(cut(v.note, 300))}_`,
     ].filter(Boolean)
     blocks.push({ type: 'section', text: { type: 'mrkdwn', text: cut(lines.join('\n'), 2900) } })
+    if (v.format) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: formatText(v.format) }] })
   })
   return blocks
 }
@@ -567,7 +630,15 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
     landing_url: row.rebuild.landing_url,
     image_url: row.rebuild.image_url,
     image_url_916: null,
-    competitor: { brand: row.competitor.brand, ad_library_url: row.competitor.ad_library_url, image_url: row.competitor.image_url, angle: row.rebuild.angle },
+    competitor: {
+      brand: row.competitor.brand,
+      ad_library_url: row.competitor.ad_library_url,
+      image_url: row.competitor.image_url,
+      angle: row.rebuild.angle,
+      // Step 4c: the agent builds the real ad on the competitor's format.
+      format: row.competitor.format ?? null,
+      format_match: row.rebuild.format_match ?? null,
+    },
   }
   const name = `Competitor ${row.competitor.brand}`
   const { rows: made } = await db.query<{ id: string }>(

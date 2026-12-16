@@ -1,0 +1,50 @@
+import type { CreativeMetrics } from "@/lib/api";
+
+// Creative tab (2026-12-15): how each number is shown and compared with the
+// client's average for that kind of ad. Green = 10%+ better, red = 10%+ worse.
+
+export type Better = "higher" | "lower";
+export interface MetricDef { key: string; label: string; help: string; better: Better; get: (m: CreativeMetrics) => number | null; show: (v: number | null) => string }
+
+const money = (v: number | null) => (v === null ? "-" : `$${v.toLocaleString("en-US", { maximumFractionDigits: v >= 100 ? 0 : 2, minimumFractionDigits: v >= 100 ? 0 : 2 })}`);
+const pct = (d = 1) => (v: number | null) => (v === null ? "-" : `${(v * 100).toFixed(d)}%`);
+const whole = (v: number | null) => (v === null ? "-" : Math.round(v).toLocaleString("en-US"));
+const x = (v: number | null) => (v === null ? "-" : `${v.toFixed(2)}x`);
+const secs = (v: number | null) => (v === null ? "-" : `${v.toFixed(1)}s`);
+
+export const RESULT_METRICS: MetricDef[] = [
+  { key: "spend", label: "Spend", help: "Ad spend in the period", better: "higher", get: (m) => m.spend, show: money },
+  { key: "purchases", label: "Purchases", help: "On the client's decision source", better: "higher", get: (m) => m.purchases, show: whole },
+  { key: "roas", label: "ROAS", help: "Revenue / spend, decision source", better: "higher", get: (m) => m.roas, show: x },
+  { key: "cpa", label: "Cost per purchase", help: "Spend / purchases", better: "lower", get: (m) => m.cpa, show: money },
+];
+export const CLICK_METRICS: MetricDef[] = [
+  { key: "impressions", label: "Impressions", help: "Times the ad was shown", better: "higher", get: (m) => m.impressions, show: whole },
+  { key: "cpm", label: "CPM", help: "Cost per 1,000 impressions", better: "lower", get: (m) => m.cpm, show: money },
+  { key: "ctr", label: "Link CTR", help: "Link clicks / impressions", better: "higher", get: (m) => m.ctr, show: pct(2) },
+  { key: "outboundCtr", label: "Outbound CTR", help: "Clicks that left Meta for the site / impressions", better: "higher", get: (m) => (m.outboundClicks > 0 ? m.outboundCtr : null), show: pct(2) },
+  { key: "cpc", label: "Cost per click", help: "Spend / link clicks", better: "lower", get: (m) => m.cpc, show: money },
+  { key: "atcRate", label: "Add-to-cart rate", help: "Add to carts / link clicks", better: "higher", get: (m) => m.atcRate, show: pct(1) },
+];
+export const VIDEO_METRICS: MetricDef[] = [
+  { key: "hookRate", label: "Hook rate", help: "3-second views / impressions: did the opening stop the scroll", better: "higher", get: (m) => m.video?.hookRate ?? null, show: pct(1) },
+  { key: "holdRate", label: "Hold rate", help: "ThruPlays (15 sec or the end) / 3-second views: did the people it hooked keep watching", better: "higher", get: (m) => m.video?.holdRate ?? null, show: pct(1) },
+  { key: "bodyRetention", label: "Body retention", help: "Watched 75% / watched 25%: does the middle keep people", better: "higher", get: (m) => m.video?.bodyRetention ?? null, show: pct(0) },
+  { key: "avgWatch", label: "Avg watch time", help: "Average seconds watched per play", better: "higher", get: (m) => m.video?.avgWatchSec ?? null, show: secs },
+  { key: "avgPct", label: "Avg % watched", help: "Average watch time / video length", better: "higher", get: (m) => m.video?.avgPctWatched ?? null, show: pct(0) },
+  { key: "complete", label: "Watched to the end", help: "100% views / plays", better: "higher", get: (m) => (m.video && m.video.plays > 0 ? (m.video.retention[5]?.pct ?? 0) / 100 : null), show: pct(1) },
+];
+
+/** Compared with the client's average: "good", "bad" or null (close, or no average). */
+export function versus(def: MetricDef, m: CreativeMetrics, avg: CreativeMetrics | null | undefined): "good" | "bad" | null {
+  if (!avg || ["spend", "purchases", "impressions"].includes(def.key)) return null;
+  const v = def.get(m);
+  const a = def.get(avg);
+  if (v === null || a === null || a === 0) return null;
+  const r = v / a;
+  if (def.better === "higher") return r >= 1.1 ? "good" : r <= 0.9 ? "bad" : null;
+  return r <= 0.9 ? "good" : r >= 1.1 ? "bad" : null;
+}
+
+export const VS_CLASS = { good: "text-emerald-700 dark:text-emerald-400", bad: "text-red-700 dark:text-red-400" } as const;
+export const VS_WORD = { good: "better than average", bad: "worse than average" } as const;

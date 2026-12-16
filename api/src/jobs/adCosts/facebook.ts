@@ -50,11 +50,23 @@ interface FacebookInsightRow {
   video_p50_watched_actions?: FacebookActionValue[]
   video_p75_watched_actions?: FacebookActionValue[]
   video_p100_watched_actions?: FacebookActionValue[]
+  // Creative performance tab (2026-12-15).
+  video_thruplay_watched_actions?: FacebookActionValue[]
+  video_p95_watched_actions?: FacebookActionValue[]
+  video_avg_time_watched_actions?: FacebookActionValue[]
+  outbound_clicks?: FacebookActionValue[]
   // Meta's own reported purchases (count) and purchase value, per its
   // window. Since 2026-12-14 Kado always asks for 7-day click + 1-day view
   // (action_attribution_windows), not each ad set's own setting.
   actions?: FacebookActionValue[]
   action_values?: FacebookActionValue[]
+}
+
+/** Meta's average seconds watched (one entry, a decimal). */
+export function avgSeconds(actions?: FacebookActionValue[]): number | null {
+  const v = actions?.[0]?.value
+  const n = v === undefined ? NaN : parseFloat(v)
+  return Number.isFinite(n) ? n : null
 }
 
 function sumActionValues(actions?: FacebookActionValue[]): number | null {
@@ -76,6 +88,7 @@ interface FacebookCreative {
   primaryText: string | null
   description: string | null
   landingPageUrl: string | null
+  videoLengthSec: number | null
 }
 
 interface FacebookAdCreativeResponse {
@@ -102,6 +115,8 @@ interface FacebookAdCreativeResponse {
 
 interface FacebookVideoResponse {
   source?: string
+  /** Seconds. */
+  length?: number
   from?: { id?: string }
   error?: { message: string }
 }
@@ -124,27 +139,28 @@ async function getPageToken(accessToken: string, pageId: string): Promise<string
 // for anything but a token of the Page that owns the video, so a system-user token
 // gets swapped for that Page's token (needs the Page assigned to the system user
 // plus pages_read_engagement/pages_show_list).
-async function fetchVideoSource(accessToken: string, videoId: string): Promise<string | null> {
-  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}?fields=source,from&access_token=${encodeURIComponent(accessToken)}`
+async function fetchVideoSource(accessToken: string, videoId: string): Promise<{ source: string | null; length: number | null }> {
+  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}?fields=source,from,length&access_token=${encodeURIComponent(accessToken)}`
   const res = await fetch(url)
   const body = (await res.json()) as FacebookVideoResponse
   if (!res.ok || body.error) {
     console.error(`[facebook] video source fetch failed for ${videoId}:`, body.error?.message ?? res.statusText)
-    return null
+    return { source: null, length: null }
   }
-  if (body.source) return body.source
-  if (!body.from?.id) return null
+  const length = typeof body.length === 'number' && body.length > 0 ? body.length : null
+  if (body.source) return { source: body.source, length }
+  if (!body.from?.id) return { source: null, length }
 
   const pageToken = await getPageToken(accessToken, body.from.id)
   if (!pageToken) {
     console.error(`[facebook] no page token for page ${body.from.id} (video ${videoId}) — assign the Page to the system user`)
-    return null
+    return { source: null, length }
   }
   const pageRes = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}?fields=source&access_token=${encodeURIComponent(pageToken)}`
+    `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}?fields=source,length&access_token=${encodeURIComponent(pageToken)}`
   )
   const pageBody = (await pageRes.json()) as FacebookVideoResponse
-  return pageBody.source ?? null
+  return { source: pageBody.source ?? null, length: length ?? (typeof pageBody.length === 'number' && pageBody.length > 0 ? pageBody.length : null) }
 }
 
 const EMPTY_CREATIVE: FacebookCreative = {
@@ -155,6 +171,7 @@ const EMPTY_CREATIVE: FacebookCreative = {
   primaryText: null,
   description: null,
   landingPageUrl: null,
+  videoLengthSec: null,
 }
 
 // The ad-level insights endpoint (used below) has no creative/asset/copy fields at
@@ -183,13 +200,13 @@ async function parseCreative(accessToken: string, creative: FacebookAdCreativeRe
   }
 
   if (creative.video_id) {
-    const source = await fetchVideoSource(accessToken, creative.video_id)
-    return { thumbnailUrl: creative.thumbnail_url ?? creative.image_url ?? null, assetUrl: source, assetType: 'video', ...copy }
+    const video = await fetchVideoSource(accessToken, creative.video_id)
+    return { thumbnailUrl: creative.thumbnail_url ?? creative.image_url ?? null, assetUrl: video.source, assetType: 'video', videoLengthSec: video.length, ...copy }
   }
   if (creative.image_url) {
-    return { thumbnailUrl: creative.thumbnail_url ?? creative.image_url, assetUrl: creative.image_url, assetType: 'image', ...copy }
+    return { thumbnailUrl: creative.thumbnail_url ?? creative.image_url, assetUrl: creative.image_url, assetType: 'image', videoLengthSec: null, ...copy }
   }
-  return { thumbnailUrl: creative.thumbnail_url ?? null, assetUrl: null, assetType: null, ...copy }
+  return { thumbnailUrl: creative.thumbnail_url ?? null, assetUrl: null, assetType: null, videoLengthSec: null, ...copy }
 }
 
 export async function fetchCreativeInfo(accessToken: string, adId: string): Promise<FacebookCreative> {
@@ -283,6 +300,7 @@ export async function fetchFacebookAdCosts(
     `&fields=${encodeURIComponent(
       'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,frequency,' +
         'video_play_actions,video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions,' +
+        'video_thruplay_watched_actions,video_p95_watched_actions,video_avg_time_watched_actions,outbound_clicks,' +
         'actions,action_values'
     )}` +
     attributionWindowParam() +
@@ -315,6 +333,10 @@ export async function fetchFacebookAdCosts(
         video_p50_watched: sumActionValues(r.video_p50_watched_actions),
         video_p75_watched: sumActionValues(r.video_p75_watched_actions),
         video_p100_watched: sumActionValues(r.video_p100_watched_actions),
+        video_thruplays: sumActionValues(r.video_thruplay_watched_actions),
+        video_p95_watched: sumActionValues(r.video_p95_watched_actions),
+        video_avg_watch_sec: avgSeconds(r.video_avg_time_watched_actions),
+        outbound_clicks: sumActionValues(r.outbound_clicks),
         platform_purchases: purchaseCount(r.actions),
         platform_purchase_value: purchaseValue(r.action_values),
         link_clicks: r.inline_link_clicks ? parseInt(r.inline_link_clicks, 10) || 0 : null,
@@ -353,6 +375,7 @@ export async function fetchFacebookAdCosts(
     row.creative_primary_text = creative?.primaryText ?? null
     row.creative_description = creative?.description ?? null
     row.creative_landing_page_url = creative?.landingPageUrl ?? null
+    row.creative_video_length_sec = creative?.videoLengthSec ?? null
   }
 
   return rows

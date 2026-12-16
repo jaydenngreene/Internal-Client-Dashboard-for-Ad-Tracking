@@ -14,6 +14,7 @@ import {
   ListChecks,
   FlaskConical,
   Images,
+  Clapperboard,
   Tag,
   Users,
   Settings2,
@@ -70,6 +71,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // load into a Claude project and ask questions there.
       { slug: "export", label: "Data Export", icon: Download, enabled: true, group: "Reporting" },
       { slug: "campaigns", label: "Campaigns", icon: Megaphone, enabled: true, group: "Reporting" },
+      // 2026-12-15: top 3 video and static ads (last 90 days, all time) with
+      // hook rate, hold rate, retention and click numbers; click an ad for all of it.
+      { slug: "creative-performance", label: "Creative", icon: Clapperboard, enabled: true, group: "Reporting" },
       { slug: "funnel", label: "Funnel", icon: Filter, enabled: true, group: "Reporting" },
       { slug: "mmm", label: "Media Mix Model", icon: ChartNoAxesCombined, enabled: true, group: "Reporting" },
       // Facebook-only (2026-08-04) — Meta-attributed purchase counts by age/

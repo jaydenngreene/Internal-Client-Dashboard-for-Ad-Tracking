@@ -39,6 +39,8 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/attribution-model': 'client',
   '/clients/:id/niche': 'client',
   '/clients/:id/margin': 'client',
+  '/clients/:id/creative-performance': 'client',
+  '/clients/:id/creative-performance/ads/:adId': 'client',
   '/clients/:id/share-link': 'client',
   '/clients/:id/utm-mismatches': 'client',
   '/clients/:id/budget-target': 'client',

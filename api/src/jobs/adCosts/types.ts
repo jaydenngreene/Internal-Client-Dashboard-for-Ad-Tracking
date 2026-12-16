@@ -27,6 +27,13 @@ export interface AdCostRow {
   video_p50_watched?: number | null
   video_p75_watched?: number | null
   video_p100_watched?: number | null
+  // Creative performance tab (2026-12-15): ThruPlays, 95%, Meta's average
+  // seconds watched per play (that day), outbound clicks, video length.
+  video_thruplays?: number | null
+  video_p95_watched?: number | null
+  video_avg_watch_sec?: number | null
+  outbound_clicks?: number | null
+  creative_video_length_sec?: number | null
   // Impressions/reach, as Meta's Insights API reports it directly (Phase 1
   // creative-fatigue guardrails, 2026-07-27) — same Facebook-only-for-now
   // disclosure as the fields above.

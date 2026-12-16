@@ -29,6 +29,7 @@ import { slackInteractionRoutes } from './routes/slackInteractions'
 import { slackEventRoutes } from './routes/slackEvents'
 import { slackCommandRoutes } from './routes/slackCommands'
 import { campaignDetailRoutes } from './routes/campaignDetail'
+import { creativePerformanceRoutes } from './routes/creativePerformance'
 import { dniRoutes } from './routes/dni'
 import { callRoutes } from './routes/calls'
 import { shopifyAppRoutes } from './routes/shopifyApp'
@@ -239,6 +240,7 @@ app.register(
     instance.register(clientRoutes)
     instance.register(reportRoutes)
     instance.register(campaignDetailRoutes)
+    instance.register(creativePerformanceRoutes)
     instance.register(callRoutes)
     instance.register(remarketingRoutes)
     instance.register(pauseCandidateRoutes)

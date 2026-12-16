@@ -129,6 +129,8 @@ export async function savePreviewRedo(clientId: string, rebuildId: string, body:
   const next: Rebuild = {
     image_url: image, angle: body.angle!.trim(), primary_text: body.primary_text!.trim(), ad_headline: body.ad_headline!.trim(),
     ad_description: body.ad_description!.trim(), landing_url: body.landing_url!.trim(),
+    // Step 4c: a redo keeps following the competitor's format; keep the old line if none is sent.
+    ...(body.format_match?.trim() || r.rebuild.format_match ? { format_match: body.format_match?.trim() || r.rebuild.format_match } : {}),
   }
   const earlier = { rebuild: r.rebuild, note: r.feedback ?? '', asked_by: r.decided_by, asked_at: new Date().toISOString() }
   const { rows } = await db.query<{ id: string }>(

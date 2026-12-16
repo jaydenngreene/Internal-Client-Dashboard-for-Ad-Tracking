@@ -32,11 +32,17 @@ import { adIdOf, checkPost, daysBetween, recordDropped, decodeCompetitor, decode
 
 const competitor = (o: Record<string, unknown> = {}) => ({
   brand: 'Legendary Rootz', ad_library_url: 'https://www.facebook.com/ads/library/?id=1439427834370552', image_url: 'https://scontent.xx.fbcdn.net/v/t39/a.jpg',
-  days_running: 120, copies: 3, primary_text: 'Wear the story.', headline: 'Heritage tees', why: 'Running 4 months with 3 copies.', ...o,
+  days_running: 120, copies: 3, primary_text: 'Wear the story.', headline: 'Heritage tees', why: 'Running 4 months with 3 copies.',
+  format: {
+    type: 'Legend portrait static', hook: 'A famous face and one bold quote', layout: 'Full-bleed photo, quote top left, product bottom right',
+    visual_style: 'Black and white photo, gold serif type', cta: 'Shop Now button, no CTA on the image', why_it_works: 'Pride and recognition before the product shows',
+  },
+  ...o,
 })
 const rebuild = (o: Record<string, unknown> = {}) => ({
   image_url: 'https://cdn.higgsfield.ai/out/b.png', angle: 'Same legend-first layout', primary_text: 'He shook up the world.', ad_headline: 'The Ali Tee',
-  ad_description: 'Black-owned', landing_url: 'https://dwappeal.com/products/ali', ...o,
+  ad_description: 'Black-owned', landing_url: 'https://dwappeal.com/products/ali',
+  format_match: 'Same legend portrait and quote layout, with our Ali tee in the corner', ...o,
 })
 const post = (o: Record<string, unknown> = {}) => ({ week_of: '2026-12-14', ideas: [{ competitor: competitor(), rebuilds: [rebuild()] }], videos: [], ...o }) as any
 
@@ -77,6 +83,21 @@ describe('checkPost', () => {
     expect(e).toContain('Idea 1 rebuild 1: ad_headline required.')
     expect(e).toContain("Idea 1 rebuild 1: landing_url must be the client's https product or collection page.")
   })
+  it("needs the competitor's format broken down, and each rebuild to say how it follows it (Step 4c)", () => {
+    const e = checkPost(post({ ideas: [{ competitor: competitor({ format: { type: 'Meme', hook: '', layout: 'x'.repeat(501) } }), rebuilds: [rebuild({ format_match: '' })] }] }))
+    expect(e).toContain('Idea 1 competitor: format.hook required.')
+    expect(e).toContain('Idea 1 competitor: format.layout is over 500 characters.')
+    expect(e).toContain('Idea 1 competitor: format.visual_style required.')
+    expect(e).toContain("Idea 1 rebuild 1: format_match required (how it follows the competitor's format).")
+    expect(checkPost(post({ ideas: [{ competitor: competitor({ format: undefined }), rebuilds: [rebuild()] }] }))).toContain(
+      'Idea 1 competitor: format required (type, hook, layout, visual_style, cta, why_it_works).'
+    )
+  })
+  it("checks a video's format only when one is sent", () => {
+    const video = { brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=12345', start_date: '2026-09-01', copies: 1, primary_text: 'x', headline: '' }
+    expect(checkPost(post({ ideas: [], videos: [video] }), '2026-12-13')).toEqual([])
+    expect(checkPost(post({ ideas: [], videos: [{ ...video, format: { type: 'UGC' } }] }), '2026-12-13')).toContain('Video 1: format.hook required.')
+  })
   it('counts days running from start_date in ET, overriding the agent', () => {
     const p = post({ ideas: [{ competitor: competitor({ start_date: '2026-06-22', days_running: 194 }), rebuilds: [rebuild()] }] })
     expect(checkPost(p, '2026-12-13')).toEqual([])
@@ -107,6 +128,21 @@ describe('checkPost', () => {
 })
 
 describe('the post', () => {
+  it("shows the competitor's format and how our version follows it (Step 4c)", () => {
+    const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], 18) as any[]
+    const format = blocks.find((b) => b.type === 'section' && b.text.text.includes('*Format:*')).text.text
+    expect(format).toContain(':triangular_ruler: *Format:* Legend portrait static')
+    for (const part of ['*Hook:* A famous face', '*Layout:* Full-bleed photo', '*Style:* Black and white', '*CTA:* Shop Now', '*Why it works:* Pride']) expect(format).toContain(part)
+    expect(JSON.stringify(blocks)).toContain('*Follows the format:* Same legend portrait and quote layout')
+    // Older rebuilds saved before Step 4c still post, just without the format lines.
+    const old = ideaBlocks(CLIENT, 1, competitor({ format: undefined }), [{ ...rebuild({ format_match: undefined }), id: REBUILD }], 18) as any[]
+    expect(JSON.stringify(old)).not.toContain('Format:')
+  })
+  it("shows a video's format when the agent sent one", () => {
+    const v = { brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=1', days_running: 40, copies: 1, primary_text: 'x', headline: '' }
+    expect(JSON.stringify(videoBlocks([{ ...v, format: competitor().format }]))).toContain('*Format:* Legend portrait static')
+    expect(JSON.stringify(videoBlocks([v]))).not.toContain('Format:')
+  })
   it('shows the competitor ad, our version and a Test this button with the cost', () => {
     const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], 18) as any[]
     expect(blocks[0].text.text).toContain('*1. Legendary Rootz* · running 4 months · 3 copies')
@@ -158,6 +194,9 @@ describe('pressing Test this', () => {
     const source = JSON.parse(insert.params[5] as string)
     expect(source).toMatchObject({ kind: 'competitor', audience: 'COLD', primary_text: 'He shook up the world.', image_url: 'https://cdn.higgsfield.ai/out/b.png' })
     expect(source.competitor.ad_library_url).toContain('ads/library')
+    // Step 4c: the agent builds the real ad on the competitor's format.
+    expect(source.competitor.format.type).toBe('Legend portrait static')
+    expect(source.competitor.format_match).toContain('legend portrait')
   })
   it('marks the rebuild as testing, keeping any note', async () => {
     await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1')

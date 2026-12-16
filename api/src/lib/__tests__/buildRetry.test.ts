@@ -4,10 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // that Try again never makes an ad twice.
 const q = vi.hoisted(() => vi.fn())
 vi.mock('../../db', () => ({ db: { query: q } }))
+// The funding guard (2026-12-16): funded unless a test says otherwise.
+const fundingCheck = vi.hoisted(() => vi.fn())
+vi.mock('../creativeTesting/funding', async (orig) => ({
+  ...(await orig<typeof import('../creativeTesting/funding')>()),
+  checkFunding: (...a: unknown[]) => fundingCheck(...a),
+  testTargetCpa: async () => 30,
+}))
 
 import { buildAdset, failureBlocks, failureLines, pausedForTracking, rateLimitWait, retryBuild, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 import { checkBuildSetup } from '../creativeTesting/setupCheck'
-import { approvalBlocks, ApprovalAdset, decidedMessage } from '../creativeTesting/slackApproval'
+import { applyDecision, approvalBlocks, ApprovalAdset, decidedMessage } from '../creativeTesting/slackApproval'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 const ad = (n: number) => ({
@@ -40,6 +47,8 @@ beforeEach(() => {
   posts = []
   adTags = STANDARD_URL_TAGS
   fail = null
+  fundingCheck.mockReset()
+  fundingCheck.mockResolvedValue({ ok: true, note: 'Funded.' })
 
   q.mockReset()
   q.mockImplementation(async (sql: string, p: unknown[] = []) => {
@@ -205,6 +214,59 @@ describe('Try again', () => {
       expect(JSON.stringify(await retryBuild(ID))).toContain(text)
     }
     expect(posts).toEqual([])
+  })
+})
+
+describe('funding guard (2026-12-16)', () => {
+  const refusal = {
+    ok: false, reason: 'no_headroom', message: 'Not built: this ad set needs $12.00/day and only $0.00/day is free.', targetCpa: 30,
+    headroom: { known: true, message: null, monthlyBudget: 3000, spentMtd: 1500, runRateDaily: 110, daysLeft: 15, projectedMonth: 3150, remaining: -150, headroomDaily: -10, pacing: 'over' },
+    plan: {
+      needed: { ads: 2, perDay: 18, days: 7, total: 126 }, steps: [{ kind: 'shift', id: '120001', name: 'Loser', amountDaily: 30, move: 'pause', fromDaily: 30, toDaily: 0, cpa: 60, loser: true }],
+      coveredDaily: 18, gapDaily: 0, fullyFunded: true, fundedNow: false, canLaunch: false, options: ['raise_monthly_budget'], fewerAds: null, longerTestDays: null,
+    },
+  }
+
+  it('never makes an unfunded ad set: no Meta ad set, and the funding card instead of the hand-upload post', async () => {
+    fundingCheck.mockResolvedValue(refusal)
+    const r = await retryBuild(ID)
+    expect(fundingCheck).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'c', ads: 2, targetCpa: 30, adsetDaily: 12 }))
+    expect(posts.filter((p) => p.path === 'act_1/adsets' || p.path === 'act_1/ads')).toEqual([])
+    expect(adset.status).toBe('failed')
+    const body = JSON.stringify(r)
+    expect(body).toContain("isn't funded")
+    expect(body).toContain('Move $30.00/day from Loser (CPA $60.00 vs $30.00 target) and build')
+    expect(body).toContain('Try again')
+    expect(body).not.toContain('upload by hand')
+  })
+
+  it('Approve is refused when unfunded: not approved, and the card comes back with the Approve choices on its buttons', async () => {
+    adset.status = 'pending_approval'
+    fundingCheck.mockResolvedValue(refusal)
+    const r = await applyDecision({ kind: 'approve', adsetId: ID, budgetMultiplier: 1.5, launchDate: null, landing: 'product', note: '' }, 'U1')
+    expect(fundingCheck).toHaveBeenCalledWith(expect.objectContaining({ ads: 2, adsetDaily: 18 }))
+    expect(r.ok).toBe(false)
+    expect(adset.status).toBe('pending_approval')
+    expect(q.mock.calls.some(([sql]) => String(sql).includes("SET status = 'approved'"))).toBe(false)
+    const blocks = !r.ok && 'blocks' in r ? JSON.stringify(r.blocks) : ''
+    expect(blocks).toContain('Move $30.00/day from Loser')
+    expect(blocks).toContain('\\"m\\":1.5')
+  })
+
+  it('a funded build goes ahead as before', async () => {
+    const r = await buildAdset(ID, { from: 'failed', announce: false })
+    expect(r.status).toBe('live')
+    expect(fundingCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('an ad set already in Meta (a retry) is not checked again: only new ad sets are guarded', async () => {
+    const real = q.getMockImplementation()!
+    q.mockImplementation(async (sql: string, p: unknown[] = []) =>
+      sql.includes('SELECT meta_adset_id, meta_campaign_id') ? { rows: [{ meta_adset_id: 'as_1', meta_campaign_id: 'cp_1' }], rowCount: 1 } : real(sql, p)
+    )
+    fundingCheck.mockResolvedValue(refusal)
+    await buildAdset(ID, { from: 'failed', announce: false })
+    expect(fundingCheck).not.toHaveBeenCalled()
   })
 })
 

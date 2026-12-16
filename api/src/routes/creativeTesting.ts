@@ -94,9 +94,9 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const daily = req.query.daily ? num(req.query.daily, 0, 1e5) : null
     const cpa = req.query.cpa ? num(req.query.cpa, 0.5, 10000) : null
     if (daily === 'bad' || cpa === 'bad') return reply.code(400).send({ error: 'daily and cpa must be numbers' })
-    const over = { ...s, cold_test_budget: daily === null ? null : Math.round(daily * DAYS_PER_MONTH * 100) / 100, cold_target_cpa: cpa ?? s.cold_target_cpa }
-    const standard = await getPlan(id, { ...over, test_mode: 'standard' }, 'COLD')
-    const volume = await getPlan(id, { ...over, test_mode: 'volume' }, 'COLD')
+    const over = { ...s, cold_test_budget: daily === null ? null : Math.round(daily * DAYS_PER_MONTH * 100) / 100 }
+    const standard = await getPlan(id, { ...over, test_mode: 'standard' }, 'COLD', { previewCpa: cpa })
+    const volume = await getPlan(id, { ...over, test_mode: 'volume' }, 'COLD', { previewCpa: cpa })
     const { rows } = await db.query<{ d3: string }>(
       `SELECT COALESCE(SUM(spend) FILTER (WHERE date >= CURRENT_DATE - 3), 0) / 3 AS d3
        FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND date < CURRENT_DATE`,

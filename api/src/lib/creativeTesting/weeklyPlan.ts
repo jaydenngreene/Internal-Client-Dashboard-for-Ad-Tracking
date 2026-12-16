@@ -239,12 +239,13 @@ function itemText(r: PlanItemRow, slots: number): string {
   return cut(lines.join('\n'), 2900)
 }
 
-export function planBlocks(clientName: string, week: string, items: PlanItemRow[], slots: number, inspiration: InspirationLink[] = []): unknown[] {
+export function planBlocks(clientName: string, week: string, items: PlanItemRow[], slots: number, inspiration: InspirationLink[] = [], fundingLine: string | null = null): unknown[] {
   const open = items.filter((r) => r.status === 'proposed')
   const blocks: unknown[] = [
     { type: 'header', text: { type: 'plain_text', text: cut(`Weekly creative plan · ${clientName} · week of ${week}`, 150) } },
     { type: 'context', elements: [{ type: 'mrkdwn', text: `${slots} slot${slots === 1 ? '' : 's'} this week. Ranks 1 to ${slots} get built Thursday once approved; the rest are extras you can swap in. Nothing is built until a creative strategist approves it.` }] },
   ]
+  if (fundingLine) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: cut(fundingLine, 2900) }] })
   const extras = items.filter((r) => r.rank > slots && r.status === 'proposed')
   for (const r of items) {
     blocks.push({ type: 'divider' })
@@ -287,21 +288,21 @@ export function planBlocks(clientName: string, week: string, items: PlanItemRow[
 
 const tag = (text: string) => [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }] }]
 
-export function planMessage(clientName: string, week: string, items: PlanItemRow[], slots: number, inspiration: InspirationLink[] = []) {
+export function planMessage(clientName: string, week: string, items: PlanItemRow[], slots: number, inspiration: InspirationLink[] = [], fundingLine: string | null = null) {
   return {
     unfurl_links: false,
     unfurl_media: false,
     text: `Weekly creative plan · ${clientName} · week of ${week}`,
-    blocks: planBlocks(clientName, week, items, slots, inspiration),
+    blocks: planBlocks(clientName, week, items, slots, inspiration, fundingLine),
     attachments: tag('Weekly creative plan · creative strategists and account leads decide'),
   }
 }
 
-export async function postPlan(clientId: string, week: string, slots: number, inspiration: InspirationLink[] = []): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function postPlan(clientId: string, week: string, slots: number, inspiration: InspirationLink[] = [], fundingLine: string | null = null): Promise<{ ok: true } | { ok: false; error: string }> {
   const [{ teamUrl }, { rows }] = await Promise.all([getSlackConfig(clientId), db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])])
   if (!teamUrl) return { ok: false, error: 'No team Slack channel set for this client' }
   const items = await loadPlan(clientId, week)
-  const res = await slackSend(teamUrl, planMessage(rows[0]?.name ?? 'Client', week, items, slots, inspiration))
+  const res = await slackSend(teamUrl, planMessage(rows[0]?.name ?? 'Client', week, items, slots, inspiration, fundingLine))
   return res.ok ? { ok: true } : { ok: false, error: (await res.text().catch(() => '')) || `HTTP ${res.status}` }
 }
 

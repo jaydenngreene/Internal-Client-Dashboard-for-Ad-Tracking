@@ -130,6 +130,16 @@ export interface ShiftSource {
   isWinner: boolean
   /** Hours since its last budget change (null = none on record). */
   hoursSinceChange: number | null
+  /** In Learning today (rulebook verdict): never a source. */
+  learning?: boolean
+  /**
+   * Today's rulebook verdict when it is a loser (2026-12-16). turn_off and
+   * pause give the whole daily budget (the object is paused); cut gives its
+   * cut amount (daily minus cutTo).
+   */
+  loser?: { action: 'turn_off' | 'pause' | 'cut'; cutTo: number | null } | null
+  /** Its CPA on the verdict's window (null = no sales), for the order and the card. */
+  cpa?: number | null
 }
 
 export interface FundingStep {
@@ -137,6 +147,28 @@ export interface FundingStep {
   id?: string
   name?: string
   amountDaily: number
+  /** Shifts only: what pressing the button does in Meta. */
+  move?: 'pause' | 'cut'
+  /** Shifts only: the source's daily budget now and after the move. */
+  fromDaily?: number
+  toDaily?: number
+  cpa?: number | null
+  loser?: boolean
+}
+
+/** Shift order (2026-12-16): losers first, worst CPA vs target first (no sales = worst), then the rest by size. */
+export function orderShiftSources(sources: ShiftSource[], targetCpa: number): ShiftSource[] {
+  const ratio = (s: ShiftSource) => (s.cpa === null || s.cpa === undefined ? Infinity : s.cpa / targetCpa)
+  const losers = sources.filter((s) => s.loser).sort((a, b) => ratio(b) - ratio(a) || b.daily - a.daily)
+  const rest = sources.filter((s) => !s.loser).sort((a, b) => b.daily - a.daily)
+  return [...losers, ...rest]
+}
+
+/** What one source can give per day: a turn_off/pause loser all of it, a cut loser its cut, anyone else 20%. */
+export function shiftAmount(src: ShiftSource, s: BudgetSettings = RULE_DEFAULTS): { amount: number; move: 'pause' | 'cut' } {
+  if (src.loser?.action === 'turn_off' || src.loser?.action === 'pause') return { amount: round2(src.daily), move: 'pause' }
+  if (src.loser?.action === 'cut' && src.loser.cutTo !== null && src.loser.cutTo < src.daily) return { amount: round2(src.daily - src.loser.cutTo), move: 'cut' }
+  return { amount: round2(src.daily * s.maxChangePct), move: 'cut' }
 }
 
 export type FundingOption = 'approve' | 'add_budget_instead' | 'raise_monthly_budget' | 'fewer_ads' | 'longer_test' | 'dismiss'
@@ -149,7 +181,12 @@ export interface FundingPlan {
   /** The added budget the plan still needs (0 when fully funded). */
   gapDaily: number
   fullyFunded: boolean
-  /** Never launch underfunded. */
+  /**
+   * Headroom plus money already freed covers it (2026-12-16). Shifts only
+   * count once a person has moved the money, so this is what a build needs.
+   */
+  fundedNow: boolean
+  /** Never launch underfunded: same as fundedNow. */
   canLaunch: boolean
   options: FundingOption[]
   /** Gap options: the most ads the covered money tests (at least 2), or null. */
@@ -167,13 +204,16 @@ export interface FundingInputs {
   freed: Array<{ id: string; name: string; daily: number }>
   shiftSources: ShiftSource[]
   settings?: BudgetSettings
+  /** Per day to cover when more than the rule's minimum (the ad set's own daily budget). */
+  requiredDaily?: number | null
 }
 
 /** The funding plan for a new ad set (also used by the weekly plan's check). */
 export function fundingPlan(i: FundingInputs): FundingPlan {
   const s = i.settings ?? RULE_DEFAULTS
   const needed = neededForNewAdset(i.ads, i.targetCpa, s)
-  let left = needed.perDay
+  const required = Math.max(needed.perDay, i.requiredDaily ?? 0)
+  let left = required
   const steps: FundingStep[] = []
   const take = (step: Omit<FundingStep, 'amountDaily'>, available: number) => {
     if (left <= 0.005 || available <= 0) return
@@ -183,12 +223,19 @@ export function fundingPlan(i: FundingInputs): FundingPlan {
   }
   take({ kind: 'headroom' }, Math.max(0, i.headroomDaily ?? 0))
   for (const f of i.freed) take({ kind: 'freed', id: f.id, name: f.name }, f.daily)
-  for (const src of [...i.shiftSources].sort((a, b) => b.daily - a.daily)) {
-    if (src.isWinner) continue
+  const fundedNow = left <= 0.005
+  for (const src of orderShiftSources(i.shiftSources, i.targetCpa)) {
+    if (src.isWinner || src.learning) continue
     if (src.hoursSinceChange !== null && src.hoursSinceChange < s.cooldownHours) continue
-    take({ kind: 'shift', id: src.id, name: src.name }, round2(src.daily * s.maxChangePct))
+    if (left <= 0.005) break
+    const { amount, move } = shiftAmount(src, s)
+    if (amount <= 0) continue
+    // A pause moves the whole budget; a cut moves only what's still needed.
+    const moved = move === 'pause' ? amount : round2(Math.min(left, amount))
+    steps.push({ kind: 'shift', id: src.id, name: src.name, amountDaily: moved, move, fromDaily: round2(src.daily), toDaily: move === 'pause' ? 0 : round2(src.daily - moved), cpa: src.cpa ?? null, loser: !!src.loser })
+    left = round2(Math.max(0, left - moved))
   }
-  const covered = round2(needed.perDay - left)
+  const covered = round2(required - left)
   const gap = left
   if (gap > 0.005) steps.push({ kind: 'add_budget', amountDaily: gap })
   const fullyFunded = gap <= 0.005
@@ -197,7 +244,7 @@ export function fundingPlan(i: FundingInputs): FundingPlan {
   let longerTestDays: number | null = null
   if (!fullyFunded) {
     for (let n = i.ads - 1; n >= s.minAdsPerAdset; n--) {
-      if (neededForNewAdset(n, i.targetCpa, s).perDay <= covered + 0.005) {
+      if (Math.max(neededForNewAdset(n, i.targetCpa, s).perDay, i.requiredDaily ?? 0) <= covered + 0.005) {
         fewerAds = n
         break
       }
@@ -213,7 +260,8 @@ export function fundingPlan(i: FundingInputs): FundingPlan {
     coveredDaily: covered,
     gapDaily: fullyFunded ? 0 : gap,
     fullyFunded,
-    canLaunch: fullyFunded,
+    fundedNow,
+    canLaunch: fundedNow,
     options: fullyFunded ? ['approve', 'add_budget_instead'] : ['raise_monthly_budget', 'fewer_ads', 'longer_test', 'dismiss'],
     fewerAds,
     longerTestDays,

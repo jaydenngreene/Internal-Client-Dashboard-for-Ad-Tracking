@@ -1,8 +1,9 @@
 import { slackSend } from '../slackPost'
+import { checkFunding, fundingText, testTargetCpa } from './funding'
+import { etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
-import { todayIn } from '../recommendations/performance'
 import { nextAngleStatus, TEST_DAYS } from './decisions'
 import { BuildContext, buildContext, cleanLandingUrl, MetaError, metaGraph, verifyAd } from './metaBuilder'
 import { scaleCampaignName, winnerAdsetName } from './naming'
@@ -61,8 +62,7 @@ export interface JudgeSummary {
 /** Judge one client's live test ads and record the results. */
 export async function judgeClient(clientId: string, todayOverride?: string): Promise<JudgeSummary> {
   const out: JudgeSummary = { clientId, watch: [], killed: [], unread: [], winners: [], ended: [], revived: [], angles: [], errors: [] }
-  const { rows: cr } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [clientId])
-  const today = todayOverride ?? todayIn(cr[0]?.timezone ?? 'America/New_York')
+  const today = todayOverride ?? etToday()
   const s = await getSettings(clientId)
   const cold = await getPlan(clientId, s, 'COLD')
   const rt = s.rt_enabled ? await getPlan(clientId, s, 'RT') : null
@@ -322,6 +322,9 @@ async function ensureScaleCampaign(clientId: string, ctx: BuildContext, startBud
     if (c && !['DELETED', 'ARCHIVED'].includes(c.effective_status)) return r.scale_cold_campaign_id
   }
   const budget = r.scale_daily_budget ? Number(r.scale_daily_budget) : startBudget
+  // A new SCALE campaign is new daily spend: never make it underfunded (2026-12-16).
+  const fund = await checkFunding({ clientId, ads: 1, targetCpa: await testTargetCpa(clientId, 'COLD'), adsetDaily: budget })
+  if (!fund.ok) throw new MetaError(`there is no SCALE campaign yet and a new one isn't funded. ${fundingText(fund)}`, null, false)
   const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget, ctx.metaEvent))
   await db.query(`UPDATE creative_settings SET scale_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, made.id])
   return String(made.id)
@@ -381,7 +384,7 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
   }
   try {
     const ctx = await buildContext(w.client_id)
-    const today = todayIn('America/New_York')
+    const today = etToday()
     if (original) {
       const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {
         name: w.concept_id, adset_id: original.id, creative: { creative_id: w.meta_creative_id }, status: 'ACTIVE',

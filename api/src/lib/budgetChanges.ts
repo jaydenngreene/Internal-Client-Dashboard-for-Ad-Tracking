@@ -47,6 +47,8 @@ export async function kadoActor(userId: string | null | undefined): Promise<Acto
 export async function recordBudgetChange(c: {
   clientId: string; platform: string; objectId: string; beforeDaily: number | null; afterDaily: number | null; by: Actor
   objectName?: string | null; level?: 'adset' | 'campaign'; note?: string | null
+  /** False = no 3-day cut follow-up (a pause to fund a new ad set is not a cut to re-check). */
+  followup?: boolean
 }): Promise<string | null> {
   const { rows } = await db
     .query<{ id: string }>(
@@ -62,7 +64,7 @@ export async function recordBudgetChange(c: {
     clientId: c.clientId, action: 'budget', level: c.level, objectId: c.objectId, objectName: c.objectName ?? null,
     before: c.beforeDaily, after: c.afterDaily, by: c.by, note: c.note ?? null,
   })
-  if (c.beforeDaily !== null && c.afterDaily !== null && c.afterDaily < c.beforeDaily) {
+  if (c.followup !== false && c.beforeDaily !== null && c.afterDaily !== null && c.afterDaily < c.beforeDaily) {
     await scheduleCutFollowup({
       clientId: c.clientId, platform: c.platform, objectId: c.objectId, objectName: c.objectName ?? null, level: c.level ?? 'adset',
       budgetChangeId: id, beforeDaily: c.beforeDaily, afterDaily: c.afterDaily,

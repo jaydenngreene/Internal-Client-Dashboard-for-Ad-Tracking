@@ -59,7 +59,7 @@ describe('funding a new ad set', () => {
     expect(p.steps).toEqual([
       { kind: 'headroom', amountDaily: 5 },
       { kind: 'freed', id: 'p1', name: 'Paused_Set', amountDaily: 4 },
-      { kind: 'shift', id: 's', name: 'Steady_Set', amountDaily: 5 },
+      { kind: 'shift', id: 's', name: 'Steady_Set', amountDaily: 5, move: 'cut', fromDaily: 25, toDaily: 20, cpa: null, loser: false },
       { kind: 'add_budget', amountDaily: 8 },
     ])
     expect(p.fullyFunded).toBe(false)
@@ -68,6 +68,49 @@ describe('funding a new ad set', () => {
     expect(p.coveredDaily).toBe(14)
     expect(p.fewerAds).toBeNull() // 2 ads need $15/day, only $14 covered
   })
+  it('shifts never count as funded until someone moves the money (2026-12-16)', () => {
+    const p = fundingPlan({
+      ads: 3, targetCpa: 25, headroomDaily: 0, freed: [],
+      shiftSources: [{ id: 'big', name: 'Big_Set', daily: 500, isWinner: false, hoursSinceChange: null }],
+    })
+    expect(p.fullyFunded).toBe(true) // the plan covers it on paper
+    expect(p.fundedNow).toBe(false)
+    expect(p.canLaunch).toBe(false)
+    const now = fundingPlan({ ads: 3, targetCpa: 25, headroomDaily: 10, freed: [{ id: 'f', name: 'Cut_Today', daily: 12 }], shiftSources: [] })
+    expect(now).toMatchObject({ fundedNow: true, canLaunch: true })
+  })
+
+  it('losers first, worst CPA vs target first (no sales = worst), then the rest by size; never winners, Learning or cooldown', () => {
+    const p = fundingPlan({
+      ads: 10, targetCpa: 25, headroomDaily: 0, freed: [],
+      shiftSources: [
+        { id: 'big', name: 'Big_Ok', daily: 400, isWinner: false, hoursSinceChange: null },
+        { id: 'cut1', name: 'Cut_1.5x', daily: 100, isWinner: false, hoursSinceChange: null, loser: { action: 'cut', cutTo: 80 }, cpa: 37.5 },
+        { id: 'off', name: 'Off_No_Sales', daily: 10, isWinner: false, hoursSinceChange: null, loser: { action: 'turn_off', cutTo: null }, cpa: null },
+        { id: 'pause2x', name: 'Pause_2x', daily: 30, isWinner: false, hoursSinceChange: null, loser: { action: 'pause', cutTo: null }, cpa: 50 },
+        { id: 'win', name: 'Winner', daily: 900, isWinner: true, hoursSinceChange: null },
+        { id: 'learn', name: 'Learning', daily: 900, isWinner: false, hoursSinceChange: null, learning: true },
+        { id: 'cool', name: 'Cooling', daily: 900, isWinner: false, hoursSinceChange: 30, loser: { action: 'pause', cutTo: null }, cpa: 99 },
+      ],
+    })
+    const shifts = p.steps.filter((x) => x.kind === 'shift')
+    expect(shifts.map((x) => x.id)).toEqual(['off', 'pause2x', 'cut1', 'big'])
+    // Amounts: a turn_off/pause loser gives its whole budget, a cut loser its cut, the rest 20%.
+    expect(shifts.map((x) => [x.amountDaily, x.move, x.toDaily])).toEqual([
+      [10, 'pause', 0],
+      [30, 'pause', 0],
+      [20, 'cut', 80],
+      [12, 'cut', 388], // 10 ads x 2 x $25 / 7 = $72/day: 72 - 10 - 30 - 20 = 12 left, under its $80 (20%)
+    ])
+    expect(p.fundedNow).toBe(false)
+  })
+
+  it('requiredDaily: the ad set\'s own budget when it is more than the rule minimum', () => {
+    const p = fundingPlan({ ads: 3, targetCpa: 25, headroomDaily: 30, freed: [], shiftSources: [], requiredDaily: 40 })
+    expect(p.needed.perDay).toBe(22)
+    expect(p).toMatchObject({ coveredDaily: 30, gapDaily: 10, fundedNow: false })
+  })
+
   it('fully funded: one Approve plus "Add budget instead"', () => {
     const p = fundingPlan({ ads: 3, targetCpa: 25, headroomDaily: 50, freed: [], shiftSources: [] })
     expect(p).toMatchObject({ fullyFunded: true, canLaunch: true, gapDaily: 0, options: ['approve', 'add_budget_instead'] })

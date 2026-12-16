@@ -1,13 +1,13 @@
 import { listScanRuns, runScans, saveScan, ScanInput, SCAN_BODY_LIMIT } from '../lib/creativeTesting/competitorScans'
+import { checkFunding, weeklyFundingLine } from '../lib/creativeTesting/funding'
 import { FastifyInstance } from 'fastify'
 import { db } from '../db'
-import { todayIn } from '../lib/recommendations/performance'
+import { etToday } from '../lib/metrics/etDate'
 import {
   AngleInput, BatchAdInput, BatchInput, checkBatch, checkRedo, getPlan, getSettings, judgeAll, listAngles, listConcepts, testingContext, listRedosOwed, RedoInput,
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
 } from '../lib/creativeTesting/store'
 
-import { etToday } from '../lib/metrics/etDate'
 import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, savePlan, strategistMemory } from '../lib/creativeTesting/weeklyPlan'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -36,7 +36,7 @@ import sharp from 'sharp'
 
 export async function creativeAgentRoutes(app: FastifyInstance) {
   const clientExists = async (id: string) => {
-    const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
+    const { rows } = await db.query<{ id: string }>(`SELECT id FROM clients WHERE id = $1`, [id])
     return rows[0] ?? null
   }
 
@@ -64,7 +64,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
         COLD: { targetCpa: cold.inputs.targetCpa, targetRoas: settings.target_roas, mode: settings.test_mode },
         RT: { targetCpa: rt?.inputs.targetCpa ?? null, targetRoas: settings.target_roas, mode: settings.test_mode },
       },
-      todayIn(client.timezone),
+      etToday(),
       await testingContext(id)
     )
     const { rows: adsets } = await db.query(
@@ -161,11 +161,20 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     const errors = checkPlan(req.body, ctx)
     if (!errors.length && (await planExists(id, req.body.week_of))) errors.push(`A plan for week ${req.body.week_of} is already posted. Decide on it in Slack; it can't be posted twice.`)
     if (errors.length) return reply.code(422).send({ errors, slots, max: maxConcepts(slots) })
-    if (req.query.dryRun === '1') return reply.send({ ok: true, dryRun: true, slots, max: maxConcepts(slots) })
+    // Can this week's slots be funded? Checked before posting; the plan posts either way with the answer on it.
+    const perAdset = cold.plan?.adsetDailyBudget ?? null
+    const fund = await checkFunding({
+      clientId: id,
+      ads: slots * (cold.plan?.weekly?.adsPerAdset ?? 1),
+      targetCpa: cold.inputs.targetCpa,
+      adsetDaily: perAdset === null ? null : Math.round(perAdset * slots * 100) / 100,
+    })
+    const funding = { funded: fund.ok, line: weeklyFundingLine(fund, slots, perAdset) }
+    if (req.query.dryRun === '1') return reply.send({ ok: true, dryRun: true, slots, max: maxConcepts(slots), funding })
     const ids = await savePlan(id, req.body, ctx)
-    const posted = await postPlan(id, req.body.week_of, slots, req.body.inspiration ?? [])
+    const posted = await postPlan(id, req.body.week_of, slots, req.body.inspiration ?? [], funding.line)
     if (!posted.ok) return reply.code(502).send({ errors: [`Saved ${ids.length} plan items, but the Slack post failed: ${posted.error}`], ids })
-    return reply.send({ ok: true, ids, slots })
+    return reply.send({ ok: true, ids, slots, funding })
   })
 
   // Add proof to an angle already in the bank (a review quote, a Kado number,

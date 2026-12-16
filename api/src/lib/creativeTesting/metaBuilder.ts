@@ -1,10 +1,11 @@
 import { slackSend } from '../slackPost'
+import { checkFunding, fundingBlocks, testTargetCpa, type FundingCheck } from './funding'
+import { addDays as addEtDays, etToday } from '../metrics/etDate'
 import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
 import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from './businessType'
 import { addTodo, openTodoBlock, setTodoStatus, StoredTodo } from '../briefTodos'
-import { todayIn } from '../recommendations/performance'
 import { checkBuildSetup, gapLines } from './setupCheck'
 import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
@@ -361,6 +362,8 @@ export interface BuildResult {
   status: 'live' | 'failed' | 'skipped'
   built: string[]
   failed: { conceptId: string | null; error: string }[]
+  /** Set when Kado refused to make the ad set because it isn't funded (2026-12-16). */
+  funding?: Extract<FundingCheck, { ok: false }>
 }
 
 /** A build cut off partway (a deploy) is picked up again after this long. */
@@ -409,6 +412,7 @@ async function buildNow(adsetId: string, again?: BuildAgain): Promise<BuildResul
 
   let ctx: BuildContext | null = null
   let metaAdsetId: string | null = null
+  let funding: BuildResult['funding']
   try {
     ctx = await withRetry(() => buildContext(clientId))
     if (a.version_kind !== 'catalog' && !ctx.instagramId) throw new MetaError('No Instagram account: set it in Creative testing settings.', null, false)
@@ -430,6 +434,12 @@ async function buildNow(adsetId: string, again?: BuildAgain): Promise<BuildResul
     }
     if (again) await moveLateLaunch(a, !!metaAdsetId)
     if (!metaAdsetId) {
+      // Never make an underfunded ad set (2026-12-16). Retries of one already in Meta skip this.
+      const fund = await checkFunding({ clientId, ads: a.ads.length, targetCpa: await testTargetCpa(clientId, a.audience), adsetDaily: a.daily_budget })
+      if (!fund.ok) {
+        funding = fund
+        throw new MetaError(fund.message, null, false)
+      }
       const campaignId = await ensureTestCampaign(clientId, ctx, a.audience === 'COLD' ? 'COLD' : 'RT')
       if (a.daily_budget === null) throw new MetaError('The ad set has no daily budget.', null, false)
       const c = ctx
@@ -516,7 +526,7 @@ async function buildNow(adsetId: string, again?: BuildAgain): Promise<BuildResul
     `UPDATE creative_adsets SET status = $2, error = $3, built_at = CASE WHEN $2 = 'live' THEN NOW() ELSE built_at END WHERE id = $1`,
     [adsetId, status, failed.length ? failed.map((f) => `${f.conceptId ?? 'ad set'}: ${f.error}`).join('\n').slice(0, 4000) : null]
   )
-  const result: BuildResult = { adsetId, status, built, failed }
+  const result: BuildResult = { adsetId, status, built, failed, ...(funding ? { funding } : {}) }
   if (status === 'live') await closeManualTodo(adsetId).catch((err) => console.error('[creative] closing the upload to-do failed', err))
   if (again && !again.announce) return result
   await postBuildResult(clientId, a, result, ctx?.urlTags ?? STANDARD_URL_TAGS).catch((err) => console.error('[creative] build post failed', err))
@@ -538,8 +548,8 @@ export function pausedForTracking(lastError: string | null | undefined, conceptI
 
 /** A retry after launch day: test days count from when the ads can really run. */
 async function moveLateLaunch(a: ApprovalAdset, adsetInMeta: boolean): Promise<void> {
-  const today = todayIn('America/New_York')
-  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10)
+  const today = etToday()
+  const tomorrow = addEtDays(today, 1)
   const launch = adsetInMeta ? today : tomorrow
   if (a.launch_date >= launch) return
   await db.query(`UPDATE creative_concepts SET launch_date = $2::date WHERE adset_id = $1 AND meta_ad_id IS NULL`, [a.id, launch])
@@ -686,7 +696,8 @@ export function failureBlocks(a: ApprovalAdset, r: BuildResult, urlTags: string,
 }
 
 async function failureMessage(clientId: string, a: ApprovalAdset, r: BuildResult, urlTags: string): Promise<Record<string, unknown>> {
-  const today = todayIn('America/New_York')
+  if (r.funding) return fundingFailure(a, r.funding)
+  const today = etToday()
   const n = r.failed.some((f) => f.conceptId === null) ? a.ads.length : r.failed.length
   const text = `Get ${a.name} into Meta (${n} ad${n === 1 ? '' : 's'}): do the fix in the red creative post and press Try again, or upload by hand and tick Done.`
   // One to-do per ad set, however many tries it takes.
@@ -701,6 +712,20 @@ async function failureMessage(clientId: string, a: ApprovalAdset, r: BuildResult
   const campaign = testCampaignName(a.audience === 'COLD' ? 'COLD' : 'RT', br[0]?.brand_code || a.client_name)
   const fallback = `Didn't post to Meta: ${a.name}`
   return { text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks: failureBlocks(a, r, urlTags, campaign, openTodoBlock(todo, today)) }] }
+}
+
+/** Not funded: the funding card plus Try again. No hand-upload backup, which would skip the check. */
+export function fundingFailure(a: ApprovalAdset, f: Extract<FundingCheck, { ok: false }>): Record<string, unknown> {
+  const fallback = `Not built, not funded: ${a.name}`
+  const blocks = [
+    ...fundingBlocks(a.name, f, { adsetId: a.id, decision: null }),
+    {
+      type: 'actions',
+      block_id: `${ACTION_PREFIX}_retry:${a.id}`,
+      elements: [{ type: 'button', action_id: `${ACTION_PREFIX}:retry:${a.id}`, value: a.id, text: { type: 'plain_text', text: 'Try again' } }],
+    },
+  ]
+  return { text: fallback, attachments: [{ color: SLACK_COLORS.urgent, fallback, blocks }] }
 }
 
 /** The same message without its images: Slack refuses a whole post over one it can't load. */

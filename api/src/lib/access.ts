@@ -108,6 +108,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/clients/:id/rule-settings': 'account_lead',
   '/clients/:id/slack-update/test': 'media_buyer',
   '/clients/:id/budget-target': 'media_buyer',
+  '/clients/:id/daily-budget': 'media_buyer',
   '/clients/:id/custom-costs': 'media_buyer',
   '/custom-costs/:costId': 'media_buyer',
   '/clients/:id/audience-syncs': 'media_buyer',

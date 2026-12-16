@@ -243,6 +243,8 @@ export interface Client {
   // Step 43 — account-wide, not per-campaign, matching this app's existing
   // "one number per client" simplicity (same level as the margin fields above).
   monthly_budget_target: number | null;
+  // 2026-12-16: $X/day the monthly budget is worked out from (null = typed as a monthly figure).
+  daily_budget_target?: number | string | null;
   monthly_revenue_goal?: number | string | null;
   // 2026-12-10: the day GCG started with this client (YYYY-MM-DD, or an ISO
   // timestamp from the API). Only orders from then count toward the agency's
@@ -506,6 +508,37 @@ export function updateBudgetTarget(clientId: string, monthly_budget_target: numb
     }
     return res.json();
   });
+}
+
+export interface DailyBudgetMath {
+  month: string;
+  daily: number;
+  spentBeforeToday: number;
+  daysLeft: number;
+  daysInMonth: number;
+  monthly: number;
+  explanation: string;
+}
+
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `Request failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** What a daily budget makes this month's budget. Saves nothing. */
+export function previewDailyBudget(clientId: string, daily: number): Promise<DailyBudgetMath> {
+  return apiRequest(`${API_URL}/clients/${clientId}/daily-budget/preview?daily=${encodeURIComponent(daily)}`).then((r) => jsonOrThrow<DailyBudgetMath>(r));
+}
+
+export function updateDailyBudget(clientId: string, daily_budget: number | null): Promise<{ client: Client; explanation: string | null }> {
+  return apiRequest(`${API_URL}/clients/${clientId}/daily-budget`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ daily_budget }),
+  }).then((r) => jsonOrThrow(r));
 }
 
 export interface BudgetPacingReport {

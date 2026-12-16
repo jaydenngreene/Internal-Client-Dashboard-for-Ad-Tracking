@@ -44,6 +44,8 @@ import {
   updateDiagnosticAlerts,
   updatePreLaunch,
   updateClientBranding,
+  updateDailyBudget,
+  previewDailyBudget,
   updateBudgetTarget,
   updateRevenueGoal,
   updateGcgStartDate,
@@ -540,6 +542,23 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
   const invalidateClient = useClientInvalidate(clientId);
   const savedGoal = Number(client.monthly_revenue_goal ?? 0) > 0 ? String(Number(client.monthly_revenue_goal)) : "";
   const savedBudget = client.monthly_budget_target?.toString() ?? "";
+  const savedDaily = client.daily_budget_target != null ? String(Number(client.daily_budget_target)) : "";
+  const [dailyBudget, setDailyBudget] = useState(savedDaily);
+  const dailyNum = numOrNull(dailyBudget);
+  const dailyValid = dailyNum !== null && Number.isFinite(dailyNum) && dailyNum >= 0;
+  const [dailyForPreview, setDailyForPreview] = useState<number | null>(null);
+  // Kado changes these itself (a daily budget works out the month; a Slack raise lifts both).
+  useEffect(() => setBudgetTarget(savedBudget), [savedBudget]);
+  useEffect(() => setDailyBudget(savedDaily), [savedDaily]);
+  useEffect(() => {
+    const t = setTimeout(() => setDailyForPreview(dailyValid ? dailyNum : null), 350);
+    return () => clearTimeout(t);
+  }, [dailyNum, dailyValid]);
+  const { data: dailyPreview, isFetching: previewing } = useQuery({
+    queryKey: ["daily-budget-preview", clientId, dailyForPreview],
+    queryFn: () => previewDailyBudget(clientId, dailyForPreview as number),
+    enabled: dailyForPreview !== null,
+  });
   const savedRoas = client.target_roas != null ? String(client.target_roas) : "";
   const savedCpa = client.target_cpa != null ? String(client.target_cpa) : "";
   const [revenueGoal, setRevenueGoal] = useState(savedGoal);
@@ -559,17 +578,20 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
         // 2026-12-08: 0 = no goal, and every goal number is hidden app-wide.
         await updateRevenueGoal(clientId, v && Number.isFinite(v) && v > 0 ? v : 0);
       }
-      if (budgetTarget !== savedBudget) await updateBudgetTarget(clientId, numOrNull(budgetTarget));
+      if (dailyBudget !== savedDaily) await updateDailyBudget(clientId, dailyValid ? dailyNum : null);
+      // A typed monthly figure counts only when no daily budget is set (the daily one works the month out).
+      if (budgetTarget !== savedBudget && !dailyValid) await updateBudgetTarget(clientId, numOrNull(budgetTarget));
       if (targetRoas !== savedRoas || targetCpa !== savedCpa)
         await updateClientTargets(clientId, { target_roas: numOrNull(targetRoas), target_cpa: numOrNull(targetCpa) });
     },
     onSuccess: () => {
       invalidateClient();
       queryClient.invalidateQueries({ queryKey: ["pace", clientId] });
+      queryClient.invalidateQueries({ queryKey: ["monthly-budget-history", clientId] });
       queryClient.invalidateQueries({ queryKey: ["recommendation-target", clientId] });
     },
   });
-  const dirty = revenueGoal !== savedGoal || budgetTarget !== savedBudget || targetRoas !== savedRoas || targetCpa !== savedCpa;
+  const dirty = revenueGoal !== savedGoal || budgetTarget !== savedBudget || dailyBudget !== savedDaily || targetRoas !== savedRoas || targetCpa !== savedCpa;
 
   return (
     <SettingsCard
@@ -593,7 +615,31 @@ function GoalsSection({ clientId, client }: { clientId: string; client: Client }
         >
           <NumberInput prefix="$" suffix="/ mo" placeholder="No goal" value={revenueGoal} onChange={setRevenueGoal} />
         </SettingRow>
-        <SettingRow label="Monthly ad budget" description="Account-wide, not per campaign. Powers the Budget Pacing card.">
+        <SettingRow
+          label="Daily ad budget"
+          description="Account-wide, not per campaign. Kado works out the month's budget from it: what's already been spent this month plus this amount for every day left, including today. On the 1st of each month it becomes this amount x the days in that month. Powers headroom, pacing and the funding check on new tests."
+        >
+          <NumberInput prefix="$" suffix="/ day" placeholder="e.g. 150" value={dailyBudget} onChange={setDailyBudget} />
+          {dailyValid && dailyPreview && dailyPreview.daily === Math.round((dailyNum as number) * 100) / 100 ? (
+            <p className="text-xs text-muted-foreground">
+              {new Date(`${dailyPreview.month}-15T12:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" })} budget:{" "}
+              <span className="font-medium text-foreground">
+                ${dailyPreview.monthly.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>{" "}
+              ({dailyPreview.explanation.replace(/^[^:]*: /, "")})
+            </p>
+          ) : dailyValid && previewing ? (
+            <p className="text-xs text-muted-foreground">Working out this month's budget…</p>
+          ) : null}
+        </SettingRow>
+        <SettingRow
+          label="Monthly ad budget"
+          description={
+            savedDaily
+              ? "Worked out from the daily budget above. Type a monthly figure here instead (and clear the daily budget) to set the month by hand."
+              : "Or set the month by hand. A daily budget above replaces it."
+          }
+        >
           <NumberInput prefix="$" suffix="/ mo" placeholder="e.g. 10000" value={budgetTarget} onChange={setBudgetTarget} />
         </SettingRow>
         <SettingRow

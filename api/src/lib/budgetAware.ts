@@ -6,6 +6,7 @@ import { makeWindow } from './metrics/windows'
 import { getAccountRunRate, getAdSpend } from './metrics/spend'
 import { slackCall } from './slackChannels'
 import { postChange } from './changeLog'
+import { dailyAfterRaise } from './dailyBudget'
 
 // Budget-aware cards (SOP 2026-12-14, 7b). The monthly ad budget
 // (clients.monthly_budget_target) sets the headroom: what can still be added
@@ -144,8 +145,10 @@ export async function raiseMonthlyBudget(clientId: string, add: number, by: { la
     const { rows: cur } = await conn.query<{ before: string | null }>(`SELECT monthly_budget_target AS before FROM clients WHERE id = $1 FOR UPDATE`, [clientId])
     if (!cur[0]) throw new Error('Client not found')
     const { rows } = await conn.query<{ after: string }>(
-      `UPDATE clients SET monthly_budget_target = COALESCE(monthly_budget_target, 0) + $2 WHERE id = $1 RETURNING monthly_budget_target AS after`,
-      [clientId, add]
+      `UPDATE clients SET monthly_budget_target = COALESCE(monthly_budget_target, 0) + $2,
+              daily_budget_target = CASE WHEN daily_budget_target IS NULL THEN NULL ELSE ROUND(daily_budget_target + $3::numeric, 2) END
+        WHERE id = $1 RETURNING monthly_budget_target AS after`,
+      [clientId, add, dailyAfterRaise(0, add, etToday())]
     )
     await conn.query('COMMIT')
     const before = cur[0].before

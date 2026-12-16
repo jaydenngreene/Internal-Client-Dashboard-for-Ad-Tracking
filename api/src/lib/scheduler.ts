@@ -17,6 +17,7 @@ import { retryFailedWebhookDeliveries } from '../lib/outboundWebhooks'
 import { runWarehouseExports } from '../lib/bigqueryExport'
 import { runKlaviyoSync } from '../jobs/klaviyoSync/run'
 import { runJudgemeSync } from './reviews/judgeme'
+import { rollDailyBudgets } from './dailyBudget'
 import { detectCreativeFatigue } from '../jobs/creativeFatigue/run'
 import { refreshCostPerPurchase } from '../jobs/costPerPurchase/run'
 import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
@@ -110,6 +111,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'decision_attribution', cron: '45 3 * * *', run: runDecisionAttributionRecompute },
   // Real costs per product (fix/costs): unit costs and actual fees before the 4:45 rulebook's break-even.
   { name: 'shopify_costs', cron: '50 3 * * *', run: runShopifyCostSync },
+  // Daily ad budget: on a new ET month, monthly = $X/day x days in it (lib/dailyBudget.ts). Daily, so a missed run catches up.
+  { name: 'daily_budget_roll', cron: '5 0 * * *', run: () => rollDailyBudgets() },
   // Customer reviews from Judge.me (lib/reviews), for the weekly creative plan.
   { name: 'judgeme_sync', cron: '40 3 * * *', run: runJudgemeSync },
   { name: 'klaviyo_sync', cron: '55 3 * * *', run: runKlaviyoSync },

@@ -453,7 +453,8 @@ export async function clientRoutes(app: FastifyInstance) {
     if (monthly_budget_target !== null && (typeof monthly_budget_target !== 'number' || isNaN(monthly_budget_target) || monthly_budget_target < 0)) {
       return reply.code(400).send({ error: 'monthly_budget_target must be a non-negative number or null' })
     }
-    const { rows } = await db.query('UPDATE clients SET monthly_budget_target = $1 WHERE id = $2 RETURNING *', [
+    // A typed monthly figure turns the daily budget off (lib/dailyBudget.ts), so next month doesn't overwrite it.
+    const { rows } = await db.query('UPDATE clients SET monthly_budget_target = $1, daily_budget_target = NULL, daily_budget_month = NULL WHERE id = $2 RETURNING *', [
       monthly_budget_target,
       id,
     ])

@@ -48,3 +48,17 @@ export function versus(def: MetricDef, m: CreativeMetrics, avg: CreativeMetrics 
 
 export const VS_CLASS = { good: "text-emerald-700 dark:text-emerald-400", bad: "text-red-700 dark:text-red-400" } as const;
 export const VS_WORD = { good: "better than average", bad: "worse than average" } as const;
+
+export const SCORE_LABEL = { ctr: "CTR", atcRate: "Add-to-cart rate", hookRate: "Hook rate", holdRate: "Hold rate" } as const;
+
+/** "1.32" -> "32% better than average"; "0.90" -> "10% worse than average". */
+export function scoreWords(score: number | null): string {
+  if (score === null) return "No score yet";
+  const d = Math.round((score - 1) * 100);
+  return d === 0 ? "Same as average" : `${Math.abs(d)}% ${d > 0 ? "better" : "worse"} than average`;
+}
+
+/** One line per rate: "CTR 1.6x avg (30%)". */
+export function scoreBreakdown(parts: { key: keyof typeof SCORE_LABEL; weight: number; vsAverage: number }[]): string {
+  return parts.map((p) => `${SCORE_LABEL[p.key]} ${p.vsAverage.toFixed(2)}x avg (counts ${Math.round(p.weight * 100)}%)`).join(" · ");
+}

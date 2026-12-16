@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('../../db', () => ({ db: { query: vi.fn(async () => ({ rows: [] })) } }))
-import { AdSums, computeMetrics, kindAverage, rankTop } from '../creativePerformance'
+import { AdSums, bestRates, computeMetrics, creativeScore, forecast, forecastTargets, isWarm, kindAverage, rankTop } from '../creativePerformance'
 import { avgSeconds } from '../../jobs/adCosts/facebook'
 
 const ad = (o: Partial<AdSums> = {}): AdSums => ({
-  adId: '1', adName: 'Ad', campaignName: 'C', adsetName: 'S', kind: 'video',
-  spend: 100, impressions: 10_000, linkClicks: 150, outboundClicks: 120, addToCarts: 30,
-  kadoPurchases: 4, kadoRevenue: 300, metaPurchases: 5, metaRevenue: 350,
+  adId: '1', adName: 'Ad', campaignName: 'C', adsetName: 'S', kind: 'video', warm: null,
+  spend: 200, impressions: 10_000, linkClicks: 150, outboundClicks: 120, addToCarts: 30,
+  kadoPurchases: 4, kadoRevenue: 600, metaPurchases: 5, metaRevenue: 700,
   plays: 4000, views3s: 2500, thruplays: 800, p25: 2000, p50: 1200, p75: 800, p95: 500, p100: 400,
   watchSecTotal: 4000 * 6, watchSecPlays: 4000, lengthSec: 20, thumbnailUrl: null, firstDate: '2026-10-01', lastDate: '2026-12-14',
   ...o,
@@ -32,16 +32,16 @@ describe('the numbers for one ad', () => {
   })
   it('uses the decision source for purchases and ROAS, and shows both ROAS', () => {
     const k = computeMetrics(ad(), 'kado')
-    expect([k.purchases, k.roas, k.cpa]).toEqual([4, 3, 25])
+    expect([k.purchases, k.roas, k.cpa]).toEqual([4, 3, 50])
     const m = computeMetrics(ad(), 'meta')
-    expect([m.purchases, m.roas, m.cpa]).toEqual([5, 3.5, 20])
+    expect([m.purchases, m.roas, m.cpa]).toEqual([5, 3.5, 40])
     expect([m.kadoRoas, m.metaRoas]).toEqual([3, 3.5])
   })
   it('works out the click numbers', () => {
     const m = computeMetrics(ad(), 'kado')
     expect(m.ctr).toBeCloseTo(0.015)
-    expect(m.cpm).toBe(10)
-    expect(m.cpc).toBeCloseTo(0.667, 2)
+    expect(m.cpm).toBe(20)
+    expect(m.cpc).toBeCloseTo(1.333, 2)
     expect(m.atcRate).toBeCloseTo(0.2)
   })
   it('has no video numbers for a static, and no division by zero', () => {
@@ -52,29 +52,68 @@ describe('the numbers for one ad', () => {
 })
 
 describe('the top 3', () => {
-  it('ranks by ROAS among ads with 2+ purchases and $50+ spent', () => {
+  it('only lets in ads with $150+, 5,000+ impressions, 100+ clicks and 3+ purchases', () => {
     const list = rankTop(
       [
-        ad({ adId: 'a', kadoRevenue: 200 }),
-        ad({ adId: 'b', kadoRevenue: 500 }),
-        ad({ adId: 'c', kadoRevenue: 900, kadoPurchases: 1 }), // one lucky sale
-        ad({ adId: 'd', kadoRevenue: 900, spend: 40 }), // too little spend
-        ad({ adId: 'e', kadoRevenue: 400 }),
-        ad({ adId: 'f', kadoRevenue: 300 }),
-        ad({ adId: 's', kind: 'static', kadoRevenue: 5000 }),
+        ad({ adId: 'ok' }),
+        ad({ adId: 'spend', spend: 149 }),
+        ad({ adId: 'impr', impressions: 4999 }),
+        ad({ adId: 'clicks', linkClicks: 99 }),
+        ad({ adId: 'sales', kadoPurchases: 2 }),
       ],
       'video',
       'kado'
     )
-    expect(list.ads.map((a) => a.adId)).toEqual(['b', 'e', 'f'])
-    expect(list).toMatchObject({ ran: 6, qualified: 4, note: null })
+    expect(list.ads.map((a) => a.adId)).toEqual(['ok'])
+    expect(list.note).toBe('Only 1 of 5 video ads had $150+ spent, 5,000+ impressions, 100+ link clicks and 3+ purchases, so only one is shown.')
   })
-  it('says so when fewer than 3 qualify', () => {
-    const one = rankTop([ad({ adId: 'a' }), ad({ adId: 'b', kadoPurchases: 0 })], 'video', 'kado')
-    expect(one.ads).toHaveLength(1)
-    expect(one.note).toBe('Only 1 of 2 video ads had 2+ purchases and $50+ spent, so only one is shown.')
-    expect(rankTop([ad({ kadoPurchases: 1 })], 'video', 'kado').note).toBe('1 video ad ran, but none had 2+ purchases and $50+ spent.')
-    expect(rankTop([ad()], 'static', 'kado').note).toBe('No static ads ran in this period.')
+  it('ranks by the creative score, not by ROAS or purchases', () => {
+    const list = rankTop(
+      [
+        ad({ adId: 'rich', kadoRevenue: 5000, kadoPurchases: 40 }), // sells most, average creative
+        ad({ adId: 'clicks', linkClicks: 300 }), // double CTR (and half the cart rate)
+        ad({ adId: 'carts', addToCarts: 60 }), // double cart rate
+        ad({ adId: 'hook', views3s: 5000 }), // double hook rate
+        ad({ adId: 'static', kind: 'static', linkClicks: 900 }),
+      ],
+      'video',
+      'kado'
+    )
+    expect(list.ads[0].adId).toBe('carts')
+    expect(list.ads.map((a) => a.adId)).not.toContain('rich') // the top seller, with average rates
+    expect(list.ads.map((a) => a.adId)).not.toContain('static')
+    expect(list.ads[0].score).toBeGreaterThan(1)
+  })
+  it('says so when nothing qualifies or nothing ran', () => {
+    expect(rankTop([ad({ kadoPurchases: 1 })], 'video', 'kado').note).toBe(
+      '1 video ad ran, but none had $150+ spent, 5,000+ impressions, 100+ link clicks and 3+ purchases.'
+    )
+    expect(rankTop([ad()], 'catalog', 'kado').note).toBe('No catalog ads ran in this period.')
+  })
+})
+
+describe('the creative score', () => {
+  const avg = computeMetrics(ad(), 'kado')
+  it('weights CTR and cart rate 30% each, hook and hold 20% each, against the average', () => {
+    const m = computeMetrics(ad({ linkClicks: 300, addToCarts: 60 }), 'kado') // CTR 2x, cart rate 1x
+    const { score, parts } = creativeScore(m, avg, 'video')
+    expect(parts.map((p) => [p.key, p.weight])).toEqual([['ctr', 0.3], ['atcRate', 0.3], ['hookRate', 0.2], ['holdRate', 0.2]])
+    expect(score).toBeCloseTo(0.3 * 2 + 0.3 * 1 + 0.2 + 0.2)
+  })
+  it('caps any one rate at 3x the average', () => {
+    const m = computeMetrics(ad({ addToCarts: 1500 }), 'kado') // 50x the cart rate
+    expect(creativeScore(m, avg, 'video').parts.find((p) => p.key === 'atcRate')!.vsAverage).toBe(3)
+  })
+  it('hands hold rate its share when Meta has not reported it yet', () => {
+    const m = computeMetrics(ad({ thruplays: null }), 'kado')
+    const { parts } = creativeScore(m, avg, 'video')
+    expect(parts.map((p) => p.key)).toEqual(['ctr', 'atcRate', 'hookRate'])
+    expect(parts.reduce((t, p) => t + p.weight, 0)).toBeCloseTo(1)
+    expect(parts[0].weight).toBeCloseTo(0.375)
+  })
+  it('scores statics and catalog ads on CTR and cart rate only', () => {
+    expect(creativeScore(computeMetrics(ad({ kind: 'static' }), 'kado'), avg, 'static').parts.map((p) => [p.key, p.weight])).toEqual([['ctr', 0.5], ['atcRate', 0.5]])
+    expect(creativeScore(avg, null, 'video').score).toBeNull()
   })
 })
 
@@ -91,5 +130,54 @@ describe("Meta's average watch time", () => {
   it('reads the decimal seconds', () => {
     expect(avgSeconds([{ action_type: 'video_view', value: '6.4' }])).toBe(6.4)
     expect(avgSeconds(undefined)).toBeNull()
+  })
+})
+
+describe('the what-if forecast', () => {
+  // 10,000 impressions, CTR 1.5%, 150 clicks, cart rate 20% (30 carts), 4 purchases (13.3% of carts), $150 order, $200 spend.
+  const m = computeMetrics(ad(), 'kado')
+  it('keeps spend, CPM, cart-to-purchase and order value, and moves the rate', () => {
+    const f = forecast(m, [{ label: 'CTR to 3%', ctr: 0.03 }])!
+    expect(f.now.purchases).toBeCloseTo(4)
+    expect(f.rows[0].purchases).toBeCloseTo(8)
+    expect(f.rows[0].revenue).toBeCloseTo(1200)
+    expect(f.rows[0].cpa).toBeCloseTo(25)
+    expect(f.rows[0].roas).toBeCloseTo(6)
+    expect(f.rows[0].extraPurchases).toBeCloseTo(4)
+    expect(f.rows[0].extraRevenue).toBeCloseTo(600)
+  })
+  it('has no forecast without clicks, carts or purchases', () => {
+    expect(forecast(computeMetrics(ad({ addToCarts: 0 }), 'kado'), [])).toBeNull()
+    expect(forecast(computeMetrics(ad({ kadoPurchases: 0 }), 'kado'), [])).toBeNull()
+  })
+  it('offers the client average, the best ad and +25%, only when they are higher', () => {
+    const avg = computeMetrics(ad({ linkClicks: 200, addToCarts: 20 }), 'kado') // CTR 2% (higher), cart rate 10% (lower)
+    const labels = forecastTargets(m, avg, { ctr: 0.04, atcRate: 0.3 }).map((t) => t.label)
+    expect(labels).toEqual([
+      'CTR to 2.00% (client average)',
+      'CTR to 4.00% (best ad of this kind)',
+      'CTR to 1.88% (25% better)',
+      'Add-to-cart rate to 30.0% (best ad of this kind)',
+      'Add-to-cart rate to 25.0% (25% better)',
+      'CTR and add-to-cart rate both 25% better',
+    ])
+  })
+  it('finds the best rates among qualifying ads of the same kind, not counting this ad', () => {
+    const best = bestRates(
+      [ad({ adId: 'me', linkClicks: 900 }), ad({ adId: 'b', linkClicks: 250 }), ad({ adId: 'tiny', linkClicks: 900, spend: 10 }), ad({ adId: 's', kind: 'static', linkClicks: 900 })],
+      'video', 'kado', 'me'
+    )
+    expect(best.ctr).toBeCloseTo(0.025)
+  })
+})
+
+describe('the retargeting tag', () => {
+  it("uses Meta's custom-audience flag, then GCG's names", () => {
+    expect(isWarm(true, ['Prospecting'])).toBe(true)
+    expect(isWarm(false, ['TEST_Campaign', 'RT_ATC_7d', 'Ad'])).toBe(true)
+    expect(isWarm(undefined, ['Sales', 'ATC_ABC_Audience', 'Ad'])).toBe(true)
+    expect(isWarm(null, [null, null, 'Abandoned_Cart_Retargeting_2'])).toBe(true)
+    expect(isWarm(false, ['COLD_Broad', 'Ad Set 1', 'VSU_UGC'])).toBe(false)
+    expect(isWarm(undefined, ['COLD_Broad', 'Ad Set 1', 'Startup_Story'])).toBeNull() // "start" and "art" aren't "RT"
   })
 })

@@ -34,6 +34,7 @@ export interface AdCostRow {
   video_avg_watch_sec?: number | null
   outbound_clicks?: number | null
   creative_video_length_sec?: number | null
+  creative_is_catalog?: boolean | null
   // Impressions/reach, as Meta's Insights API reports it directly (Phase 1
   // creative-fatigue guardrails, 2026-07-27) — same Facebook-only-for-now
   // disclosure as the fields above.

@@ -89,6 +89,8 @@ interface FacebookCreative {
   description: string | null
   landingPageUrl: string | null
   videoLengthSec: number | null
+  /** A catalog ad (the creative pulls from a product set); null = Meta didn't say. */
+  isCatalog: boolean | null
 }
 
 interface FacebookAdCreativeResponse {
@@ -97,6 +99,7 @@ interface FacebookAdCreativeResponse {
     thumbnail_url?: string
     object_type?: string
     video_id?: string
+    product_set_id?: string
     title?: string
     body?: string
     object_story_spec?: {
@@ -172,6 +175,7 @@ const EMPTY_CREATIVE: FacebookCreative = {
   description: null,
   landingPageUrl: null,
   videoLengthSec: null,
+  isCatalog: null,
 }
 
 // The ad-level insights endpoint (used below) has no creative/asset/copy fields at
@@ -197,6 +201,7 @@ async function parseCreative(accessToken: string, creative: FacebookAdCreativeRe
     primaryText: linkData?.message ?? videoData?.message ?? photoData?.caption ?? creative.body ?? null,
     description: linkData?.description ?? null,
     landingPageUrl: linkData?.link ?? videoData?.call_to_action?.value?.link ?? photoData?.call_to_action?.value?.link ?? null,
+    isCatalog: !!creative.product_set_id,
   }
 
   if (creative.video_id) {
@@ -213,7 +218,7 @@ export async function fetchCreativeInfo(accessToken: string, adId: string): Prom
   const url =
     `https://graph.facebook.com/${GRAPH_VERSION}/${adId}` +
     `?fields=${encodeURIComponent(
-      'creative{image_url,thumbnail_url,object_type,video_id,title,body,' +
+      'creative{image_url,thumbnail_url,object_type,video_id,product_set_id,title,body,' +
         'object_story_spec{link_data{link,message,name,description},' +
         'video_data{title,message,call_to_action},photo_data{caption,call_to_action}}}'
     )}` +
@@ -262,7 +267,7 @@ export async function fetchAdObjectFallback(accessToken: string, adId: string): 
     `https://graph.facebook.com/${GRAPH_VERSION}/${adId}` +
     `?fields=${encodeURIComponent(
       'name,campaign{id,name},adset{id,name},' +
-        'creative{image_url,thumbnail_url,object_type,video_id,title,body,' +
+        'creative{image_url,thumbnail_url,object_type,video_id,product_set_id,title,body,' +
         'object_story_spec{link_data{link,message,name,description},' +
         'video_data{title,message,call_to_action},photo_data{caption,call_to_action}}}'
     )}` +
@@ -376,6 +381,7 @@ export async function fetchFacebookAdCosts(
     row.creative_description = creative?.description ?? null
     row.creative_landing_page_url = creative?.landingPageUrl ?? null
     row.creative_video_length_sec = creative?.videoLengthSec ?? null
+    row.creative_is_catalog = creative?.isCatalog ?? null
   }
 
   return rows

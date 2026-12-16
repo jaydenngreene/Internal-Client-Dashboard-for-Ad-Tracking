@@ -2968,7 +2968,10 @@ export function buildOnboardingChannel(files: File[]): Promise<{ channel: string
 
 // ---------- Creative tab (2026-12-15) ----------
 
-export type CreativeKind = "video" | "static";
+export type CreativeKind = "video" | "static" | "catalog";
+export type CreativeScoreKey = "ctr" | "atcRate" | "hookRate" | "holdRate";
+export interface CreativeScorePart { key: CreativeScoreKey; weight: number; vsAverage: number }
+export interface CreativeScore { score: number | null; parts: CreativeScorePart[] }
 export type RetentionPoint = { point: "Start" | "25%" | "50%" | "75%" | "95%" | "100%"; pct: number | null };
 
 export interface CreativeVideoMetrics {
@@ -3013,6 +3016,9 @@ export interface RankedCreative {
   thumbnailUrl: string | null;
   firstDate: string | null;
   lastDate: string | null;
+  warm: boolean | null;
+  score: number | null;
+  scoreParts: CreativeScorePart[];
   metrics: CreativeMetrics;
 }
 
@@ -3023,7 +3029,8 @@ export interface CreativePeriod {
   to: string;
   video: CreativeTopList;
   static: CreativeTopList;
-  average: { video: CreativeMetrics | null; static: CreativeMetrics | null };
+  catalog: CreativeTopList;
+  average: Record<CreativeKind, CreativeMetrics | null>;
 }
 
 export interface CreativeOverview { source: "kado" | "meta"; rule: string; last90: CreativePeriod | null; allTime: CreativePeriod | null }
@@ -3045,6 +3052,7 @@ export interface CreativeAdDetail {
   campaignName: string | null;
   adsetName: string | null;
   kind: CreativeKind;
+  warm: boolean | null;
   source: "kado" | "meta";
   firstDate: string | null;
   lastDate: string | null;
@@ -3052,9 +3060,26 @@ export interface CreativeAdDetail {
   media: { thumbnailUrl: string | null; assetUrl: string | null };
   last90: CreativeMetrics | null;
   allTime: CreativeMetrics;
-  average: CreativeMetrics | null;
+  average: { last90: CreativeMetrics | null; allTime: CreativeMetrics | null };
+  score: { last90: CreativeScore | null; allTime: CreativeScore };
+  qualifies: { last90: boolean; allTime: boolean };
+  qualifyRule: string;
+  forecast: { last90: CreativeForecast | null; allTime: CreativeForecast | null };
   weeks: CreativeWeek[];
 }
+
+export interface CreativeForecastRow {
+  label: string;
+  ctr: number;
+  atcRate: number;
+  purchases: number;
+  revenue: number;
+  cpa: number | null;
+  roas: number | null;
+  extraPurchases: number;
+  extraRevenue: number;
+}
+export interface CreativeForecast { spend: number; cartToPurchase: number; aov: number; now: CreativeForecastRow; rows: CreativeForecastRow[] }
 
 export function getCreativeOverview(clientId: string): Promise<CreativeOverview> {
   return fetchJson<CreativeOverview>(`/clients/${clientId}/creative-performance`);

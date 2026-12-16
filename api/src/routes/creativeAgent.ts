@@ -12,6 +12,7 @@ import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, s
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 import { accountWinners } from '../lib/creativeTesting/accountWinners'
+import { listReviews, parseFilters } from '../lib/reviews/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
@@ -38,6 +39,15 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     const { rows } = await db.query<{ timezone: string | null }>(`SELECT timezone FROM clients WHERE id = $1`, [id])
     return rows[0] ?? null
   }
+
+  // Customer reviews from Judge.me (2026-12-16), published only, for quoting
+  // as `review` evidence. connected: false means Judge.me isn't set up.
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>('/clients/:id/reviews', async (req, reply) => {
+    if (!(await clientExists(req.params.id))) return reply.code(404).send({ error: 'Client not found' })
+    const parsed = parseFilters(req.query ?? {})
+    if ('error' in parsed) return reply.code(400).send({ error: parsed.error })
+    return reply.send(await listReviews(req.params.id, parsed.filters))
+  })
 
   // Everything the agent needs before planning or reviewing.
   app.get<{ Params: { id: string } }>('/clients/:id/creative', async (req, reply) => {

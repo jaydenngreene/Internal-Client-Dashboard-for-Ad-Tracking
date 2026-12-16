@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { checkJudgeme, JudgemeConfig, normalizeShopDomain as judgemeShopDomain, syncJudgeme } from '../lib/reviews/judgeme'
 import { ensureClientChannels } from '../lib/slackChannels'
 import { ensureIcaRun } from '../lib/ica/pipeline'
 import { db } from '../db'
@@ -58,6 +59,7 @@ const SECRET_KEYS = new Set([
   'signature_key',
   'auth_token',
   'api_key',
+  'api_token',
   'service_account_key',
 ])
 
@@ -976,6 +978,32 @@ export async function clientRoutes(app: FastifyInstance) {
     return reply.code(200).send(await upsertIntegration(id, 'klaviyo', fields))
   })
 
+  // Judge.me reviews (2026-12-16): shop domain (*.myshopify.com) + private API
+  // token. Checked with one read before saving; the first pull runs right after.
+  app.post<{
+    Params: { id: string }
+    Body: { shop_domain: string; api_token: string }
+  }>('/clients/:id/integrations/judgeme', async (req, reply) => {
+    const { id } = req.params
+    const shop = judgemeShopDomain(req.body?.shop_domain)
+    if (!shop) return reply.code(400).send({ error: "Shop domain must be the store's .myshopify.com domain (Shopify admin, Settings, Domains)." })
+    const fields = await resolveIntegrationFields(id, 'judgeme', { shop_domain: shop, api_token: req.body?.api_token })
+    if (!fields.api_token) return reply.code(400).send({ error: 'api_token required' })
+    try {
+      await checkJudgeme(fields as JudgemeConfig)
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message })
+    }
+    const saved = await upsertIntegration(id, 'judgeme', fields)
+    setImmediate(() => {
+      syncJudgeme(id, fields as JudgemeConfig)
+        .then((r) => console.log(`[judgeme-sync] first pull client=${id}: ${r.pulled} review(s)`))
+        .catch((err) => console.error(`[judgeme-sync] first pull client=${id} failed:`, (err as Error).message))
+    })
+    const { api_token: _token, ...config } = (saved.config ?? {}) as Record<string, unknown>
+    return reply.code(200).send({ ...saved, config })
+  })
+
   // Step 15 — manual identity-link override. Not upsertIntegration() — identity
   // links aren't a client_integrations row, they're a dedicated many-to-many table.
   app.post<{
@@ -1093,7 +1121,7 @@ export async function clientRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/clients/:id/integrations', async (req, reply) => {
     const { rows } = await db.query(
       `SELECT platform, created_at,
-              config - 'webhook_secret' - 'access_token' - 'refresh_token' - 'client_secret' - 'signature_key' - 'auth_token' - 'api_key' AS config
+              config - 'webhook_secret' - 'access_token' - 'refresh_token' - 'client_secret' - 'signature_key' - 'auth_token' - 'api_key' - 'api_token' AS config
        FROM client_integrations WHERE client_id = $1`,
       [req.params.id]
     )

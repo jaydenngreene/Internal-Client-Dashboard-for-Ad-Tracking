@@ -109,8 +109,17 @@ interface FacebookAdCreativeResponse {
       // object_story_spec never populates link_data at all, which is why creatives
       // like this were showing up with no landing page and copy silently falling
       // back to the older top-level title/body fields.
-      video_data?: { title?: string; message?: string; call_to_action?: { value?: { link?: string } } }
+      video_data?: { title?: string; message?: string; link_description?: string; call_to_action?: { value?: { link?: string } } }
       photo_data?: { caption?: string; call_to_action?: { value?: { link?: string } } }
+    }
+    // Dynamic creative / Advantage+ creative ads (2026-12-16): the copy lives
+    // here instead (several texts each; Kado keeps the first, the same one
+    // creativeTesting/variations.ts uses), and object_story_spec has none.
+    asset_feed_spec?: {
+      bodies?: { text?: string }[]
+      titles?: { text?: string }[]
+      descriptions?: { text?: string }[]
+      link_urls?: { website_url?: string }[]
     }
   }
   error?: { message: string }
@@ -191,18 +200,27 @@ const EMPTY_CREATIVE: FacebookCreative = {
 // after a sync) and fetchAdObjectFallback (Step "ad-object-fallback" — recovers
 // a creative with zero Insights data at all) so both go through the same
 // video/link/photo field-precedence logic instead of drifting apart.
-async function parseCreative(accessToken: string, creative: FacebookAdCreativeResponse['creative']): Promise<FacebookCreative> {
-  if (!creative) return EMPTY_CREATIVE
+const firstText = (list: { text?: string }[] | undefined) => list?.map((x) => x.text?.trim()).find((t) => !!t) ?? null
+
+/** An ad's copy and landing page, from wherever Meta keeps it for that kind of ad. */
+export function creativeCopy(creative: NonNullable<FacebookAdCreativeResponse['creative']>) {
   const linkData = creative.object_story_spec?.link_data
   const videoData = creative.object_story_spec?.video_data
   const photoData = creative.object_story_spec?.photo_data
-  const copy = {
-    headline: linkData?.name ?? videoData?.title ?? creative.title ?? null,
-    primaryText: linkData?.message ?? videoData?.message ?? photoData?.caption ?? creative.body ?? null,
-    description: linkData?.description ?? null,
-    landingPageUrl: linkData?.link ?? videoData?.call_to_action?.value?.link ?? photoData?.call_to_action?.value?.link ?? null,
+  const feed = creative.asset_feed_spec
+  return {
+    headline: linkData?.name ?? videoData?.title ?? firstText(feed?.titles) ?? creative.title ?? null,
+    primaryText: linkData?.message ?? videoData?.message ?? photoData?.caption ?? firstText(feed?.bodies) ?? creative.body ?? null,
+    description: linkData?.description ?? videoData?.link_description ?? firstText(feed?.descriptions) ?? null,
+    landingPageUrl:
+      linkData?.link ?? videoData?.call_to_action?.value?.link ?? photoData?.call_to_action?.value?.link ?? feed?.link_urls?.find((l) => l.website_url)?.website_url ?? null,
     isCatalog: !!creative.product_set_id,
   }
+}
+
+async function parseCreative(accessToken: string, creative: FacebookAdCreativeResponse['creative']): Promise<FacebookCreative> {
+  if (!creative) return EMPTY_CREATIVE
+  const copy = creativeCopy(creative)
 
   if (creative.video_id) {
     const video = await fetchVideoSource(accessToken, creative.video_id)
@@ -220,7 +238,8 @@ export async function fetchCreativeInfo(accessToken: string, adId: string): Prom
     `?fields=${encodeURIComponent(
       'creative{image_url,thumbnail_url,object_type,video_id,product_set_id,title,body,' +
         'object_story_spec{link_data{link,message,name,description},' +
-        'video_data{title,message,call_to_action},photo_data{caption,call_to_action}}}'
+        'video_data{title,message,link_description,call_to_action},photo_data{caption,call_to_action}},' +
+        'asset_feed_spec{bodies,titles,descriptions,link_urls}}'
     )}` +
     `&access_token=${encodeURIComponent(accessToken)}`
   const res = await fetch(url)
@@ -269,7 +288,8 @@ export async function fetchAdObjectFallback(accessToken: string, adId: string): 
       'name,campaign{id,name},adset{id,name},' +
         'creative{image_url,thumbnail_url,object_type,video_id,product_set_id,title,body,' +
         'object_story_spec{link_data{link,message,name,description},' +
-        'video_data{title,message,call_to_action},photo_data{caption,call_to_action}}}'
+        'video_data{title,message,link_description,call_to_action},photo_data{caption,call_to_action}},' +
+        'asset_feed_spec{bodies,titles,descriptions,link_urls}}'
     )}` +
     `&access_token=${encodeURIComponent(accessToken)}`
   const res = await fetch(url)

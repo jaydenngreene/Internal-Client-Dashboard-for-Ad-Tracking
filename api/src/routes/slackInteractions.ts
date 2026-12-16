@@ -6,7 +6,8 @@ import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprove
 import { buildAdset, markManualDone, retryBuild, withoutImages } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { decodeVariation, dismissVariations, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
-import { CMP_PREFIX, decodeCompetitor, requestCompetitorTest, testedMessage } from '../lib/creativeTesting/competitorIdeas'
+import { CMP_PREFIX, decodeCompetitorAction, requestCompetitorTest, testedMessage } from '../lib/creativeTesting/competitorIdeas'
+import { CMP_VIEW, handleFeedbackView, openFeedback } from '../lib/creativeTesting/competitorFeedback'
 import { slackActor } from '../lib/budgetChanges'
 import { decodeLL, handleLL, LL_PREFIX, updatedCard } from '../lib/learningLimited'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
@@ -143,6 +144,12 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     const userId = payload.user?.id ?? ''
     // Client message drafts: Approve & send / Edit / Skip (lib/clientDrafts).
     if (isClientDraftPayload(payload)) return reply.send(await handleClientDraftPayload(payload))
+
+    // Competitor rebuild forms: Test with changes / Dismiss (lib/creativeTesting/competitorFeedback).
+    if (payload.type === 'view_submission' && (payload.view?.callback_id ?? '').startsWith(`${CMP_VIEW}:`)) {
+      if (!(await isApprover(userId))) return reply.send({ response_action: 'errors', errors: { note: 'Only admins and media buyers can do this.' } })
+      return reply.send(handleFeedbackView(payload.view!, userId))
+    }
 
     // ICA clarification answers (the Slack form). Slack wants an empty 200
     // within 3 seconds to close the form, so the work runs afterwards.
@@ -346,10 +353,19 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
 
     // "Test this" under a competitor rebuild (lib/creativeTesting/competitorIdeas.ts).
     if ((payload.actions[0].action_id ?? '').startsWith(`${CMP_PREFIX}:`)) {
-      const c = decodeCompetitor(payload.actions[0].action_id ?? '', payload.actions[0].value)
-      if (!c) return reply.send()
+      const a = decodeCompetitorAction(payload.actions[0].action_id ?? '', payload.actions[0].value)
+      if (!a) return reply.send()
       if (!(await isApprover(userId))) {
-        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can send a version to testing.' })
+        await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: 'Only admins and media buyers can test or dismiss a version.' })
+        return reply.send()
+      }
+      const c = { clientId: a.clientId, rebuildId: a.rebuildId, daily: a.daily }
+      if (a.verb !== 'test') {
+        // The form needs Slack's trigger within 3 seconds: open it now.
+        await openFeedback(a.verb, c, payload.trigger_id ?? '', payload.response_url ?? null, payload.message ?? null).catch(async (err) => {
+          console.error('[competitor] form failed to open', err)
+          await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: "Kado couldn't open the form. Try again in a minute." })
+        })
         return reply.send()
       }
       setImmediate(async () => {

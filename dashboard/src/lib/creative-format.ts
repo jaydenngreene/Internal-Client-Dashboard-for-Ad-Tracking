@@ -32,12 +32,15 @@ export const VIDEO_METRICS: MetricDef[] = [
   { key: "bodyRetention", label: "Body retention", help: "Watched 75% / watched 25%: does the middle keep people", better: "higher", get: (m) => m.video?.bodyRetention ?? null, show: pct(0) },
   { key: "avgWatch", label: "Avg watch time", help: "Average seconds watched per play", better: "higher", get: (m) => m.video?.avgWatchSec ?? null, show: secs },
   { key: "avgPct", label: "Avg % watched", help: "Average watch time / video length", better: "higher", get: (m) => m.video?.avgPctWatched ?? null, show: pct(0) },
+  { key: "views3s", label: "3-second views", help: "People who watched 3+ seconds (the count behind hook rate). Shows how much to trust the rate", better: "higher", get: (m) => m.video?.views3s ?? null, show: whole },
+  { key: "thruplays", label: "ThruPlays", help: "Watched 15 seconds or to the end (the count behind hold rate)", better: "higher", get: (m) => (m.video && m.video.holdRate !== null ? m.video.thruplays : null), show: whole },
   { key: "complete", label: "Watched to the end", help: "100% views / plays", better: "higher", get: (m) => (m.video && m.video.plays > 0 ? (m.video.retention[5]?.pct ?? 0) / 100 : null), show: pct(1) },
 ];
 
 /** Compared with the client's average: "good", "bad" or null (close, or no average). */
 export function versus(def: MetricDef, m: CreativeMetrics, avg: CreativeMetrics | null | undefined): "good" | "bad" | null {
-  if (!avg || ["spend", "purchases", "impressions"].includes(def.key)) return null;
+  // Counts depend on budget, not on how good the ad is: never colored.
+  if (!avg || ["spend", "purchases", "impressions", "views3s", "thruplays"].includes(def.key)) return null;
   const v = def.get(m);
   const a = def.get(avg);
   if (v === null || a === null || a === 0) return null;

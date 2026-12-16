@@ -1,17 +1,18 @@
 import { slackCall } from '../slackChannels'
-import { TEST_DAYS } from './decisions'
-import { CompetitorClick, dismissRebuild, MAX_NOTE, requestCompetitorTest, testedMessage, type CompetitorResult } from './competitorIdeas'
+import { CompetitorClick, dismissRebuild, MAX_NOTE, testedMessage, type CompetitorResult } from './competitorIdeas'
+import { requestPreviewRedo } from './previewRedo'
 
-// "Test with changes" and "Dismiss" under a competitor rebuild (2026-12-15,
-// Jayden). Each opens a small Slack form with a text box: the changes the
-// creative agent must make, or why the idea is dismissed. The note is saved on
-// the rebuild and comes back to the monthly competitor job, so later picks
-// learn from it. routes/slackInteractions.ts hands these over.
+// "Redo preview" and "Dismiss" under a competitor rebuild (2026-12-15,
+// Jayden). Each opens a small Slack form with a text box: what the agent must
+// change in the preview (lib/creativeTesting/previewRedo.ts remakes and reposts
+// it, nothing is tested), or why the idea is dismissed. The notes come back to
+// the monthly competitor job, so later picks learn from them.
+// routes/slackInteractions.ts hands these over.
 
 export const CMP_VIEW = 'cmpview'
 const plain = (t: string) => ({ type: 'plain_text', text: t })
 
-interface Meta extends CompetitorClick { verb: 'change' | 'dismiss'; responseUrl: string | null }
+interface Meta extends CompetitorClick { verb: 'redo' | 'dismiss'; responseUrl: string | null }
 
 // The clicked message, to swap its buttons for what happened once the form is
 // sent. It's too big for the form's private_metadata (3,000 characters), so it
@@ -28,15 +29,15 @@ function recall(rebuildId: string, now = Date.now()): unknown {
   return f && now - f.at <= FORM_TTL_MS ? f.message : null
 }
 
-export function feedbackModal(verb: 'change' | 'dismiss', c: CompetitorClick, responseUrl: string | null): Record<string, unknown> {
-  const change = verb === 'change'
+export function feedbackModal(verb: 'redo' | 'dismiss', c: CompetitorClick, responseUrl: string | null): Record<string, unknown> {
+  const change = verb === 'redo'
   const meta = JSON.stringify({ verb, ...c, responseUrl })
   return {
     type: 'modal',
     callback_id: `${CMP_VIEW}:${verb}`,
     private_metadata: meta,
-    title: plain(change ? 'Test with changes' : 'Dismiss this idea'),
-    submit: plain(change ? `Test it ($${c.daily}/day)` : 'Dismiss'),
+    title: plain(change ? 'Redo preview' : 'Dismiss this idea'),
+    submit: plain(change ? 'Redo preview' : 'Dismiss'),
     close: plain('Cancel'),
     blocks: [
       {
@@ -53,14 +54,14 @@ export function feedbackModal(verb: 'change' | 'dismiss', c: CompetitorClick, re
         },
       },
       ...(change
-        ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: `Runs in its own ad set at $${c.daily}/day for ${TEST_DAYS} days, on top of the planned weekly tests, once the client has OK'd it. The agent makes the ad with your changes and posts it here for approval first.` }] }]
+        ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'The agent remakes this preview with your changes and posts the new one here, with the same buttons. Nothing is tested until someone presses Test this.' }] }]
         : []),
     ],
   }
 }
 
 /** Opens the form. views.open needs the trigger within 3 seconds, so call this right away. */
-export async function openFeedback(verb: 'change' | 'dismiss', c: CompetitorClick, triggerId: string, responseUrl: string | null, message: unknown): Promise<void> {
+export async function openFeedback(verb: 'redo' | 'dismiss', c: CompetitorClick, triggerId: string, responseUrl: string | null, message: unknown): Promise<void> {
   await slackCall('views.open', { trigger_id: triggerId, view: feedbackModal(verb, c, responseUrl) })
   remember(c.rebuildId, message)
 }
@@ -68,7 +69,7 @@ export async function openFeedback(verb: 'change' | 'dismiss', c: CompetitorClic
 function readMeta(raw: string | undefined): Meta | null {
   try {
     const m = JSON.parse(raw ?? '{}') as Meta
-    return m && (m.verb === 'change' || m.verb === 'dismiss') && m.clientId && m.rebuildId ? m : null
+    return m && (m.verb === 'redo' || m.verb === 'dismiss') && m.clientId && m.rebuildId ? m : null
   } catch {
     return null
   }
@@ -96,10 +97,10 @@ export function handleFeedbackView(
   const m = readMeta(view.private_metadata)
   if (!m) return undefined
   const note = (view.state?.values?.note?.v?.value ?? '').trim()
-  if (m.verb === 'change' && !note) return { response_action: 'errors', errors: { note: 'Say what should change, or use Test this instead.' } }
+  if (m.verb === 'redo' && !note) return { response_action: 'errors', errors: { note: 'Say what should change in the preview.' } }
   defer(async () => {
-    const r: CompetitorResult = await (m.verb === 'change'
-      ? requestCompetitorTest({ clientId: m.clientId, rebuildId: m.rebuildId, daily: m.daily }, slackUserId || null, note)
+    const r: CompetitorResult = await (m.verb === 'redo'
+      ? requestPreviewRedo(m.clientId, m.rebuildId, slackUserId || null, note)
       : dismissRebuild(m.clientId, m.rebuildId, slackUserId || null, note)
     ).catch((err) => {
       console.error('[competitor] feedback failed', err)

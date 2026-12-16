@@ -11,6 +11,7 @@ import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
 import { claimVariationRequest, failVariationRequest, listVariationRequests, saveVariations } from '../lib/creativeTesting/variations'
 import { CompetitorPost, postCompetitorIdeas, postedAds, recordDropped, DroppedAd } from '../lib/creativeTesting/competitorIdeas'
+import { claimPreviewRedo, failPreviewRedo, listPreviewRedos, savePreviewRedo } from '../lib/creativeTesting/previewRedo'
 import { PRESENTATIONS } from '../lib/creativeTesting/uniqueness'
 import { loadApprovalAdset, postApprovals } from '../lib/creativeTesting/slackApproval'
 import { checkProductImages, compareAdText, isApprovedProductImage, parseProductUrl, pickProductImage, saveImageChecks } from '../lib/creativeTesting/productImages'
@@ -139,6 +140,8 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
   app.get('/creative/variation-requests', async (_req, reply) =>
     reply.send({
       requests: await listVariationRequests(),
+      // Competitor previews the team asked to remake (Redo preview). Do these too.
+      previewRedos: await listPreviewRedos(),
       vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS, elements: ELEMENTS },
     })
   )
@@ -170,6 +173,20 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
 
   // Every competitor ad already posted for the client: the agent skips these
   // (Kado refuses a repeat anyway).
+  // Redo preview (lib/creativeTesting/previewRedo.ts): claim, then post the new
+  // preview (Kado reposts it with the buttons) or say why it couldn't be made.
+  app.post<{ Params: { id: string; rebuildId: string }; Body: { run?: string } }>('/clients/:id/competitor-ideas/rebuilds/:rebuildId/claim', async (req, reply) => {
+    const r = await claimPreviewRedo(req.params.id, req.params.rebuildId, req.body?.run)
+    return r.ok ? reply.send({ claimed: true }) : reply.code(r.status).send({ errors: r.errors })
+  })
+  app.post<{ Params: { id: string; rebuildId: string }; Body: Record<string, string> }>('/clients/:id/competitor-ideas/rebuilds/:rebuildId/preview', async (req, reply) => {
+    const r = await savePreviewRedo(req.params.id, req.params.rebuildId, req.body ?? {})
+    return r.ok ? reply.send({ posted: true }) : reply.code(r.status).send({ errors: r.errors })
+  })
+  app.post<{ Params: { id: string; rebuildId: string }; Body: { reason?: string; run?: string } }>('/clients/:id/competitor-ideas/rebuilds/:rebuildId/fail', async (req, reply) => {
+    const r = await failPreviewRedo(req.params.id, req.params.rebuildId, req.body ?? {})
+    return r.ok ? reply.send({ posted: true }) : reply.code(r.status).send({ errors: r.errors })
+  })
   app.get<{ Params: { id: string } }>('/clients/:id/competitor-ideas/posted', async (req, reply) =>
     reply.send({ posted: await postedAds(req.params.id) })
   )

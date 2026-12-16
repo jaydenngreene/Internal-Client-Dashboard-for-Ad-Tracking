@@ -33,7 +33,10 @@ export const WEIGHTS: Record<AdKind, Partial<Record<ScoreKey, number>>> = {
 }
 /** Ads under this many impressions don't move the client's averages. */
 export const AVG_MIN_IMPRESSIONS = 1000
-const TOP_N = 3
+/** Up to 5 per list; the tab shows 3 and puts #4 and #5 behind an arrow (2026-12-15). */
+export const TOP_N = 5
+/** Below this many, the list says why it's short. */
+const SHOWN_ON_SCREEN = 3
 
 export type AdKind = 'video' | 'static' | 'catalog'
 
@@ -223,7 +226,7 @@ export function rankTop(sums: AdSums[], kind: AdKind, source: DecisionSource, av
   let note: string | null = null
   if (!ofKind.length) note = `No ${w} ads ran in this period.`
   else if (!ranked.length) note = `${ofKind.length} ${w} ad${ofKind.length === 1 ? '' : 's'} ran, but none had ${QUALIFY_RULE}.`
-  else if (ranked.length < TOP_N)
+  else if (ranked.length < SHOWN_ON_SCREEN)
     note = `Only ${ranked.length} of ${ofKind.length} ${w} ad${ofKind.length === 1 ? '' : 's'} had ${QUALIFY_RULE}, so only ${ranked.length === 1 ? 'one is' : `${ranked.length} are`} shown.`
   return { ads, ran: ofKind.length, qualified: ranked.length, note }
 }
@@ -232,23 +235,34 @@ export function rankTop(sums: AdSums[], kind: AdKind, source: DecisionSource, av
 export function kindAverage(sums: AdSums[], kind: AdKind, source: DecisionSource): AdMetrics | null {
   const ofKind = sums.filter((s) => s.kind === kind && s.impressions >= AVG_MIN_IMPRESSIONS)
   if (!ofKind.length) return null
+  // Pool every ad, then divide by the number of ads: rates stay pooled (each ad
+  // weighted by its volume), and counts (spend, purchases, impressions) become
+  // the average per ad, not the client's total (fixed 2026-12-15).
+  const per = 1 / ofKind.length
   const total = ofKind.reduce<AdSums>(
     (t, s) => {
-      for (const k of NUMERIC) (t[k] as number) += (s[k] as number | null) ?? 0
+      for (const k of NUMERIC) (t[k] as number) += ((s[k] as number | null) ?? 0) * per
       return t
     },
     { ...ofKind[0], ...Object.fromEntries(NUMERIC.map((k) => [k, 0])), lengthSec: null } as AdSums
   )
-  // Only ads Meta reported ThruPlays / 95% for count toward those averages.
-  const known = (k: 'thruplays' | 'p95') => ofKind.filter((s) => s[k] !== null)
-  total.thruplays = known('thruplays').length ? known('thruplays').reduce((t, s) => t + s.thruplays!, 0) : null
-  total.p95 = known('p95').length ? known('p95').reduce((t, s) => t + s.p95!, 0) : null
-  // Average % watched: weight each video's own length by its plays.
-  const withLen = ofKind.filter((s) => s.lengthSec && s.watchSecPlays > 0)
   const m = computeMetrics(total, source)
-  if (m.video && withLen.length) {
-    const w = withLen.reduce((t, s) => t + s.watchSecPlays, 0)
-    m.video.avgPctWatched = withLen.reduce((t, s) => t + Math.min(1, s.watchSecTotal / s.watchSecPlays / s.lengthSec!) * s.watchSecPlays, 0) / w
+  if (m.video) {
+    // Hold rate and the 95% point only from ads Meta reported them for, against those same ads.
+    const held = ofKind.filter((s) => s.thruplays !== null)
+    const views = held.reduce((t, s) => t + s.views3s, 0)
+    m.video.holdRate = held.length && views > 0 ? held.reduce((t, s) => t + s.thruplays!, 0) / views : null
+    m.video.thruplays = held.length ? held.reduce((t, s) => t + s.thruplays!, 0) / held.length : 0
+    const at95 = ofKind.filter((s) => s.p95 !== null)
+    const plays95 = at95.reduce((t, s) => t + s.plays, 0)
+    const p95 = m.video.retention.find((r) => r.point === '95%')!
+    p95.pct = at95.length && plays95 > 0 ? (at95.reduce((t, s) => t + s.p95!, 0) / plays95) * 100 : null
+    // Average % watched: each video's own length, weighted by its plays.
+    const withLen = ofKind.filter((s) => s.lengthSec && s.watchSecPlays > 0)
+    if (withLen.length) {
+      const w = withLen.reduce((t, s) => t + s.watchSecPlays, 0)
+      m.video.avgPctWatched = withLen.reduce((t, s) => t + Math.min(1, s.watchSecTotal / s.watchSecPlays / s.lengthSec!) * s.watchSecPlays, 0) / w
+    }
   }
   return m
 }

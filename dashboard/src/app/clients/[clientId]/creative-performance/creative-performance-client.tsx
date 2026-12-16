@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { getCreativeOverview, type CreativeKind, type CreativeMetrics, type CreativePeriod, type RankedCreative } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -65,10 +66,10 @@ export function CreativePerformanceClient({ clientId }: { clientId: string }) {
 
       {data && view && (
         <>
-          <KindCard clientId={clientId} kind="video" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "video")} />
-          <KindCard clientId={clientId} kind="static" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "static")} />
+          <KindCard key={`${period}-video`} clientId={clientId} kind="video" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "video")} />
+          <KindCard key={`${period}-static`} clientId={clientId} kind="static" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "static")} />
           {view.catalog.ran > 0 && (
-            <KindCard clientId={clientId} kind="catalog" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "catalog")} />
+            <KindCard key={`${period}-catalog`} clientId={clientId} kind="catalog" view={view} sameAsRecent={period === "allTime" && same(data.last90, data.allTime, "catalog")} />
           )}
         </>
       )}
@@ -81,11 +82,19 @@ function same(a: CreativePeriod | null, b: CreativePeriod | null, kind: Creative
   return a[kind].ads.map((x) => x.adId).join() === b[kind].ads.map((x) => x.adId).join();
 }
 
+const PER_PAGE = 3;
+
 function KindCard({ clientId, kind, view, sameAsRecent }: { clientId: string; kind: CreativeKind; view: CreativePeriod; sameAsRecent: boolean }) {
   const list = view[kind];
+  // Up to 5 come back; 3 show at a time, with an arrow to #4 and #5.
+  const [page, setPage] = useState(0);
+  const pages = Math.max(1, Math.ceil(list.ads.length / PER_PAGE));
+  const current = Math.min(page, pages - 1);
+  const first = current * PER_PAGE;
+  const shown = list.ads.slice(first, first + PER_PAGE);
   const note = [sameAsRecent ? "Same top ads as the last 90 days." : null, list.note].filter(Boolean).join(" ");
   return (
-    <Card className="px-4">
+    <Card className="relative px-4">
       <CardHeader className="px-0">
         <CardTitle className="flex items-center gap-1.5">
           {KIND_TITLE[kind]}
@@ -95,15 +104,42 @@ function KindCard({ clientId, kind, view, sameAsRecent }: { clientId: string; ki
           </span>
         </CardTitle>
         {note && <p className="mt-0.5 max-w-2xl text-xs text-muted-foreground">{note}</p>}
+        {pages > 1 && (
+          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground sm:absolute sm:right-4 sm:top-4 sm:mt-0">
+            <span className="tabular-nums">
+              {first + 1} to {first + shown.length} of {list.ads.length}
+            </span>
+            <PageButton label="Previous ads" disabled={current === 0} onClick={() => setPage(current - 1)}>
+              <ChevronLeft className="size-4" />
+            </PageButton>
+            <PageButton label="Next ads" disabled={current === pages - 1} onClick={() => setPage(current + 1)}>
+              <ChevronRight className="size-4" />
+            </PageButton>
+          </div>
+        )}
       </CardHeader>
       {list.ads.length > 0 && (
         <CardContent className="grid grid-cols-1 gap-4 px-0 lg:grid-cols-3">
-          {list.ads.map((ad, i) => (
-            <AdTile key={ad.adId} clientId={clientId} rank={i + 1} kind={kind} ad={ad} avg={view.average[kind]} />
+          {shown.map((ad, i) => (
+            <AdTile key={ad.adId} clientId={clientId} rank={first + i + 1} kind={kind} ad={ad} avg={view.average[kind]} />
           ))}
         </CardContent>
       )}
     </Card>
+  );
+}
+
+function PageButton({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background text-foreground transition-colors hover:border-primary/60 disabled:pointer-events-none disabled:opacity-40"
+    >
+      {children}
+    </button>
   );
 }
 
@@ -177,7 +213,21 @@ export function Metric({ def, m, avg, showAvg = false }: { def: MetricDef; m: Cr
   const vs = versus(def, m, avg);
   return (
     <div title={def.help} className="min-w-0">
-      <dt className="truncate text-[11px] text-muted-foreground">{def.label}</dt>
+      <dt className="flex items-center gap-1 text-[11px] text-muted-foreground">
+        <span className="truncate">{def.label}</span>
+        {def.info && (
+          // Tiles are links: a click on the "i" opens the tip, not the ad page.
+          <span
+            className="inline-flex"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <InfoTooltip text={def.info} />
+          </span>
+        )}
+      </dt>
       <dd className={cn("text-sm font-semibold tabular-nums", vs && VS_CLASS[vs])}>
         {def.show(def.get(m))}
         {vs && (

@@ -16,6 +16,7 @@ import { transcribeAndScoreCalls } from '../jobs/callTranscription/run'
 import { retryFailedWebhookDeliveries } from '../lib/outboundWebhooks'
 import { runWarehouseExports } from '../lib/bigqueryExport'
 import { runKlaviyoSync } from '../jobs/klaviyoSync/run'
+import { runJudgemeSync } from './reviews/judgeme'
 import { detectCreativeFatigue } from '../jobs/creativeFatigue/run'
 import { refreshCostPerPurchase } from '../jobs/costPerPurchase/run'
 import { detectTrackingHealthIssues } from '../jobs/trackingHealth/run'
@@ -109,6 +110,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'decision_attribution', cron: '45 3 * * *', run: runDecisionAttributionRecompute },
   // Real costs per product (fix/costs): unit costs and actual fees before the 4:45 rulebook's break-even.
   { name: 'shopify_costs', cron: '50 3 * * *', run: runShopifyCostSync },
+  // Customer reviews from Judge.me (lib/reviews), for the weekly creative plan.
+  { name: 'judgeme_sync', cron: '40 3 * * *', run: runJudgemeSync },
   { name: 'klaviyo_sync', cron: '55 3 * * *', run: runKlaviyoSync },
   { name: 'ad_cost_sync', cron: '0 4 * * *', run: () => runAdCostSync() },
   // Meta's real 7-day frequency and link CTR per ad per day (ad_fatigue_daily), before the 4:45 rulebook.

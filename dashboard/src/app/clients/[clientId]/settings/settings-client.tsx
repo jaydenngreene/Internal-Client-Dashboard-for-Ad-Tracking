@@ -1162,6 +1162,17 @@ const INTEGRATIONS: IntegrationDef[] = [
       "Klaviyo → Settings → API Keys → Create Private API Key (needs campaigns/lists/profiles scopes). List ID is under Lists & Segments → open the specific list → the gear icon shows its List ID.",
   },
   {
+    platform: "judgeme",
+    label: "Judge.me reviews",
+    category: "CRM & Remarketing",
+    fields: [
+      { key: "shop_domain", label: "Shop domain (store.myshopify.com)" },
+      { key: "api_token", label: "Private API token", type: "password" },
+    ],
+    helpText:
+      "Read-only: Kado pulls published reviews nightly at 3:40 AM ET (and right after you save) so the weekly creative plan can quote real customer reviews. Token: Judge.me admin, Settings, Integrations, View API token, Private API token. Shop domain is the .myshopify.com domain (Shopify admin, Settings, Domains). Kado keeps reviewer names as first name and last initial only, never emails.",
+  },
+  {
     platform: "alerts",
     label: "Alerts (Slack / Email / SMS)",
     category: "Alerts",

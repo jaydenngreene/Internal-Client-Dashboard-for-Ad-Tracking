@@ -7,6 +7,7 @@ import {
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
 } from '../lib/creativeTesting/store'
 
+import { etToday } from '../lib/metrics/etDate'
 import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, savePlan, strategistMemory } from '../lib/creativeTesting/weeklyPlan'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -100,10 +101,10 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       // confirmed why_notes, edits and rejection reasons, newest first. Read
       // these before drafting a plan; avoid what was rejected, lean into what
       // was confirmed.
-      ...(await strategistMemory(id)),
+      ...(await strategistMemory(id, etToday())),
       // Strategist angles no concept has used yet: each must be in the next
       // plan, or listed in skipped_strategist_angles with the reason.
-      strategistAngles: (await planContext(id, 0, todayIn(client.timezone))).angles.filter((a) => a.unused_strategist),
+      strategistAngles: (await planContext(id, 0, etToday())).angles.filter((a) => a.unused_strategist),
       planRequired: settings.plan_required,
       // With vs without each design element (domain, Black owned, catalog claim, CTA...), over ads with a final result.
       elementStats: elementStats(
@@ -141,7 +142,7 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
     const cold = await getPlan(id, settings, 'COLD')
     const slots = cold.plan?.weekly?.slots ?? cold.plan?.maxSlots ?? 0
     if (!slots) return reply.code(409).send({ errors: ['No test budget plan for this client yet (no slots this week).'] })
-    const ctx = await planContext(id, slots, todayIn(client.timezone))
+    const ctx = await planContext(id, slots, etToday())
     const errors = checkPlan(req.body, ctx)
     if (!errors.length && (await planExists(id, req.body.week_of))) errors.push(`A plan for week ${req.body.week_of} is already posted. Decide on it in Slack; it can't be posted twice.`)
     if (errors.length) return reply.code(422).send({ errors, slots, max: maxConcepts(slots) })

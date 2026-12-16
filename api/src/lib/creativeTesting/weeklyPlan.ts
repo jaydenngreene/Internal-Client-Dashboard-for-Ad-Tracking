@@ -15,6 +15,10 @@ import { db } from '../../db'
 import { slackSend, SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { Evidence, validateEvidence } from './store'
+import { addDays, EtDate } from '../metrics/etDate'
+
+/** How far back the next plan reads: the last 9 weeks of plans. */
+export const MEMORY_DAYS = 63
 
 export const WP_PREFIX = 'wp'
 export const WP_EDIT_VIEW = 'wp_edit'
@@ -64,7 +68,7 @@ export interface PlanAngle {
 export interface PlanContext {
   slots: number
   angles: PlanAngle[]
-  /** Today in the client's time zone, YYYY-MM-DD. */
+  /** Today in ET, YYYY-MM-DD. */
   today: string
 }
 
@@ -514,13 +518,13 @@ export function readAngle(v: ViewValues): { errors: Record<string, string> } | {
 // ---------- what the next plan reads ----------
 
 /** Recent plans plus the strategist's confirmed notes, edits and rejections, newest first. */
-export async function strategistMemory(clientId: string) {
+export async function strategistMemory(clientId: string, today: EtDate) {
   const [items, notes] = await Promise.all([
     db.query(
       `SELECT p.id, p.week_of::text AS week_of, p.rank, a.name AS angle, p.concept, p.status, p.strategist_edit, p.reject_reason, p.decided_at
        FROM creative_plan_items p LEFT JOIN creative_angles a ON a.id = p.angle_id
-       WHERE p.client_id = $1 AND p.week_of >= CURRENT_DATE - 63 ORDER BY p.week_of DESC, p.rank`,
-      [clientId]
+       WHERE p.client_id = $1 AND p.week_of >= $2::date ORDER BY p.week_of DESC, p.rank`,
+      [clientId, addDays(today, -MEMORY_DAYS)]
     ),
     db.query(
       `SELECT c.concept_id, c.result, c.why_note, c.why_confirmed_at FROM creative_concepts c

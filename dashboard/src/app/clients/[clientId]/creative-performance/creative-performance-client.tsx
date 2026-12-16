@@ -213,7 +213,21 @@ export function Metric({ def, m, avg, showAvg = false }: { def: MetricDef; m: Cr
   const vs = versus(def, m, avg);
   return (
     <div title={def.help} className="min-w-0">
-      <dt className="truncate text-[11px] text-muted-foreground">{def.label}</dt>
+      <dt className="flex items-center gap-1 text-[11px] text-muted-foreground">
+        <span className="truncate">{def.label}</span>
+        {def.info && (
+          // Tiles are links: a click on the "i" opens the tip, not the ad page.
+          <span
+            className="inline-flex"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <InfoTooltip text={def.info} />
+          </span>
+        )}
+      </dt>
       <dd className={cn("text-sm font-semibold tabular-nums", vs && VS_CLASS[vs])}>
         {def.show(def.get(m))}
         {vs && (

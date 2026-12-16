@@ -4,7 +4,7 @@ import type { CreativeMetrics } from "@/lib/api";
 // client's average for that kind of ad. Green = 10%+ better, red = 10%+ worse.
 
 export type Better = "higher" | "lower";
-export interface MetricDef { key: string; label: string; help: string; better: Better; get: (m: CreativeMetrics) => number | null; show: (v: number | null) => string }
+export interface MetricDef { key: string; label: string; help: string; info?: string; better: Better; get: (m: CreativeMetrics) => number | null; show: (v: number | null) => string }
 
 const money = (v: number | null) => (v === null ? "-" : `$${v.toLocaleString("en-US", { maximumFractionDigits: v >= 100 ? 0 : 2, minimumFractionDigits: v >= 100 ? 0 : 2 })}`);
 const pct = (d = 1) => (v: number | null) => (v === null ? "-" : `${(v * 100).toFixed(d)}%`);
@@ -21,14 +21,14 @@ export const RESULT_METRICS: MetricDef[] = [
 export const CLICK_METRICS: MetricDef[] = [
   { key: "impressions", label: "Impressions", help: "Times the ad was shown", better: "higher", get: (m) => m.impressions, show: whole },
   { key: "cpm", label: "CPM", help: "Cost per 1,000 impressions", better: "lower", get: (m) => m.cpm, show: money },
-  { key: "ctr", label: "Link CTR", help: "Link clicks / impressions", better: "higher", get: (m) => m.ctr, show: pct(2) },
+  { key: "ctr", label: "Link CTR", help: "Link clicks / impressions", info: "Link click-through rate: out of every 100 people who saw the ad, how many clicked the link to the website. Link clicks divided by impressions.", better: "higher", get: (m) => m.ctr, show: pct(2) },
   { key: "outboundCtr", label: "Outbound CTR", help: "Clicks that left Meta for the site / impressions", better: "higher", get: (m) => (m.outboundClicks > 0 ? m.outboundCtr : null), show: pct(2) },
   { key: "cpc", label: "Cost per click", help: "Spend / link clicks", better: "lower", get: (m) => m.cpc, show: money },
-  { key: "atcRate", label: "Add-to-cart rate", help: "Add to carts / link clicks", better: "higher", get: (m) => m.atcRate, show: pct(1) },
+  { key: "atcRate", label: "Add-to-cart rate", help: "Add to carts / link clicks", info: "Out of every 100 people who clicked through to the site, how many added something to their cart. Shows whether the ad brings in buyers, not just clickers. The landing page affects it too.", better: "higher", get: (m) => m.atcRate, show: pct(1) },
 ];
 export const VIDEO_METRICS: MetricDef[] = [
-  { key: "hookRate", label: "Hook rate", help: "3-second views / impressions: did the opening stop the scroll", better: "higher", get: (m) => m.video?.hookRate ?? null, show: pct(1) },
-  { key: "holdRate", label: "Hold rate", help: "ThruPlays (15 sec or the end) / 3-second views: did the people it hooked keep watching", better: "higher", get: (m) => m.video?.holdRate ?? null, show: pct(1) },
+  { key: "hookRate", label: "Hook rate", help: "3-second views / impressions: did the opening stop the scroll", info: "Out of every 100 people who saw the video, how many watched at least 3 seconds. Shows whether the opening stops the scroll. 3-second views divided by impressions.", better: "higher", get: (m) => m.video?.hookRate ?? null, show: pct(1) },
+  { key: "holdRate", label: "Hold rate", help: "ThruPlays (15 sec or the end) / 3-second views: did the people it hooked keep watching", info: "Out of every 100 people the hook caught (watched 3+ seconds), how many kept watching to 15 seconds or the end. Shows whether the video keeps people after the hook. ThruPlays divided by 3-second views.", better: "higher", get: (m) => m.video?.holdRate ?? null, show: pct(1) },
   { key: "bodyRetention", label: "Body retention", help: "Watched 75% / watched 25%: does the middle keep people", better: "higher", get: (m) => m.video?.bodyRetention ?? null, show: pct(0) },
   { key: "avgWatch", label: "Avg watch time", help: "Average seconds watched per play", better: "higher", get: (m) => m.video?.avgWatchSec ?? null, show: secs },
   { key: "avgPct", label: "Avg % watched", help: "Average watch time / video length", better: "higher", get: (m) => m.video?.avgPctWatched ?? null, show: pct(0) },

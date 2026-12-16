@@ -80,9 +80,16 @@ describe('the top 3', () => {
       'kado'
     )
     expect(list.ads[0].adId).toBe('carts')
-    expect(list.ads.map((a) => a.adId)).not.toContain('rich') // the top seller, with average rates
+    expect(list.ads.at(-1)!.adId).toBe('rich') // the top seller, with average rates, ranks last
     expect(list.ads.map((a) => a.adId)).not.toContain('static')
     expect(list.ads[0].score).toBeGreaterThan(1)
+  })
+  it('returns up to 5, and only explains a short list under 3', () => {
+    const many = Array.from({ length: 7 }, (_, i) => ad({ adId: `a${i}`, linkClicks: 150 + i * 10 }))
+    const five = rankTop(many, 'video', 'kado')
+    expect(five.ads).toHaveLength(5)
+    expect(five).toMatchObject({ qualified: 7, note: null })
+    expect(rankTop(many.slice(0, 4), 'video', 'kado').note).toBeNull()
   })
   it('says so when nothing qualifies or nothing ran', () => {
     expect(rankTop([ad({ kadoPurchases: 1 })], 'video', 'kado').note).toBe(

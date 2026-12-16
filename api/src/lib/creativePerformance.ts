@@ -33,7 +33,10 @@ export const WEIGHTS: Record<AdKind, Partial<Record<ScoreKey, number>>> = {
 }
 /** Ads under this many impressions don't move the client's averages. */
 export const AVG_MIN_IMPRESSIONS = 1000
-const TOP_N = 3
+/** Up to 5 per list; the tab shows 3 and puts #4 and #5 behind an arrow (2026-12-15). */
+export const TOP_N = 5
+/** Below this many, the list says why it's short. */
+const SHOWN_ON_SCREEN = 3
 
 export type AdKind = 'video' | 'static' | 'catalog'
 
@@ -223,7 +226,7 @@ export function rankTop(sums: AdSums[], kind: AdKind, source: DecisionSource, av
   let note: string | null = null
   if (!ofKind.length) note = `No ${w} ads ran in this period.`
   else if (!ranked.length) note = `${ofKind.length} ${w} ad${ofKind.length === 1 ? '' : 's'} ran, but none had ${QUALIFY_RULE}.`
-  else if (ranked.length < TOP_N)
+  else if (ranked.length < SHOWN_ON_SCREEN)
     note = `Only ${ranked.length} of ${ofKind.length} ${w} ad${ofKind.length === 1 ? '' : 's'} had ${QUALIFY_RULE}, so only ${ranked.length === 1 ? 'one is' : `${ranked.length} are`} shown.`
   return { ads, ran: ofKind.length, qualified: ranked.length, note }
 }

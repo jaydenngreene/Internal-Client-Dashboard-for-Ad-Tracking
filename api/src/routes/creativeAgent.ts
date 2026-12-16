@@ -7,7 +7,6 @@ import {
   saveBatch, saveRedo, topSellers, upsertAngles, validateAngle, addAngleEvidence, Evidence, validateEvidence,
 } from '../lib/creativeTesting/store'
 
-import { etToday } from '../lib/metrics/etDate'
 import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, savePlan, strategistMemory } from '../lib/creativeTesting/weeklyPlan'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -6,7 +6,6 @@ import { getSlackConfig } from '../slackUpdates'
 import { getClientTarget } from '../recommendations/targets'
 import { TEST_DAYS } from './decisions'
 import { startAgent, testCpa, versionsDaily, VariationSource } from './variations'
-import { todayIn } from '../recommendations/performance'
 
 // Competitor creative (2026-12-13, Jayden). On the first Monday of each month
 // (monthly since 2026-12-13) the competitor agent

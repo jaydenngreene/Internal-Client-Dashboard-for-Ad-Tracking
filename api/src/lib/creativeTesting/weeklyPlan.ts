@@ -293,7 +293,7 @@ export function planMessage(clientName: string, week: string, items: PlanItemRow
     unfurl_media: false,
     text: `Weekly creative plan · ${clientName} · week of ${week}`,
     blocks: planBlocks(clientName, week, items, slots, inspiration),
-    attachments: tag('Weekly creative plan · @creative-strategists'),
+    attachments: tag('Weekly creative plan · creative strategists and account leads decide'),
   }
 }
 

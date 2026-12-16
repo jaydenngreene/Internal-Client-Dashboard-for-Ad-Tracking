@@ -2,7 +2,8 @@ import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlocks, resolvedTodoBlock, setTodoStatus, StoredTodo, turnedOffTodoBlock } from '../lib/briefTodos'
 import { turnOffTodo } from '../lib/todoOff'
-import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover, isStrategist } from '../lib/creativeTesting/slackApproval'
+import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
+import { canDecidePlan, planItemClient } from '../lib/creativeTesting/planAccess'
 import {
   addStrategistAngle, angleModal, approveAll, approveItem, decodeWP, editItem, editModal, loadPlan, Outcome, readAngle, readEdit, readReject, refreshedPlan,
   rejectItem, rejectModal, swapItem, WP_ANGLE_VIEW, WP_EDIT_VIEW, WP_PREFIX, WP_REJECT_VIEW,
@@ -197,8 +198,10 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         // no metadata
       }
       const values = payload.view?.state?.values ?? {}
-      if (!(await isStrategist(userId))) return reply.send({ response_action: 'errors', errors: { [cb.startsWith(WP_REJECT_VIEW) ? 'reason' : cb.startsWith(WP_ANGLE_VIEW) ? 'name' : 'concept']: 'Only creative strategists and admins can do this.' } })
       const [, a, b] = cb.split(':')
+      // The Kado role on this client decides (planAccess.ts): the angle form carries the client, the others a plan item.
+      const allowed = await canDecidePlan(userId, cb.startsWith(`${WP_ANGLE_VIEW}:`) ? a : await planItemClient(a))
+      if (!allowed.ok) return reply.send({ response_action: 'errors', errors: { [cb.startsWith(WP_REJECT_VIEW) ? 'reason' : cb.startsWith(WP_ANGLE_VIEW) ? 'name' : 'concept']: allowed.message } })
       let run: () => Promise<Outcome | { ok: true } | { ok: false; message: string }>
       let refresh: { clientId: string; week: string } | null = null
       if (cb.startsWith(`${WP_EDIT_VIEW}:`)) {
@@ -237,8 +240,9 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       const act = decodeWP(payload.actions[0].action_id ?? '', payload.actions[0].selected_option?.value ?? null)
       if (!act) return reply.send()
       const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
-      if (!(await isStrategist(userId))) {
-        await say('Only creative strategists and admins can decide on the weekly plan.')
+      const allowed = await canDecidePlan(userId, 'clientId' in act ? act.clientId : await planItemClient(act.itemId))
+      if (!allowed.ok) {
+        await say(allowed.message)
         return reply.send()
       }
       const meta = JSON.stringify({ responseUrl: payload.response_url, slots: act.slots })

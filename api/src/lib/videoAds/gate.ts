@@ -1,5 +1,5 @@
 import { db } from '../../db'
-import { atLeast, getClientRole } from '../access'
+import { atLeast, EffectiveRole, getClientRole } from '../access'
 import { slackCall } from '../slackChannels'
 
 // Who may launch a video ad from Slack, and where (2026-12-11, Jayden).
@@ -31,21 +31,29 @@ export async function clientForChannel(channelId: string, channelName?: string):
   return { ok: true, clientId: hit[0].client_id, clientName: hit[0].name }
 }
 
-/** The Kado user behind a Slack user, if they may edit this client. */
-export async function kadoUserFor(slackUserId: string, clientId: string): Promise<UserGate> {
+export type RoleGate = { ok: true; kadoUserId: string; role: EffectiveRole | null } | { ok: false; message: string }
+
+/** The Kado user behind a Slack user and their role on this client (team members only, never guests). */
+export async function kadoRoleFor(slackUserId: string, clientId: string): Promise<RoleGate> {
   if (!slackUserId) return { ok: false, message: "Kado couldn't tell who you are in Slack." }
   const info = await slackCall('users.info', { user: slackUserId }, true).catch(() => null)
   const u = info?.user as { is_bot?: boolean; deleted?: boolean; is_restricted?: boolean; is_ultra_restricted?: boolean; profile?: { email?: string } } | undefined
   if (!u) return { ok: false, message: "Kado couldn't look you up in Slack. Try again in a minute." }
-  if (u.is_bot || u.deleted) return { ok: false, message: 'Only GCG team members can make ads.' }
-  if (u.is_restricted || u.is_ultra_restricted) return { ok: false, message: 'Guests in this Slack can not make ads.' }
+  if (u.is_bot || u.deleted) return { ok: false, message: 'Only GCG team members can do this.' }
+  if (u.is_restricted || u.is_ultra_restricted) return { ok: false, message: "Guests in this Slack can't do this." }
   const email = (u.profile?.email ?? '').trim().toLowerCase()
   if (!email) return { ok: false, message: "Kado can't see your Slack email, so it can't match you to a Kado login." }
   const { rows } = await db.query<{ id: string }>(`SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, [email])
   if (!rows[0]) return { ok: false, message: `No Kado login uses ${email}. Ask an admin to add you in Kado (Team).` }
-  const role = await getClientRole(clientId, rows[0].id)
-  if (!atLeast(role, 'media_buyer')) return { ok: false, message: 'You need edit access on this client in Kado (media buyer, account lead or admin) to make ads.' }
-  return { ok: true, kadoUserId: rows[0].id }
+  return { ok: true, kadoUserId: rows[0].id, role: await getClientRole(clientId, rows[0].id) }
+}
+
+/** The Kado user behind a Slack user, if they may edit this client. */
+export async function kadoUserFor(slackUserId: string, clientId: string): Promise<UserGate> {
+  const r = await kadoRoleFor(slackUserId, clientId)
+  if (!r.ok) return r
+  if (!atLeast(r.role, 'media_buyer')) return { ok: false, message: 'You need edit access on this client in Kado (media buyer, account lead or admin) to make ads.' }
+  return { ok: true, kadoUserId: r.kadoUserId }
 }
 
 /** Both checks. */

@@ -4,6 +4,7 @@ import { buildOnboardingChannel, SopFile } from '../lib/onboardingChannel'
 import { SlackError } from '../lib/slackChannels'
 import { atLeast, displayNameSql, getAgencyContext, isRole, ROLE_LABEL, roleOrderSql } from '../lib/access'
 import { createInvite } from '../lib/invites'
+import { afterRoleSet } from '../lib/creativeChannel'
 import { isValidEmail } from '../lib/validation'
 import { parseAllowlistInput, getTeamAllowlist, saveTeamAllowlist, teamEmailError } from '../lib/teamAllowlist'
 
@@ -194,6 +195,7 @@ export async function teamRoutes(app: FastifyInstance) {
           [ctx.ownerUserId, userId, role]
         )
       }
+      afterRoleSet(userId, role)
       return reply.send({ ok: true })
     }
   )

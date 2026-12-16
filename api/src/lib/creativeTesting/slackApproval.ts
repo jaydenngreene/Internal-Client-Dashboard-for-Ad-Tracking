@@ -334,20 +334,6 @@ export async function isApprover(slackUserId: string): Promise<boolean> {
   return inSlackGroup(slackUserId, token, process.env.KADO_SLACK_MEDIA_BUYER_GROUP ?? 'media-buyers')
 }
 
-/**
- * Who can approve, edit, reject or swap weekly plan concepts and confirm
- * why_notes: Slack admins, KADO_CREATIVE_APPROVERS, or the @creative-strategists
- * group (KADO_SLACK_STRATEGIST_GROUP). Media buyers are not strategists.
- */
-export async function isStrategist(slackUserId: string): Promise<boolean> {
-  if (!slackUserId) return false
-  if (inApproverList(slackUserId)) return true
-  const token = process.env.KADO_SLACK_BOT_TOKEN
-  if (!token) return false
-  if (await isSlackAdmin(slackUserId, token)) return true
-  return inSlackGroup(slackUserId, token, process.env.KADO_SLACK_STRATEGIST_GROUP ?? 'creative-strategists')
-}
-
 // ---------- data ----------
 
 export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset | null> {

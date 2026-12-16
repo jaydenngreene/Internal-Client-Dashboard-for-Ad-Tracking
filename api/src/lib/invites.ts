@@ -1,4 +1,5 @@
 import { db } from '../db'
+import { afterRoleSet } from './creativeChannel'
 import { generateRandomToken, hashToken } from './auth'
 import { sendEmail } from './email'
 import { Role, ROLE_LABEL } from './access'
@@ -122,4 +123,5 @@ export async function applyInvite(inv: OpenInvite, userId: string): Promise<void
     )
   }
   await db.query(`UPDATE team_invites SET accepted_at = NOW() WHERE id = $1`, [inv.id])
+  afterRoleSet(userId, inv.role)
 }

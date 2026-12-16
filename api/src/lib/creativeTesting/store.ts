@@ -40,6 +40,8 @@ export interface CreativeSettings {
   test_mode: TestMode
   /** A SCALE ad's 14-day ROAS must reach max(this, target_roas) to be iterated (purchase-based clients). */
   iterate_min_roas: number
+  /** Weekly plan switchover: when on, a batch builds only strategist-approved plan concepts. Off until approved. */
+  plan_required: boolean
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -69,6 +71,7 @@ export async function getSettings(clientId: string): Promise<CreativeSettings> {
     image_model: (r.image_model as string) ?? 'nano_banana_3',
     test_mode: r.test_mode === 'volume' ? 'volume' : 'standard',
     iterate_min_roas: num(r.iterate_min_roas) ?? DEFAULT_ITERATE_MIN_ROAS,
+    plan_required: Boolean(r.plan_required),
   }
 }
 
@@ -121,39 +124,89 @@ export async function getPlan(clientId: string, s: CreativeSettings, group: 'COL
 
 export const ANGLE_TYPES = ['pain', 'desire', 'objection', 'use_case', 'identity', 'comparison', 'social_proof', 'gifting', 'seasonal'] as const
 
+export const ANGLE_SOURCES = ['own_winner', 'customer_voice', 'competitor', 'trend', 'strategist'] as const
+export const EVIDENCE_KINDS = ['kado', 'review', 'competitor', 'trend', 'strategist'] as const
+
+/** One piece of proof behind an angle. Review quotes name the reviewer as first name + last initial at most. */
+export interface Evidence {
+  kind: (typeof EVIDENCE_KINDS)[number]
+  text: string
+  url?: string
+  product?: string
+  date?: string
+}
+
 export interface AngleInput {
   name: string
   angle_type: (typeof ANGLE_TYPES)[number]
   core_message: string
   ica_segment?: string | null
   notes?: string | null
+  /** Where the angle came from. Optional, so today's calls keep working. */
+  source?: (typeof ANGLE_SOURCES)[number]
+  evidence?: Evidence[]
+  /** 'proposed' = research suggests it; no batch can use it until a strategist accepts it. */
+  status?: 'proposed'
+  proposed_by?: string
+}
+
+export function validateEvidence(e: Evidence[] | undefined, where: string): string | null {
+  if (e === undefined) return null
+  if (!Array.isArray(e) || e.length > 20) return `${where}: evidence must be a list of at most 20`
+  for (const x of e) {
+    if (!x || !EVIDENCE_KINDS.includes(x.kind)) return `${where}: evidence kind must be one of: ${EVIDENCE_KINDS.join(', ')}`
+    if (typeof x.text !== 'string' || !x.text.trim() || x.text.length > 1000) return `${where}: evidence text required, 1000 characters at most`
+    if (x.url !== undefined && !/^https?:\/\//.test(String(x.url))) return `${where}: evidence url must be a web link`
+    if (x.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(x.date))) return `${where}: evidence date must be YYYY-MM-DD`
+  }
+  return null
 }
 
 export function validateAngle(a: AngleInput): string | null {
   if (!a || typeof a.name !== 'string' || !a.name.trim()) return 'angle name required'
   if (!ANGLE_TYPES.includes(a.angle_type)) return `angle_type must be one of: ${ANGLE_TYPES.join(', ')}`
   if (typeof a.core_message !== 'string' || !a.core_message.trim()) return `angle "${a.name}" needs a one sentence core_message`
-  return null
+  if (a.source !== undefined && !ANGLE_SOURCES.includes(a.source)) return `angle "${a.name}": source must be one of: ${ANGLE_SOURCES.join(', ')}`
+  if (a.status !== undefined && a.status !== 'proposed') return `angle "${a.name}": status can only be "proposed" (or left out)`
+  if (a.status === 'proposed' && !a.evidence?.length) return `angle "${a.name}": a proposed angle needs evidence`
+  return validateEvidence(a.evidence, `angle "${a.name}"`)
 }
 
-// New angles enter as untested. Existing ones keep their status; only the
-// wording and notes can change here. Status changes come from results.
+// New angles enter as untested, or as proposed when research suggests them.
+// Existing ones keep their status and source; only the wording and notes can
+// change here, and new evidence is added. Status changes come from results
+// and from a strategist accepting a proposed angle.
 export async function upsertAngles(clientId: string, angles: AngleInput[]): Promise<void> {
   for (const a of angles) {
     await db.query(
-      `INSERT INTO creative_angles (client_id, name, angle_type, core_message, ica_segment, notes)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO creative_angles (client_id, name, angle_type, core_message, ica_segment, notes, status, source, evidence, proposed_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
        ON CONFLICT (client_id, name) DO UPDATE SET
          angle_type = EXCLUDED.angle_type, core_message = EXCLUDED.core_message,
-         ica_segment = EXCLUDED.ica_segment, notes = COALESCE(EXCLUDED.notes, creative_angles.notes)`,
-      [clientId, a.name.trim(), a.angle_type, a.core_message.trim(), a.ica_segment ?? null, a.notes ?? null]
+         ica_segment = EXCLUDED.ica_segment, notes = COALESCE(EXCLUDED.notes, creative_angles.notes),
+         source = COALESCE(creative_angles.source, EXCLUDED.source),
+         evidence = creative_angles.evidence || EXCLUDED.evidence`,
+      [
+        clientId, a.name.trim(), a.angle_type, a.core_message.trim(), a.ica_segment ?? null, a.notes ?? null,
+        a.status === 'proposed' ? 'proposed' : 'untested', a.source ?? null, JSON.stringify(a.evidence ?? []), a.proposed_by ?? null,
+      ]
     )
   }
+}
+
+/** Adds proof to an angle. Returns false if the angle isn't this client's. */
+export async function addAngleEvidence(clientId: string, angleId: string, evidence: Evidence[]): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE creative_angles SET evidence = evidence || $3::jsonb WHERE id = $1 AND client_id = $2`,
+    [angleId, clientId, JSON.stringify(evidence)]
+  )
+  return (rowCount ?? 0) > 0
 }
 
 export async function listAngles(clientId: string) {
   const { rows } = await db.query(
     `SELECT a.id, a.name, a.angle_type, a.core_message, a.ica_segment, a.status, a.first_tested_week, a.retired_at::text AS retired_at, a.notes,
+            a.source, a.evidence,
             COUNT(c.id) FILTER (WHERE c.meta_ad_id IS NOT NULL) AS ads_made,
             COUNT(c.id) FILTER (WHERE c.result = 'winner') AS winners,
             COUNT(DISTINCT s.launch_date) FILTER (WHERE s.status IN ('live', 'manual_done', 'ended')) AS weeks_run,
@@ -580,6 +633,7 @@ export async function checkBatch(clientId: string, b: BatchInput): Promise<Batch
     const angle = angleByName.get(String(set.angle ?? '').trim().toLowerCase())
     if (!angle) errors.push(`${where}: angle "${set.angle}" is not in the angle bank. Add it first.`)
     else if (angle.status === 'retired') errors.push(`${where}: angle "${angle.name}" is retired. A retired angle can come back after 90 days only as a revisit.`)
+    else if (angle.status === 'proposed') errors.push(`${where}: angle "${angle.name}" is only proposed. A creative strategist has to accept it before it can be tested.`)
     const n = set.ads?.length ?? 0
     if (n < 3 || n > 5) errors.push(`${where}: ${n} ads; an ad set takes 3 to 5.`)
     groups.push({ where, iteration: false, slot: set.slot, angleName: angle?.name ?? String(set.angle ?? ''), angleId: angle?.id ?? null, ads: Array.isArray(set.ads) ? set.ads : [] })

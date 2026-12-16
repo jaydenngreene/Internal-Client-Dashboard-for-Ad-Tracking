@@ -2,7 +2,13 @@ import crypto from 'node:crypto'
 import { FastifyInstance } from 'fastify'
 import { isTodoId, openTodoBlocks, resolvedTodoBlock, setTodoStatus, StoredTodo, turnedOffTodoBlock } from '../lib/briefTodos'
 import { turnOffTodo } from '../lib/todoOff'
-import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover } from '../lib/creativeTesting/slackApproval'
+import { ACTION_PREFIX, applyDecision, decidedMessage, decodeDecision, isApprover, isStrategist } from '../lib/creativeTesting/slackApproval'
+import {
+  addStrategistAngle, angleModal, approveAll, approveItem, decodeWP, editItem, editModal, loadPlan, Outcome, readAngle, readEdit, readReject, refreshedPlan,
+  rejectItem, rejectModal, swapItem, WP_ANGLE_VIEW, WP_EDIT_VIEW, WP_PREFIX, WP_REJECT_VIEW,
+} from '../lib/creativeTesting/weeklyPlan'
+import { slackCall } from '../lib/slackChannels'
+import { db } from '../db'
 import { buildAdset, markManualDone, retryBuild, withoutImages } from '../lib/creativeTesting/metaBuilder'
 import { applyRec, decodeRec, REC_PREFIX, resolvedRecMessage } from '../lib/recActions'
 import { decodeVariation, dismissVariations, requestedMessage, requestVariations, VAR_PREFIX } from '../lib/creativeTesting/variations'
@@ -53,7 +59,7 @@ interface SlackAttachment {
 interface InteractionPayload {
   type?: string
   trigger_id?: string
-  view?: { id?: string; hash?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } }
+  view?: { id?: string; hash?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null; selected_option?: { value?: string } | null }>> } }
   channel?: { id?: string; name?: string }
   container?: { channel_id?: string }
   user?: { id?: string; name?: string; username?: string }
@@ -181,9 +187,101 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
       return reply.send(errors ? { response_action: 'errors', errors } : undefined)
     }
 
+    // Weekly plan forms (lib/creativeTesting/weeklyPlan.ts): Edit, Reject, Add an angle.
+    const cb = payload.view?.callback_id ?? ''
+    if (payload.type === 'view_submission' && [WP_EDIT_VIEW, WP_REJECT_VIEW, WP_ANGLE_VIEW].some((v) => cb.startsWith(`${v}:`))) {
+      let meta: { responseUrl?: string; slots?: number } = {}
+      try {
+        meta = JSON.parse(payload.view?.private_metadata ?? '{}')
+      } catch {
+        // no metadata
+      }
+      const values = payload.view?.state?.values ?? {}
+      if (!(await isStrategist(userId))) return reply.send({ response_action: 'errors', errors: { [cb.startsWith(WP_REJECT_VIEW) ? 'reason' : cb.startsWith(WP_ANGLE_VIEW) ? 'name' : 'concept']: 'Only creative strategists and admins can do this.' } })
+      const [, a, b] = cb.split(':')
+      let run: () => Promise<Outcome | { ok: true } | { ok: false; message: string }>
+      let refresh: { clientId: string; week: string } | null = null
+      if (cb.startsWith(`${WP_EDIT_VIEW}:`)) {
+        const r = readEdit(values)
+        if ('errors' in r) return reply.send({ response_action: 'errors', errors: r.errors })
+        run = () => editItem(a, r.edit, userId)
+      } else if (cb.startsWith(`${WP_REJECT_VIEW}:`)) {
+        const r = readReject(values)
+        if ('errors' in r) return reply.send({ response_action: 'errors', errors: r.errors })
+        run = () => rejectItem(a, r.reason, userId)
+      } else {
+        const r = readAngle(values)
+        if ('errors' in r) return reply.send({ response_action: 'errors', errors: r.errors })
+        refresh = { clientId: a, week: b }
+        run = () => addStrategistAngle(a, r.angle, userId)
+      }
+      setImmediate(async () => {
+        const out = await run().catch((err) => {
+          console.error('[plan] form failed', err)
+          return { ok: false as const, message: 'Kado hit an error saving that. Nothing changed. Try again in a minute.' }
+        })
+        if (!out.ok) return void respond(meta.responseUrl, { response_type: 'ephemeral', replace_original: false, text: out.message })
+        const where = 'clientId' in out ? { clientId: out.clientId, week: out.week } : refresh
+        if (refresh) await respond(meta.responseUrl, { response_type: 'ephemeral', replace_original: false, text: 'Angle added. The next plan has to use it or say why not.' })
+        if (where) await respond(meta.responseUrl, await refreshedPlan(where.clientId, where.week, meta.slots ?? 0))
+      })
+      return reply.send()
+    }
+
     if (payload.type !== 'block_actions' || !payload.actions?.length) return reply.send()
     // SOP cards (lib/sopActions.ts): follow-ups, breakout, raise options.
     if (isSopAction(payload.actions[0].action_id)) return reply.send(handleSopAction(payload, userId))
+
+    // Weekly plan buttons: Approve, Edit, Reject, Swap, Approve all, Add an angle.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${WP_PREFIX}:`)) {
+      const act = decodeWP(payload.actions[0].action_id ?? '', payload.actions[0].selected_option?.value ?? null)
+      if (!act) return reply.send()
+      const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
+      if (!(await isStrategist(userId))) {
+        await say('Only creative strategists and admins can decide on the weekly plan.')
+        return reply.send()
+      }
+      const meta = JSON.stringify({ responseUrl: payload.response_url, slots: act.slots })
+      if (act.kind === 'edit' || act.kind === 'reject' || act.kind === 'angle') {
+        // Forms must open within 3 seconds of the click (trigger_id expiry).
+        try {
+          let view: Record<string, unknown>
+          if (act.kind === 'angle') view = angleModal(act.clientId, act.week, payload.response_url ?? '', act.slots)
+          else if (act.kind === 'reject') view = rejectModal(act.itemId, payload.response_url ?? '', act.slots)
+          else {
+            const itemId = (act as { itemId: string }).itemId
+            const { rows } = await db.query<{ client_id: string; week_of: string }>(`SELECT client_id, week_of::text AS week_of FROM creative_plan_items WHERE id = $1`, [itemId])
+            const item = rows[0] ? (await loadPlan(rows[0].client_id, rows[0].week_of)).find((r) => r.id === itemId) : null
+            if (!item || item.status !== 'proposed') {
+              await say(item ? `Already decided (${item.status}).` : 'That concept is gone.')
+              return reply.send()
+            }
+            view = editModal(item, payload.response_url ?? '', act.slots)
+          }
+          view.private_metadata = meta
+          await slackCall('views.open', { trigger_id: payload.trigger_id, view })
+        } catch (err) {
+          console.error('[plan] modal failed', err)
+          await say('Kado could not open the form. Try again in a minute.')
+        }
+        return reply.send()
+      }
+      const decide =
+        act.kind === 'approve' ? () => approveItem(act.itemId, userId)
+        : act.kind === 'swap' ? () => swapItem(act.itemId, act.withId, userId)
+        : act.kind === 'all' ? () => approveAll(act.clientId, act.week, act.slots, userId)
+        : null
+      if (!decide) return reply.send()
+      setImmediate(async () => {
+        const out = await decide().catch((err) => {
+          console.error('[plan] decision failed', err)
+          return { ok: false as const, message: 'Kado hit an error saving that. Nothing changed. Try again in a minute.' }
+        })
+        if (!out.ok) return void say(out.message)
+        await respond(payload.response_url, await refreshedPlan(out.clientId, out.week, act.slots))
+      })
+      return reply.send()
+    }
 
     // Video ad form: the "Open the form" button under "@Kado new ad", and the
     // form's own "Where it goes" / campaign pickers (rebuild the form).

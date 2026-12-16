@@ -116,17 +116,17 @@ describe('the post', () => {
     expect(button.text.text).toBe('Test this ($18/day)')
     expect(button.confirm.text.text).toContain('on top of the planned weekly tests')
   })
-  it('adds Test with changes and Dismiss under every rebuild', () => {
+  it('adds Redo preview and Dismiss under every rebuild', () => {
     const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], 18) as any[]
-    const [, change, dismiss] = blocks.find((b) => b.type === 'actions').elements
-    expect(change).toMatchObject({ action_id: `cmp:change:${CLIENT}:${REBUILD}`, value: '18', text: { text: 'Test with changes' } })
+    const [, redo, dismiss] = blocks.find((b) => b.type === 'actions').elements
+    expect(redo).toMatchObject({ action_id: `cmp:redo:${CLIENT}:${REBUILD}`, text: { text: 'Redo preview' } })
     expect(dismiss).toMatchObject({ action_id: `cmp:dismiss:${CLIENT}:${REBUILD}`, style: 'danger', text: { text: 'Dismiss' } })
   })
-  it('has only Dismiss without a target cost per purchase', () => {
+  it('has no Test this without a target cost per purchase', () => {
     const blocks = ideaBlocks(CLIENT, 1, competitor(), [{ ...rebuild(), id: REBUILD }], null) as any[]
     const actions = blocks.filter((b) => b.type === 'actions')
     expect(actions).toHaveLength(1)
-    expect(actions[0].elements.map((e: any) => e.text.text)).toEqual(['Dismiss'])
+    expect(actions[0].elements.map((e: any) => e.text.text)).toEqual(['Redo preview', 'Dismiss'])
   })
   it('lists videos as links', () => {
     const blocks = videoBlocks([{ brand: 'HGC', ad_library_url: 'https://www.facebook.com/ads/library/?id=1', days_running: 40, copies: 1, primary_text: 'x', headline: '' }]) as any[]
@@ -141,10 +141,11 @@ describe('pressing Test this', () => {
     expect(decodeCompetitor(`var:make:${CLIENT}:${REBUILD}`, '18')).toBeNull()
     expect(decodeCompetitor(`cmp:test:${CLIENT}:${REBUILD}`, '5000')).toBeNull()
   })
-  it('decodes Test with changes and Dismiss', () => {
-    expect(decodeCompetitorAction(`cmp:change:${CLIENT}:${REBUILD}`, '18')).toEqual({ verb: 'change', clientId: CLIENT, rebuildId: REBUILD, daily: 18 })
+  it('decodes Redo preview and Dismiss', () => {
+    expect(decodeCompetitorAction(`cmp:redo:${CLIENT}:${REBUILD}`, '0')).toEqual({ verb: 'redo', clientId: CLIENT, rebuildId: REBUILD, daily: 0 })
     expect(decodeCompetitorAction(`cmp:dismiss:${CLIENT}:${REBUILD}`, '0')).toEqual({ verb: 'dismiss', clientId: CLIENT, rebuildId: REBUILD, daily: 0 })
-    expect(decodeCompetitorAction(`cmp:change:${CLIENT}:${REBUILD}`, '0')).toBeNull()
+    expect(decodeCompetitorAction(`cmp:change:${CLIENT}:${REBUILD}`, '18')).toBeNull()
+    expect(decodeCompetitorAction(`cmp:test:${CLIENT}:${REBUILD}`, '0')).toBeNull()
     expect(decodeCompetitorAction(`cmp:nuke:${CLIENT}:${REBUILD}`, '18')).toBeNull()
     expect(decodeCompetitor(`cmp:dismiss:${CLIENT}:${REBUILD}`, '0')).toBeNull()
   })
@@ -158,19 +159,16 @@ describe('pressing Test this', () => {
     expect(source).toMatchObject({ kind: 'competitor', audience: 'COLD', primary_text: 'He shook up the world.', image_url: 'https://cdn.higgsfield.ai/out/b.png' })
     expect(source.competitor.ad_library_url).toContain('ads/library')
   })
-  it('sends the changes to the creative agent and marks the rebuild as testing', async () => {
-    const r = await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1', '  Use the green colorway.  ')
-    expect(r.ok && r.summary).toContain('with changes')
-    expect(r.ok && r.summary).toContain('*Changes:* Use the green colorway.')
-    const insert = state.writes.find((w) => w.sql.includes('INSERT INTO ad_variation_requests'))!
-    expect(JSON.parse(insert.params[5] as string).changes).toBe('Use the green colorway.')
-    const mark = state.writes.find((w) => w.sql.includes("SET status = 'testing'"))!
-    expect(mark.params).toEqual([REBUILD, CLIENT, 'Use the green colorway.', 'U1'])
-  })
-  it('sends no changes field for a plain Test this', async () => {
+  it('marks the rebuild as testing, keeping any note', async () => {
     await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1')
-    const insert = state.writes.find((w) => w.sql.includes('INSERT INTO ad_variation_requests'))!
-    expect(JSON.parse(insert.params[5] as string)).not.toHaveProperty('changes')
+    const mark = state.writes.find((w) => w.sql.includes("SET status = 'testing'"))!
+    expect(mark.sql).not.toContain('feedback')
+    expect(mark.params).toEqual([REBUILD, CLIENT, 'U1'])
+  })
+  it('never tests a version whose new preview is being made', async () => {
+    state.rebuild = { ...state.rebuild!, status: 'redo' }
+    const r = await requestCompetitorTest({ clientId: CLIENT, rebuildId: REBUILD, daily: 18 }, 'U1')
+    expect(r.ok).toBe(false)
   })
   it('never tests a dismissed version', async () => {
     state.rebuild = { ...state.rebuild!, status: 'dismissed' }
@@ -182,7 +180,7 @@ describe('pressing Test this', () => {
     const r = await dismissRebuild(CLIENT, REBUILD, 'U1', ' Too close to their design ')
     expect(r.ok && r.summary).toBe(':no_entry_sign: Dismissed by <@U1>. Why: Too close to their design')
     const w = state.writes.find((x) => x.sql.includes("SET status = 'dismissed'"))!
-    expect(w.sql).toContain("status = 'open'")
+    expect(w.sql).toContain("status IN ('open', 'redo')")
     expect(w.params).toEqual([REBUILD, CLIENT, 'Too close to their design', 'U1'])
   })
   it('never starts the same version twice', async () => {

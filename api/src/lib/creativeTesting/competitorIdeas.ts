@@ -39,8 +39,8 @@ export const MIN_DAYS_RUNNING = 30
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const AD_LIBRARY_RE = /^https:\/\/(www\.)?facebook\.com\/ads\/library\/\?id=\d{5,25}$/
-const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+export const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
 const plain = (t: string) => ({ type: 'plain_text', text: t })
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
@@ -133,6 +133,19 @@ function checkCompetitor(c: Partial<CompetitorAd> | undefined, at: string, error
   if (!Number.isInteger(c.copies) || (c.copies as number) < 1 || (c.copies as number) > 1000) errors.push(`${at}: copies must be 1 or more.`)
 }
 
+/** Every problem with one rebuild (also used for a redone preview). */
+export function checkRebuild(r: Partial<Rebuild> | undefined, rat: string, errors: string[]): void {
+  if (!safeImageUrl(str(r?.image_url))) errors.push(`${rat}: image_url must be an https link to the finished image.`)
+  for (const k of ['angle', 'primary_text', 'ad_headline', 'ad_description'] as const) if (!str(r?.[k])) errors.push(`${rat}: ${k} required.`)
+  if (str(r?.ad_headline).length > 60) errors.push(`${rat}: ad_headline is over 60 characters.`)
+  if (str(r?.primary_text).length > 2000) errors.push(`${rat}: primary_text is over 2,000 characters.`)
+  try {
+    if (new URL(str(r?.landing_url)).protocol !== 'https:') throw new Error()
+  } catch {
+    errors.push(`${rat}: landing_url must be the client's https product or collection page.`)
+  }
+}
+
 /**
  * Every problem with a post, or none. Nothing is downloaded or posted when
  * there's one. Fills in each ad's days_running from its start_date.
@@ -152,18 +165,7 @@ export function checkPost(p: Partial<CompetitorPost> | undefined, today: string 
     if (!str(idea?.competitor?.why)) errors.push(`${at} competitor: why required (what proves it wins).`)
     const rebuilds = Array.isArray(idea?.rebuilds) ? idea.rebuilds : []
     if (rebuilds.length < 1 || rebuilds.length > MAX_REBUILDS) errors.push(`${at}: 1 to ${MAX_REBUILDS} rebuilds.`)
-    rebuilds.forEach((r, j) => {
-      const rat = `${at} rebuild ${j + 1}`
-      if (!safeImageUrl(str(r?.image_url))) errors.push(`${rat}: image_url must be an https link to the finished image.`)
-      for (const k of ['angle', 'primary_text', 'ad_headline', 'ad_description'] as const) if (!str(r?.[k])) errors.push(`${rat}: ${k} required.`)
-      if (str(r?.ad_headline).length > 60) errors.push(`${rat}: ad_headline is over 60 characters.`)
-      if (str(r?.primary_text).length > 2000) errors.push(`${rat}: primary_text is over 2,000 characters.`)
-      try {
-        if (new URL(str(r?.landing_url)).protocol !== 'https:') throw new Error()
-      } catch {
-        errors.push(`${rat}: landing_url must be the client's https product or collection page.`)
-      }
-    })
+    rebuilds.forEach((r, j) => checkRebuild(r, `${at} rebuild ${j + 1}`, errors))
   })
   videos.forEach((v, i) => checkCompetitor(v, `Video ${i + 1}`, errors, false, today))
   return errors
@@ -174,16 +176,20 @@ export function checkPost(p: Partial<CompetitorPost> | undefined, today: string 
 /** The Ad Library id in an ad_library_url (already checked by checkPost). */
 export const adIdOf = (url: string) => /[?&]id=(\d+)/.exec(url)?.[1] ?? ''
 
-type TeamNote = { verdict: 'testing' | 'dismissed'; note: string | null; at: string }
+type TeamNote = { verdict: 'open' | 'redo' | 'testing' | 'dismissed'; note: string | null; redo_notes: string[]; at: string | null }
 type UsedAd = { ad_id: string; kind: string; brand: string; status: string; reason: string | null; posted_at: string; team?: TeamNote[] }
 
 /** Every competitor ad already used for this client (posted, or made and dropped), newest first. */
 export async function postedAds(clientId: string): Promise<UsedAd[]> {
   const { rows } = await db.query<UsedAd>(
     `SELECT p.ad_id, p.kind, p.brand, p.status, p.reason, p.posted_at,
-            COALESCE((SELECT json_agg(json_build_object('verdict', r.status, 'note', r.feedback, 'at', r.decided_at) ORDER BY r.decided_at)
+            COALESCE((SELECT json_agg(json_build_object(
+                               'verdict', r.status,
+                               'note', CASE WHEN r.status = 'dismissed' THEN r.feedback END,
+                               'redo_notes', (SELECT COALESCE(json_agg(h->>'note'), '[]'::json) FROM jsonb_array_elements(r.history) h),
+                               'at', r.decided_at) ORDER BY r.created_at)
                         FROM competitor_rebuilds r
-                       WHERE r.client_id = p.client_id AND r.status <> 'open'
+                       WHERE r.client_id = p.client_id AND (r.status <> 'open' OR jsonb_array_length(r.history) > 0)
                          AND substring(r.competitor->>'ad_library_url' from '[?&]id=([0-9]+)') = p.ad_id), '[]'::json) AS team
        FROM competitor_posted p WHERE p.client_id = $1 ORDER BY p.posted_at DESC`,
     [clientId]
@@ -250,7 +256,7 @@ export async function recordDropped(clientId: string, ads: Partial<DroppedAd>[] 
 
 // ---------- saving images ----------
 
-function kadoBase(): string {
+export function kadoBase(): string {
   const base = (process.env.API_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '')
   if (!base) throw new Error("Kado doesn't know its own web address (API_URL), so it can't keep copies of the images.")
   return base
@@ -271,7 +277,7 @@ export async function fitImage(data: Buffer, type: string): Promise<{ data: Buff
 }
 
 /** Copies an image into Kado: Facebook's and the generator's links expire, Slack needs one that lasts. */
-async function keepImage(url: string, base: string): Promise<string> {
+export async function keepImage(url: string, base: string): Promise<string> {
   if (url.startsWith(`${base}/uploads/`)) return url
   // Follow up to 3 redirects by hand, checking each address like the first.
   let at = url
@@ -318,9 +324,17 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
   if (copy.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: copy.join('\n') }] })
   rebuilds.forEach((r, i) => {
     blocks.push({ type: 'divider' })
-    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `:art: *Our version${rebuilds.length > 1 ? ` ${i + 1}` : ''}* · ${esc(cut(r.angle, 300))}` } })
-    blocks.push({ type: 'image', image_url: r.image_url, alt_text: cut(`Our version of the ${c.brand} ad`, 200) })
-    blocks.push({
+    blocks.push(...rebuildBlocks(clientId, c.brand, r, daily, `Our version${rebuilds.length > 1 ? ` ${i + 1}` : ''}`))
+  })
+  return blocks
+}
+
+/** One rebuild: its angle, preview, copy and buttons (Test this, Redo preview, Dismiss). */
+export function rebuildBlocks(clientId: string, brand: string, r: SavedRebuild, daily: number | null, label: string): unknown[] {
+  const blocks: unknown[] = [
+    { type: 'section', text: { type: 'mrkdwn', text: `:art: *${label}* · ${esc(cut(r.angle, 300))}` } },
+    { type: 'image', image_url: r.image_url, alt_text: cut(`Our version of the ${brand} ad`, 200) },
+    {
       type: 'section',
       block_id: `${CMP_PREFIX}:${r.id}`,
       text: {
@@ -330,43 +344,38 @@ export function ideaBlocks(clientId: string, n: number, c: CompetitorAd, rebuild
           2900
         ),
       },
-    })
-    const dismiss = {
-      type: 'button',
-      style: 'danger',
-      action_id: `${CMP_PREFIX}:dismiss:${clientId}:${r.id}`,
-      value: '0',
-      text: plain('Dismiss'),
-    }
-    if (daily === null) {
-      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'No test button: this client has no target cost per purchase in Kado yet.' }] })
-      blocks.push({ type: 'actions', block_id: `cmpact:${r.id}`, elements: [dismiss] })
-      return
-    }
-    blocks.push({
-      type: 'actions',
-      block_id: `cmpact:${r.id}`,
-      elements: [
-        {
-          type: 'button',
-          style: 'primary',
-          action_id: `${CMP_PREFIX}:test:${clientId}:${r.id}`,
-          value: String(daily),
-          text: plain(`Test this ($${daily}/day)`),
-          confirm: {
-            title: plain('Test this version?'),
-            text: {
-              type: 'mrkdwn',
-              text: cut(`Did the client OK *$${daily} more a day* for ${TEST_DAYS} days ($${daily * TEST_DAYS})? It runs in its own ad set, on top of the planned weekly tests. The agent makes the ad and posts it here for approval first.`, 300),
-            },
-            confirm: plain('Yes, test it'),
-            deny: plain('No'),
+    },
+  ]
+  const redo = { type: 'button', action_id: `${CMP_PREFIX}:redo:${clientId}:${r.id}`, value: '0', text: plain('Redo preview') }
+  const dismiss = { type: 'button', style: 'danger', action_id: `${CMP_PREFIX}:dismiss:${clientId}:${r.id}`, value: '0', text: plain('Dismiss') }
+  if (daily === null) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'No test button: this client has no target cost per purchase in Kado yet.' }] })
+    blocks.push({ type: 'actions', block_id: `cmpact:${r.id}`, elements: [redo, dismiss] })
+    return blocks
+  }
+  blocks.push({
+    type: 'actions',
+    block_id: `cmpact:${r.id}`,
+    elements: [
+      {
+        type: 'button',
+        style: 'primary',
+        action_id: `${CMP_PREFIX}:test:${clientId}:${r.id}`,
+        value: String(daily),
+        text: plain(`Test this ($${daily}/day)`),
+        confirm: {
+          title: plain('Test this version?'),
+          text: {
+            type: 'mrkdwn',
+            text: cut(`Did the client OK *$${daily} more a day* for ${TEST_DAYS} days ($${daily * TEST_DAYS})? It runs in its own ad set, on top of the planned weekly tests. The agent makes the ad and posts it here for approval first.`, 300),
           },
+          confirm: plain('Yes, test it'),
+          deny: plain('No'),
         },
-        { type: 'button', action_id: `${CMP_PREFIX}:change:${clientId}:${r.id}`, value: String(daily), text: plain('Test with changes') },
-        dismiss,
-      ],
-    })
+      },
+      redo,
+      dismiss,
+    ],
   })
   return blocks
 }
@@ -385,7 +394,7 @@ export function videoBlocks(videos: CompetitorVideo[]): unknown[] {
   return blocks
 }
 
-const tag = (text: string) => [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }] }]
+export const tag = (text: string) => [{ color: SLACK_COLORS.creative, fallback: text, blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }] }]
 
 /** What Kado counted for each ad, echoed so the reviewer reads the same days as the post. */
 export interface CheckedAd { at: string; ad_id: string; brand: string; start_date: string | null; days_running: number; copies: number }
@@ -496,13 +505,13 @@ export async function postCompetitorIdeas(clientId: string, p: CompetitorPost, d
 // ---------- pressing "Test this" ----------
 
 export interface CompetitorClick { clientId: string; rebuildId: string; daily: number }
-export type CompetitorVerb = 'test' | 'change' | 'dismiss'
+export type CompetitorVerb = 'test' | 'redo' | 'dismiss'
 
-/** Test this and Test with changes carry the daily budget; Dismiss carries none. */
+/** Test this carries the daily budget; Redo preview and Dismiss carry none. */
 export function decodeCompetitorAction(actionId: string, value: string | undefined): (CompetitorClick & { verb: CompetitorVerb }) | null {
   const [prefix, verb, clientId, rebuildId] = actionId.split(':')
-  if (prefix !== CMP_PREFIX || !['test', 'change', 'dismiss'].includes(verb) || !UUID_RE.test(clientId ?? '') || !UUID_RE.test(rebuildId ?? '')) return null
-  if (verb === 'dismiss') return { verb, clientId, rebuildId, daily: 0 }
+  if (prefix !== CMP_PREFIX || !['test', 'redo', 'dismiss'].includes(verb) || !UUID_RE.test(clientId ?? '') || !UUID_RE.test(rebuildId ?? '')) return null
+  if (verb !== 'test') return { verb: verb as CompetitorVerb, clientId, rebuildId, daily: 0 }
   const daily = Number(value)
   if (!(daily > 0) || daily > 1000) return null
   return { verb: verb as CompetitorVerb, clientId, rebuildId, daily }
@@ -522,7 +531,7 @@ export async function dismissRebuild(clientId: string, rebuildId: string, slackU
   const note = reason.trim().slice(0, MAX_NOTE)
   const { rows } = await db.query<{ id: string }>(
     `UPDATE competitor_rebuilds SET status = 'dismissed', feedback = $3, decided_by = $4, decided_at = NOW()
-      WHERE id = $1 AND client_id = $2 AND status = 'open' RETURNING id`,
+      WHERE id = $1 AND client_id = $2 AND status IN ('open', 'redo') RETURNING id`,
     [rebuildId, clientId, note || null, slackUserId]
   )
   if (!rows[0]) return { ok: false, message: 'This version was already sent to testing or dismissed.' }
@@ -535,8 +544,7 @@ export async function dismissRebuild(clientId: string, rebuildId: string, slackU
 
 export type CompetitorResult = { ok: true; summary: string; requestId: string } | { ok: false; message: string }
 
-export async function requestCompetitorTest(c: CompetitorClick, slackUserId: string | null, changes = ''): Promise<CompetitorResult> {
-  const note = changes.trim().slice(0, MAX_NOTE)
+export async function requestCompetitorTest(c: CompetitorClick, slackUserId: string | null): Promise<CompetitorResult> {
   const { rows } = await db.query<{ competitor: CompetitorAd; rebuild: Rebuild; status?: string }>(
     `SELECT competitor, rebuild, status FROM competitor_rebuilds WHERE id = $1 AND client_id = $2`,
     [c.rebuildId, c.clientId]
@@ -544,6 +552,7 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
   const row = rows[0]
   if (!row) return { ok: false, message: "That version isn't in Kado anymore. Nothing was started." }
   if (row.status === 'dismissed') return { ok: false, message: 'This version was dismissed, so it was not sent to testing.' }
+  if (row.status === 'redo') return { ok: false, message: 'A new preview of this version is being made. Test the new one when it is posted.' }
   const cpa = await testCpa(c.clientId, await getClientTarget(c.clientId))
   if (!cpa) return { ok: false, message: 'No target cost per purchase for this client yet.' }
   const adId = `cmp_${c.rebuildId}`
@@ -559,7 +568,6 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
     image_url: row.rebuild.image_url,
     image_url_916: null,
     competitor: { brand: row.competitor.brand, ad_library_url: row.competitor.ad_library_url, image_url: row.competitor.image_url, angle: row.rebuild.angle },
-    ...(note ? { changes: note } : {}),
   }
   const name = `Competitor ${row.competitor.brand}`
   const { rows: made } = await db.query<{ id: string }>(
@@ -569,16 +577,14 @@ export async function requestCompetitorTest(c: CompetitorClick, slackUserId: str
   )
   if (!made[0]) return { ok: false, message: 'This version was just sent to testing. Nothing was started twice.' }
   await db.query(
-    `UPDATE competitor_rebuilds SET status = 'testing', feedback = $3, decided_by = $4, decided_at = NOW() WHERE id = $1 AND client_id = $2`,
-    [c.rebuildId, c.clientId, note || null, slackUserId]
+    `UPDATE competitor_rebuilds SET status = 'testing', decided_by = $3, decided_at = NOW() WHERE id = $1 AND client_id = $2`,
+    [c.rebuildId, c.clientId, slackUserId]
   )
   const when = await startAgent()
   return {
     ok: true,
     requestId: made[0].id,
-    summary:
-      `:test_tube: Sent to testing${note ? ' with changes' : ''}${slackUserId ? ` by <@${slackUserId}>` : ''} · $${c.daily}/day for ${TEST_DAYS} days in its own ad set. The ad is posted here for approval ${when}.` +
-      (note ? `\n*Changes:* ${esc(cut(note, 1200))}` : ''),
+    summary: `:test_tube: Sent to testing${slackUserId ? ` by <@${slackUserId}>` : ''} · $${c.daily}/day for ${TEST_DAYS} days in its own ad set. The ad is posted here for approval ${when}.`,
   }
 }
 

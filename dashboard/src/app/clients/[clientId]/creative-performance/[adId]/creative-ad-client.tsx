@@ -8,8 +8,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { RetentionChart, TREND_LABEL, TrendMetric, WeeklyTrendChart } from "@/components/creative-charts";
-import { CLICK_METRICS, MetricDef, RESULT_METRICS, SCORE_LABEL, scoreWords, VIDEO_METRICS } from "@/lib/creative-format";
+import { InfoTooltip } from "@/components/ui/info-tooltip";
+import { CLICK_METRICS, MetricDef, RESULT_METRICS, SCORE_INFO, SCORE_LABEL, scoreWords, VIDEO_METRICS } from "@/lib/creative-format";
 import { formatDateShort } from "@/lib/format";
+import { ClientKicker } from "@/components/client-kicker";
 import { Metric } from "../creative-performance-client";
 
 // One ad from the Creative tab (2026-12-15): every number for the last 90 days
@@ -22,8 +24,8 @@ export function CreativeAdClient({ clientId, adId }: { clientId: string; adId: s
   const { data, isLoading, error } = useQuery({ queryKey: ["creative-ad", clientId, adId], queryFn: () => getCreativeAdDetail(clientId, adId) });
   const [period, setPeriod] = useState<Period>("last90");
   const [trend, setTrend] = useState<TrendMetric | null>(null);
-  if (isLoading) return <Skeleton className="h-96 w-full" />;
-  if (error || !data) return <p className="text-sm text-muted-foreground">No data for this ad.</p>;
+  if (isLoading) return <div className="p-4 md:p-6"><Skeleton className="h-96 w-full" /></div>;
+  if (error || !data) return <p className="p-4 text-sm text-muted-foreground md:p-6">No data for this ad.</p>;
 
   const isVideo = data.kind === "video";
   const shown: Period = period === "last90" && data.last90 ? "last90" : "allTime";
@@ -35,13 +37,14 @@ export function CreativeAdClient({ clientId, adId }: { clientId: string; adId: s
   const trendOptions: TrendMetric[] = isVideo ? ["hookRate", "holdRate", "ctr", "roas", "spend"] : ["ctr", "roas", "spend"];
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6 p-4 md:p-6">
       <div>
-        <Link href={`/clients/${clientId}/creative-performance`} className="text-sm text-muted-foreground hover:text-foreground">
+        <ClientKicker clientId={clientId} />
+        <Link href={`/clients/${clientId}/creative-performance`} className="text-xs text-muted-foreground hover:text-foreground">
           ← Creative
         </Link>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">{data.adName ?? data.adId}</h1>
-        <p className="text-sm text-muted-foreground">
+        <h1 className="mt-0.5 text-lg font-semibold">{data.adName ?? data.adId}</h1>
+        <p className="mt-0.5 text-xs text-muted-foreground">
           {KIND_WORD[data.kind]}
           {data.warm ? " · Retargeting" : ""} · {data.campaignName ?? "No campaign name"}
           {data.adsetName ? ` · ${data.adsetName}` : ""}
@@ -50,8 +53,8 @@ export function CreativeAdClient({ clientId, adId }: { clientId: string; adId: s
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,320px)_1fr]">
-        <Card>
-          <CardContent className="space-y-4 p-4">
+        <Card className="px-4">
+          <CardContent className="space-y-4 px-0">
             {isVideo && data.media.assetUrl ? (
               <video src={data.media.assetUrl} poster={data.media.thumbnailUrl ?? undefined} controls preload="metadata" className="w-full rounded-md border" />
             ) : data.media.thumbnailUrl ? (
@@ -97,11 +100,11 @@ export function CreativeAdClient({ clientId, adId }: { clientId: string; adId: s
           <ForecastCard fc={fc} />
 
           {isVideo && m.video && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Retention: % of plays still watching</CardTitle>
+            <Card className="px-4">
+              <CardHeader className="px-0">
+                <CardTitle>Retention: % of plays still watching</CardTitle>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-0">
                 <RetentionChart points={m.video.retention} average={avg?.video?.retention ?? null} />
                 <p className="mt-2 text-xs text-muted-foreground">
                   A steep drop between Start and 25% is the hook; between 25% and 75% is the body. Meta doesn&apos;t report the second people clicked, only the totals.
@@ -110,12 +113,12 @@ export function CreativeAdClient({ clientId, adId }: { clientId: string; adId: s
             </Card>
           )}
 
-          <Card>
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
-              <CardTitle className="text-base">Week by week (all time)</CardTitle>
+          <Card className="px-4">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-0">
+              <CardTitle>Week by week (all time)</CardTitle>
               <SegmentedToggle<TrendMetric> value={trendMetric} onChange={setTrend} options={trendOptions.map((t) => ({ value: t, label: TREND_LABEL[t] }))} />
             </CardHeader>
-            <CardContent>
+            <CardContent className="px-0">
               <WeeklyTrendChart weeks={data.weeks} metric={trendMetric} />
             </CardContent>
           </Card>
@@ -132,14 +135,15 @@ const pct = (v: number, d: number) => `${(v * 100).toFixed(d)}%`;
 
 function ScoreCard({ score, qualifies, rule }: { score: CreativeScore | null; qualifies: boolean; rule: string }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">
-          Creative score {score?.score == null ? "-" : score.score.toFixed(2)}{" "}
+    <Card className="px-4">
+      <CardHeader className="px-0">
+        <CardTitle className="flex flex-wrap items-center gap-1.5">
+          Creative score {score?.score == null ? "-" : score.score.toFixed(2)}
+          <InfoTooltip text={SCORE_INFO} />
           <span className="text-sm font-normal text-muted-foreground">{scoreWords(score?.score ?? null)}</span>
         </CardTitle>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="space-y-3 px-0">
         {score && score.parts.length > 0 ? (
           <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
             {score.parts.map((p) => (
@@ -155,7 +159,6 @@ function ScoreCard({ score, qualifies, rule }: { score: CreativeScore | null; qu
           <p className="text-sm text-muted-foreground">Not enough data to compare with the client&apos;s average yet.</p>
         )}
         <p className="text-xs text-muted-foreground">
-          1.00 is exactly this client&apos;s average for this kind of ad. Each rate is capped at 3x.{" "}
           {qualifies ? "This ad qualifies for the top 3 in this period." : `This ad doesn't qualify for the top 3 in this period (needs ${rule}).`}
         </p>
       </CardContent>
@@ -165,11 +168,11 @@ function ScoreCard({ score, qualifies, rule }: { score: CreativeScore | null; qu
 
 function ForecastCard({ fc }: { fc: CreativeForecast | null }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">What if</CardTitle>
+    <Card className="px-4">
+      <CardHeader className="px-0">
+        <CardTitle>What if</CardTitle>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="space-y-3 px-0">
         {!fc ? (
           <p className="text-sm text-muted-foreground">Needs clicks, add to carts and purchases in this period to forecast.</p>
         ) : (
@@ -238,11 +241,11 @@ function Copy({ label, text }: { label: string; text: string | null }) {
 
 function Section({ title, defs, m, avg }: { title: string; defs: MetricDef[]; m: CreativeMetrics; avg: CreativeMetrics | null }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
+    <Card className="px-4">
+      <CardHeader className="px-0">
+        <CardTitle>{title}</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-0">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
           {defs.map((d) => (
             <div key={d.key}>

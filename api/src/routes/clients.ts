@@ -4,6 +4,7 @@ import { ensureIcaRun } from '../lib/ica/pipeline'
 import { db } from '../db'
 import { accessibleClientsWhere, atLeast, canManageRole, displayNameSql, getAgencyContext, getClientRole, highestRole, isRole, ROLE_LABEL } from '../lib/access'
 import { createInvite } from '../lib/invites'
+import { afterRoleSet } from '../lib/creativeChannel'
 import { normalizeShopDomain, syncShopifyAnalyticsFor } from '../jobs/shopifyAnalytics/run'
 import { recomputeAttributionForClient } from '../lib/attribution'
 import { v4 as uuidv4 } from 'uuid'
@@ -1181,6 +1182,7 @@ export async function clientRoutes(app: FastifyInstance) {
            ON CONFLICT (client_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
           [id, userRows[0].id, role]
         )
+        afterRoleSet(userRows[0].id, role)
         return reply.code(201).send({ user_id: userRows[0].id, email, role, invited: false })
       }
 
@@ -1223,6 +1225,7 @@ export async function clientRoutes(app: FastifyInstance) {
         [id, userId, req.body.role]
       )
       if (!rowCount) return reply.code(400).send({ error: "The owner's access can't be changed" })
+      afterRoleSet(userId, req.body.role)
       return reply.send({ ok: true })
     }
   )

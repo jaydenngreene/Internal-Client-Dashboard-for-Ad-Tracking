@@ -11,6 +11,7 @@ import { etToday } from '../lib/metrics/etDate'
 import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, savePlan, strategistMemory } from '../lib/creativeTesting/weeklyPlan'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+import { accountWinners } from '../lib/creativeTesting/accountWinners'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
 import { elementStats, ELEMENTS } from '../lib/creativeTesting/elements'
@@ -106,6 +107,10 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       // plan, or listed in skipped_strategist_angles with the reason.
       strategistAngles: (await planContext(id, 0, etToday())).angles.filter((a) => a.unused_strategist),
       planRequired: settings.plan_required,
+      // The account's best-made ads, last 90 days (the Creative tab's top 5
+      // video, static and catalog ads, test ads or not), with rates vs the
+      // client's average and their copy. Start new concepts from these.
+      accountWinners: await accountWinners(id).catch((err) => ({ error: (err as Error).message })),
       // With vs without each design element (domain, Black owned, catalog claim, CTA...), over ads with a final result.
       elementStats: elementStats(
         concepts

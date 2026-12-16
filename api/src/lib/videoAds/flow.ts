@@ -1,5 +1,5 @@
 import { db } from '../../db'
-import { MetaError, metaGraph, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
+import { campaignParams, MetaError, metaGraph, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 import { slackCall } from '../slackChannels'
 import { SLACK_COLORS } from '../slackPost'
 import { clientForChannel, gate, kadoUserFor } from './gate'
@@ -9,13 +9,14 @@ import {
 } from './meta'
 import {
   buildVideoModal, currentChoice, defaultNames, loadingView, messageView, ModalData, ModalMeta, parseMeta, VAD_OPEN,
-  validateSubmission, VideoAdRequest, ViewState,
+  validateSubmission, VideoAdRequest, VideoItem, ViewState,
 } from './modal'
 
 // Video ads from Slack (2026-12-11, Jayden). /kado-ad or "@Kado new ad" in a
-// client's #gcg- channel opens a form; on submit Kado uploads the video to
-// Meta, makes the creative (and the ad set, if asked), then the ad, and posts
-// the result in the channel. Separate from creative testing, which stays
+// client's #gcg- channel opens a form; on submit Kado uploads the videos to
+// Meta and makes a creative for each, then the campaign and ad set if asked
+// (2026-12-16: up to 6 videos, each with its own copy and landing page, and a
+// new TOF/MOF/BOF campaign), then one ad per video, and posts the result. Separate from creative testing, which stays
 // static images only and is not touched here.
 
 // ---------- what Kado knows about the account (cached briefly) ----------
@@ -189,6 +190,7 @@ async function retry<T>(fn: () => Promise<T>): Promise<T> {
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function whereText(r: VideoAdRequest): string {
+  if (r.placement === 'new_campaign') return `new campaign ${esc(r.campaignName)}${r.stage ? ` (${r.stage})` : ''} > new ad set ${esc(r.adsetName)}`
   return r.placement === 'new_adset'
     ? `${esc(r.campaignName)} > new ad set ${esc(r.adsetName)}`
     : `${esc(r.campaignName)} > ${esc(r.adsetName)} (existing ad set)`
@@ -201,7 +203,7 @@ export function budgetText(r: VideoAdRequest): string {
 }
 
 export function audienceText(r: VideoAdRequest): string | null {
-  if (r.placement !== 'new_adset') return null
+  if (r.placement === 'existing_adset') return null
   const names = (ids: string[]) => ids.map((id) => esc(r.audienceNames[id] ?? id)).join(', ')
   const rt = r.rtAll ? `all retargeting audiences (${r.retargetIds.length})` : names(r.retargetIds)
   const ex = r.exAll ? `all purchaser audiences (${r.excludeIds.length})` : names(r.excludeIds)
@@ -209,33 +211,56 @@ export function audienceText(r: VideoAdRequest): string | null {
   return [parts.filter(Boolean).join(', '), r.excludeIds.length ? `excluding ${ex}` : ''].filter(Boolean).join('; ')
 }
 
-export function successText(r: VideoAdRequest, userId: string, link: string): string {
-  const lines = [
-    `:white_check_mark: *Video ad made in Meta: \`${esc(r.adName)}\`* (by <@${userId}>)`,
-    `*Where:* ${whereText(r)}`,
-    `*Budget:* ${budgetText(r)}`,
+export interface AdOutcome {
+  item: VideoItem
+  adId: string | null
+  error: unknown | null
+  /** What Kado made in Meta for this video before it failed. */
+  made: { video: string | null; creative: string | null }
+}
+
+/** One message for the whole form: what was made, and what failed with what to fix. */
+export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcome[], account: string, setupError: unknown | null, made: { campaign: string | null; adset: string | null }): { text: string; ok: boolean } {
+  const good = outcomes.filter((o) => o.adId)
+  const bad = outcomes.filter((o) => !o.adId)
+  const n = outcomes.length
+  const single = n === 1
+  const head = good.length === n
+    ? single ? `:white_check_mark: *Video ad made in Meta: \`${esc(good[0].item.adName)}\`* (by <@${userId}>)` : `:white_check_mark: *${n} video ads made in Meta* (by <@${userId}>)`
+    : good.length
+      ? `:warning: *${good.length} of ${n} video ads made in Meta* (for <@${userId}>)`
+      : single ? `:x: *Couldn't make the video ad \`${esc(outcomes[0].item.adName)}\`* (for <@${userId}>)` : `:x: *Couldn't make the ${n} video ads* (for <@${userId}>)`
+  const lines = [head]
+  if (good.length) {
+    lines.push(`*Where:* ${whereText(r)}`, `*Budget:* ${budgetText(r)}`)
+    const aud = audienceText(r)
+    if (aud) lines.push(`*Audience:* ${aud}`)
+    lines.push(`*Status:* ${r.status === 'ACTIVE' ? 'Live now' : 'Paused. Turn it on in Ads Manager when ready.'}`)
+    if (r.status === 'ACTIVE' && r.adsetPaused) lines.push(":warning: The ad set is paused, so these ads won't spend until the ad set is turned on.")
+    if (single) lines.push(`<${adsManagerLink(account, good[0].adId)}|Open in Ads Manager>`)
+    else for (const o of good) lines.push(`:white_check_mark: \`${esc(o.item.adName)}\` → ${esc(o.item.landingUrl)} (<${adsManagerLink(account, o.adId)}|open>)`)
+  }
+  if (setupError) {
+    const msg = setupError instanceof Error ? setupError.message : String(setupError)
+    lines.push(`*Meta said:* ${esc(msg)}`, `*What to do:* ${fixHint(setupError)}`)
+  }
+  for (const o of bad) {
+    if (!o.error) continue
+    const msg = o.error instanceof Error ? o.error.message : String(o.error)
+    if (single && !setupError) lines.push(`*Meta said:* ${esc(msg)}`, `*What to do:* ${fixHint(o.error)}`)
+    else if (!setupError || o.error !== setupError) lines.push(`:x: \`${esc(o.item.adName)}\`: ${esc(msg)} *What to do:* ${fixHint(o.error)}`)
+  }
+  const already = [
+    ...(made.campaign && !good.length ? [`campaign ${made.campaign}`] : []),
+    ...(made.adset && !good.length ? [`ad set ${made.adset}`] : []),
+    ...bad.flatMap((o) => [o.made.video ? `video ${o.made.video}` : '', o.made.creative ? `creative ${o.made.creative}` : ''].filter(Boolean)),
   ]
-  const aud = audienceText(r)
-  if (aud) lines.push(`*Audience:* ${aud}`)
-  lines.push(`*Status:* ${r.status === 'ACTIVE' ? 'Live now' : 'Paused. Turn it on in Ads Manager when ready.'}`)
-  if (r.status === 'ACTIVE' && r.adsetPaused) lines.push(":warning: The ad set is paused, so this ad won't spend until the ad set is turned on.")
-  lines.push(`<${link}|Open in Ads Manager>`)
-  return lines.join('\n')
+  if (already.length) lines.push(`Already made in Meta (reuse or delete): ${already.join(', ')}`)
+  return { text: lines.join('\n'), ok: good.length === n }
 }
 
-export function failureText(r: VideoAdRequest, userId: string, e: unknown, made: Record<string, string | null>): string {
-  const msg = e instanceof Error ? e.message : String(e)
-  const already = Object.entries(made).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`)
-  return [
-    `:x: *Couldn't make the video ad \`${esc(r.adName)}\`* (for <@${userId}>)`,
-    `*Meta said:* ${esc(msg)}`,
-    `*What to do:* ${fixHint(e)}`,
-    ...(already.length ? [`Already made in Meta (reuse or delete): ${already.join(', ')}`] : []),
-  ].join('\n')
-}
-
-/** Upload, build and post. Every step is recorded in slack_video_ads. */
-export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Promise<'live' | 'failed' | 'refused'> {
+/** Upload, build and post. Every video is a row in slack_video_ads (one batch). */
+export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Promise<'live' | 'partial' | 'failed' | 'refused'> {
   // Check again: the form could have been open a while.
   const ch = await clientForChannel(r.channelId)
   const user = ch.ok && ch.clientId === r.clientId ? await kadoUserFor(slackUserId, r.clientId) : { ok: false as const, message: ch.ok ? 'This form belongs to another channel.' : ch.message }
@@ -244,25 +269,33 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
     return 'refused'
   }
 
-  const { video, ...rest } = r
-  const { rows } = await db.query<{ id: string }>(
-    `INSERT INTO slack_video_ads (client_id, slack_user_id, kado_user_id, slack_channel_id, ad_name, placement, landing_url, url_tags, requested_status, daily_budget, meta_campaign_id, meta_adset_id, request)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
-    [r.clientId, slackUserId, user.kadoUserId, r.channelId, r.adName, r.placement, r.landingUrl, r.urlTags, r.status, r.placement === 'new_adset' && !r.cbo ? r.dailyBudget : null,
-      r.campaignId, r.adsetId, JSON.stringify({ ...rest, video: video.kind === 'url' ? video : { kind: 'slack', filename: video.filename } })]
-  )
-  const rowId = rows[0]?.id
-  const save = (col: string, val: string) => db.query(`UPDATE slack_video_ads SET ${col} = $2 WHERE id = $1`, [rowId, val]).catch((err) => console.error('[video-ad] save failed', err))
+  const { videos, ...shared } = r
+  const rowIds: (string | undefined)[] = []
+  let batchId: string | null = null
+  for (const item of videos) {
+    const { video, ...copy } = item
+    const ins: { rows: { id: string; batch_id: string | null }[] } = await db.query<{ id: string; batch_id: string | null }>(
+      `INSERT INTO slack_video_ads (client_id, slack_user_id, kado_user_id, slack_channel_id, ad_name, placement, landing_url, url_tags, requested_status, daily_budget, meta_campaign_id, meta_adset_id, request, batch_id, funnel_stage)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::uuid, gen_random_uuid()), $15) RETURNING id, batch_id`,
+      [r.clientId, slackUserId, user.kadoUserId, r.channelId, item.adName, r.placement, item.landingUrl, r.urlTags, r.status, r.placement !== 'existing_adset' && !r.cbo ? r.dailyBudget : null,
+        r.campaignId, r.adsetId, JSON.stringify({ ...shared, ...copy, video: video.kind === 'url' ? video : { kind: 'slack', filename: video.filename } }), batchId, r.stage]
+    )
+    rowIds.push(ins.rows[0]?.id)
+    batchId = batchId ?? ins.rows[0]?.batch_id ?? null
+  }
+  const save = (i: number | 'all', col: string, val: string) =>
+    db.query(`UPDATE slack_video_ads SET ${col} = $2 WHERE id = ANY($1::uuid[])`, [i === 'all' ? rowIds.filter(Boolean) : [rowIds[i]], val]).catch((err) => console.error('[video-ad] save failed', err))
 
+  const what = videos.length === 1 ? `\`${esc(videos[0].adName)}\`` : `${videos.length} videos`
   const started = await slackCall('chat.postMessage', {
     channel: r.channelId,
-    text: `:hourglass_flowing_sand: Uploading \`${esc(r.adName)}\` to Meta for <@${slackUserId}>. This can take a few minutes.`,
+    text: `:hourglass_flowing_sand: Uploading ${what} to Meta for <@${slackUserId}>. This can take a few minutes${videos.length > 1 ? ' per video' : ''}.`,
     unfurl_links: false,
   }).catch(() => null)
   const finish = async (text: string, color: string) => {
     // Headline as the message, the details in the colored bar under it.
     const [top, ...details] = text.split('\n')
-    const body = { channel: r.channelId, text: top, attachments: [{ color, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: details.join('\n') } }] }], unfurl_links: false }
+    const body = { channel: r.channelId, text: top, attachments: [{ color, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: details.join('\n') || ' ' } }] }], unfurl_links: false }
     if (started?.ts) {
       const ok = await slackCall('chat.update', { ...body, ts: started.ts }).then(() => true).catch(() => false)
       if (ok) return
@@ -270,43 +303,84 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
     await slackCall('chat.postMessage', body).catch((err) => console.error('[video-ad] result post failed', err))
   }
 
-  const made: Record<string, string | null> = { video: null, creative: null, 'ad set': null }
+  const outcomes: AdOutcome[] = videos.map((item) => ({ item, adId: null, error: null, made: { video: null, creative: null } }))
+  const made = { campaign: null as string | null, adset: null as string | null }
+  let account = ''
+  let setupError: unknown | null = null
   try {
     const ctx = await videoContext(r.clientId)
-    const upload = video.kind === 'url' ? { fileUrl: video.url } : await downloadSlackFile(video.fileId)
-    const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: r.adName }))
-    made.video = videoId
-    await save('meta_video_id', videoId)
-    await waitForVideo(ctx, videoId)
-    const thumbnailUrl = await pickThumbnail(ctx, videoId)
+    account = ctx.account
 
-    const creative = await retry(() =>
-      metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, videoCreativeParams(ctx, {
-        name: r.adName, videoId, thumbnailUrl, primaryText: r.primaryText, headline: r.headline, description: r.description, cta: r.cta, link: r.landingUrl, urlTags: r.urlTags,
-      }))
-    )
-    made.creative = String(creative.id)
-    await save('meta_creative_id', made.creative)
-
-    let adsetId = r.adsetId
-    if (r.placement === 'new_adset') {
-      const params = videoAdsetParams(ctx, { name: r.adsetName, campaignId: r.campaignId, cbo: r.cbo, dailyBudget: r.dailyBudget, cold: r.cold, retargetIds: r.retargetIds, excludeIds: r.excludeIds, status: r.status })
-      const adset = await retry(() => metaGraph('POST', `${ctx.account}/adsets`, ctx.token, params))
-      adsetId = String(adset.id)
-      made['ad set'] = adsetId
-      await save('meta_adset_id', adsetId)
+    // 1. Every video's upload and creative first: nothing else is made unless at least one works.
+    for (let i = 0; i < videos.length; i++) {
+      const item = videos[i]
+      const o = outcomes[i]
+      try {
+        const upload = item.video.kind === 'url' ? { fileUrl: item.video.url } : await downloadSlackFile(item.video.fileId)
+        const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: item.adName }))
+        o.made.video = videoId
+        await save(i, 'meta_video_id', videoId)
+        await waitForVideo(ctx, videoId)
+        const thumbnailUrl = await pickThumbnail(ctx, videoId)
+        const creative = await retry(() =>
+          metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, videoCreativeParams(ctx, {
+            name: item.adName, videoId, thumbnailUrl, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
+          }))
+        )
+        o.made.creative = String(creative.id)
+        await save(i, 'meta_creative_id', o.made.creative)
+      } catch (e) {
+        console.error('[video-ad] video failed', item.adName, e)
+        o.error = e
+      }
     }
-    const ad = await retry(() =>
-      metaGraph('POST', `${ctx.account}/ads`, ctx.token, { name: r.adName, adset_id: adsetId, creative: { creative_id: made.creative }, status: r.status })
-    )
-    const adId = String(ad.id)
-    await db.query(`UPDATE slack_video_ads SET meta_ad_id = $2, status = 'live', finished_at = NOW() WHERE id = $1`, [rowId, adId])
-    await finish(successText(r, slackUserId, adsManagerLink(ctx.account, adId)), SLACK_COLORS.win)
-    return 'live'
+
+    if (outcomes.some((o) => o.made.creative)) {
+      // 2. The campaign and ad set, once.
+      let campaignId = r.campaignId
+      if (r.placement === 'new_campaign') {
+        const c = await retry(() => metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, campaignParams(r.campaignName, ctx.metaEvent)))
+        campaignId = String(c.id)
+        made.campaign = campaignId
+        await save('all', 'meta_campaign_id', campaignId)
+      }
+      let adsetId = r.adsetId
+      if (r.placement !== 'existing_adset') {
+        const params = videoAdsetParams(ctx, { name: r.adsetName, campaignId: campaignId!, cbo: r.cbo, dailyBudget: r.dailyBudget, cold: r.cold, retargetIds: r.retargetIds, excludeIds: r.excludeIds, status: r.status })
+        const adset = await retry(() => metaGraph('POST', `${ctx.account}/adsets`, ctx.token, params))
+        adsetId = String(adset.id)
+        made.adset = adsetId
+        await save('all', 'meta_adset_id', adsetId)
+      }
+      // 3. One ad per video.
+      for (let i = 0; i < outcomes.length; i++) {
+        const o = outcomes[i]
+        if (!o.made.creative) continue
+        try {
+          const ad = await retry(() => metaGraph('POST', `${ctx.account}/ads`, ctx.token, { name: o.item.adName, adset_id: adsetId, creative: { creative_id: o.made.creative }, status: r.status }))
+          o.adId = String(ad.id)
+          await db.query(`UPDATE slack_video_ads SET meta_ad_id = $2, status = 'live', finished_at = NOW() WHERE id = $1`, [rowIds[i], o.adId])
+        } catch (e) {
+          console.error('[video-ad] ad failed', o.item.adName, e)
+          o.error = e
+        }
+      }
+    }
   } catch (e) {
+    // The account, campaign or ad set step failed: it applies to every video not yet an ad.
     console.error('[video-ad] build failed', e)
-    await db.query(`UPDATE slack_video_ads SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1`, [rowId, (e as Error).message?.slice(0, 4000) ?? 'unknown']).catch(() => null)
-    await finish(failureText(r, slackUserId, e, made), SLACK_COLORS.urgent)
-    return 'failed'
+    setupError = e
+    for (const o of outcomes) if (!o.adId) o.error = o.error ?? e
   }
+
+  for (let i = 0; i < outcomes.length; i++) {
+    const o = outcomes[i]
+    if (o.adId) continue
+    const msg = o.error instanceof Error ? o.error.message : String(o.error ?? 'unknown')
+    await db.query(`UPDATE slack_video_ads SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1`, [rowIds[i], msg.slice(0, 4000)]).catch(() => null)
+  }
+  const res = resultText(r, slackUserId, outcomes, account, setupError, made)
+  const live = outcomes.filter((o) => o.adId).length
+  await finish(res.text, live === outcomes.length ? SLACK_COLORS.win : SLACK_COLORS.urgent)
+  return live === outcomes.length ? 'live' : live ? 'partial' : 'failed'
 }

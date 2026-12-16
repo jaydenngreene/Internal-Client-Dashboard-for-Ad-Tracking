@@ -25,6 +25,10 @@ interface KpiTileProps {
   // formatRoas) — without it the tooltip falls back to a plain localized number.
   formatValue?: (v: number) => string;
   sublabel?: string;
+  // 2026-12-16: green or red value (same colors as the Creative tab), with a
+  // line under it saying why (e.g. "Above break-even (1.38x)"). Never color alone.
+  status?: "good" | "bad" | null;
+  statusNote?: string;
   // "hero" = the one north-star number a page leads with (Overview's Profit tile),
   // rendered noticeably larger instead of at equal weight with every other KPI -
   // a flat grid of same-size tiles was the single biggest "generic internal tool"
@@ -74,6 +78,8 @@ export function KpiTile({
   dates,
   formatValue,
   sublabel,
+  status,
+  statusNote,
   size = "default",
 }: KpiTileProps) {
   const hasChart = !!color && !!sparkline && sparkline.length > 0;
@@ -95,7 +101,8 @@ export function KpiTile({
         </p>
         <p
           className={cn(
-            "font-semibold tabular-nums text-foreground",
+            "font-semibold tabular-nums",
+            status === "good" ? "text-status-good" : status === "bad" ? "text-status-critical" : "text-foreground",
             isHero ? "mt-1.5 text-5xl" : "mt-1 text-2xl"
           )}
         >
@@ -105,6 +112,17 @@ export function KpiTile({
           from {formatDateShort(fromDate)}
           {sublabel ? ` · ${sublabel}` : ""}
         </p>
+        {statusNote && (
+          <p
+            className={cn(
+              "font-medium",
+              isHero ? "mt-1 text-sm" : "mt-0.5 text-xs",
+              status === "good" ? "text-status-good" : status === "bad" ? "text-status-critical" : "text-muted-foreground"
+            )}
+          >
+            {statusNote}
+          </p>
+        )}
       </div>
       {hasChart && (
         <div className={cn("-mx-4", isHero ? "-mx-5 h-28" : "h-16")}>

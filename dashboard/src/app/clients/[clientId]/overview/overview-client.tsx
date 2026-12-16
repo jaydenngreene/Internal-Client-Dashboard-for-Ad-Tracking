@@ -13,6 +13,7 @@ import {
   getSubscriptions,
   getCalls,
   getLtv,
+  getRecommendationTarget,
   campaignGoalForNiche,
   ForecastWindow,
   Niche,
@@ -33,6 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ClientKicker } from "@/components/client-kicker";
 import { cn } from "@/lib/utils";
+import { breakEvenStatus } from "@/lib/break-even";
 import type { OverviewReport } from "@/lib/api";
 
 const BEST_PERFORMING_LIMIT = 10;
@@ -64,8 +66,17 @@ type RoasNames = { kadoRoas?: number | null; kadoRevenue?: number; mer?: number 
 // A non-Eastern Meta ad account (e.g. "Meta days are Pacific time, orders are Eastern.").
 const withTz = (tip: string, note: string | null | undefined) => (note ? `${tip} ${note}` : tip);
 
-function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads" | "sales" }) {
+function HeroKpiRow({ data: report, goal, clientId }: { data: OverviewReport; goal: "leads" | "sales"; clientId: string }) {
   const data = report as OverviewReport & RoasNames;
+  const { data: target } = useQuery({
+    queryKey: ["recommendation-target", clientId],
+    queryFn: () => getRecommendationTarget(clientId),
+    enabled: goal === "sales",
+  });
+  const kadoRoasValue = data.kadoRoas !== undefined ? data.kadoRoas : data.roas;
+  const merValue = data.mer !== undefined ? data.mer : data.blendedRoas;
+  const kadoBe = goal === "sales" && target ? breakEvenStatus(kadoRoasValue, target.breakEvenRoas, target.breakEvenKnown) : null;
+  const merBe = goal === "sales" && target ? breakEvenStatus(merValue, target.breakEvenRoas, target.breakEvenKnown) : null;
   const showAttributedRoas = goal === "sales";
   const dates = data.series.map((p) => p.date);
   return (
@@ -120,7 +131,9 @@ function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads
           <KpiTile
             label="Kado ROAS"
             tooltip={withTz("Revenue Kado traced to an ad (last paid click within 7 days) ÷ ad spend. The number ad decisions use.", data.metaTimezoneNote)}
-            value={formatRoas(data.kadoRoas !== undefined ? data.kadoRoas : data.roas)}
+            value={formatRoas(kadoRoasValue)}
+            status={kadoBe?.status}
+            statusNote={kadoBe?.note}
             fromDate={data.from}
             color="var(--color-chart-4)"
             sparkline={data.series.map((p) => (p.cost > 0 ? p.attributedRevenue / p.cost : 0))}
@@ -132,7 +145,9 @@ function HeroKpiRow({ data: report, goal }: { data: OverviewReport; goal: "leads
         <KpiTile
           label="MER"
           tooltip={withTz("All store revenue ÷ ad spend (custom costs not included), counting every sale regardless of attribution.", data.metaTimezoneNote)}
-          value={formatRoas(data.mer !== undefined ? data.mer : data.blendedRoas)}
+          value={formatRoas(merValue)}
+          status={merBe?.status}
+          statusNote={merBe?.note}
           fromDate={data.from}
           color="var(--color-chart-1)"
           sparkline={data.series.map((p) => (p.cost > 0 ? p.revenue / p.cost : 0))}
@@ -742,7 +757,7 @@ export function OverviewClient({ clientId }: { clientId: string }) {
 
       {data && view === "basic" && (
         <>
-          <HeroKpiRow data={data} goal={goal} />
+          <HeroKpiRow data={data} goal={goal} clientId={clientId} />
 
           <RevenueTrendCard clientId={clientId} range={range} preset={preset} />
 
@@ -789,7 +804,7 @@ export function OverviewClient({ clientId }: { clientId: string }) {
 
       {data && view === "pro" && (
         <>
-          <HeroKpiRow data={data} goal={goal} />
+          <HeroKpiRow data={data} goal={goal} clientId={clientId} />
 
           <RevenueTrendCard clientId={clientId} range={range} preset={preset} />
 

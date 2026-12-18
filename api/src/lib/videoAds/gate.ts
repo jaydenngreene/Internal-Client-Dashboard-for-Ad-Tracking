@@ -27,6 +27,43 @@ export async function clientForChannel(channelId: string, channelName?: string):
   )
   if (rows.some((r) => r.client === channelId)) return { ok: false, message: CLIENT_CHANNEL }
   const hit = rows.filter((r) => r.team === channelId)
+  if (hit.length === 1) return { ok: true, clientId: hit[0].client_id, clientName: hit[0].name }
+  if (hit.length > 1) return { ok: false, message: NOT_GCG_CHANNEL }
+  return clientForChannelName(channelId, channelName)
+}
+
+/** Lowercase letters and digits only: "DW Appeal" and "dw-appeal" both become "dwappeal". */
+const compact = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '')
+
+/** What a #gcg-<x> channel may be called for this client: its slug, its name, or its initials (NBB). */
+export function channelKeys(name: string, slug: string | null): string[] {
+  const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean)
+  const keys = [compact(name), slug ? compact(slug) : '', words.length >= 2 ? compact(words.map((w) => w[0]).join('')) : '']
+  return [...new Set(keys.filter((k) => k.length >= 2))]
+}
+
+/**
+ * Clients connected to Slack by webhook (2026-12-17: BlackB4U, DW Appeal, NBB)
+ * have no saved channel id, so match the #gcg-<x> channel by its name.
+ * Only clients without a saved team channel, and only one match counts.
+ */
+async function clientForChannelName(channelId: string, channelName?: string): Promise<ChannelGate> {
+  let name = channelName
+  if (!name) {
+    const info = await slackCall('conversations.info', { channel: channelId }, true).catch(() => null)
+    name = (info?.channel as { name?: string } | undefined)?.name
+  }
+  if (!name) return { ok: false, message: NOT_GCG_CHANNEL }
+  if (/^client-/i.test(name)) return { ok: false, message: CLIENT_CHANNEL }
+  const m = /^gcg-(.+)$/i.exec(name)
+  if (!m) return { ok: false, message: NOT_GCG_CHANNEL }
+  const key = compact(m[1])
+  const { rows } = await db.query<{ client_id: string; name: string; slug: string | null }>(
+    `SELECT c.id AS client_id, c.name, ci.config->>'slack_slug' AS slug
+     FROM clients c JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'
+     WHERE NULLIF(ci.config->>'slack_team_channel_id', '') IS NULL`
+  )
+  const hit = rows.filter((r) => channelKeys(r.name, r.slug).includes(key))
   if (hit.length !== 1) return { ok: false, message: NOT_GCG_CHANNEL }
   return { ok: true, clientId: hit[0].client_id, clientName: hit[0].name }
 }

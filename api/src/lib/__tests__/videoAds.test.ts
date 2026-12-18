@@ -27,6 +27,11 @@ const dbQuery = db.query as unknown as ReturnType<typeof vi.fn>
 
 function fakeDb() {
   dbQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes("NULLIF(ci.config->>'slack_team_channel_id', '') IS NULL")) return { rows: [
+      { client_id: 'NBB', name: 'Nothing But Buckets', slug: null },
+      { client_id: 'DW', name: 'DW Appeal', slug: null },
+      { client_id: 'BB', name: 'BlackB4U', slug: null },
+    ] }
     if (sql.includes("platform = 'alerts'") && sql.includes('slack_team_channel_id')) {
       const ch = params[0]
       if (ch === TEAM_CH) return { rows: [{ client_id: CLIENT, name: 'oko', team: TEAM_CH, client: CLIENT_CH }] }
@@ -47,10 +52,11 @@ type Call = { url: string; method: string; body: unknown }
 let calls: Call[]
 let metaFailOn: string | null
 
-function slackJson(method: string, body: Record<string, unknown>, bigFile = false): Record<string, unknown> {
+function slackJson(method: string, body: Record<string, unknown>, bigFile = false, channelParam = ''): Record<string, unknown> {
   if (method === 'users.info') return { ok: true, user: { is_restricted: fake.guest, profile: { email: fake.email } } }
   if (method === 'views.open') return { ok: true, view: { id: 'V1' } }
   if (method === 'chat.postMessage') return { ok: true, ts: '111.222' }
+  if (method === 'conversations.info') return { ok: true, channel: { name: ({ CNBB: 'gcg-nbb', CDW: 'gcg-dw-appeal', CBB: 'gcg-blackb4u', CNBBCLIENT: 'client-nbb' } as Record<string, string>)[String((body as { channel?: string })?.channel ?? channelParam)] ?? 'general' } }
   if (method === 'files.info') return { ok: true, file: { url_private_download: 'https://files.slack.com/files-pri/T/F/video.mp4', size: bigFile ? 900 * 1024 * 1024 : 1000, name: 'clip.mp4' } }
   return { ok: true, body }
 }
@@ -69,7 +75,7 @@ function fakeFetch() {
     calls.push({ url, method, body })
     const json = (j: unknown, status = 200) => new Response(JSON.stringify(j), { status, headers: { 'content-type': 'application/json' } })
     const slack = /^https:\/\/slack\.com\/api\/([a-zA-Z.]+)/.exec(url)
-    if (slack) return json(slackJson(slack[1], body as Record<string, unknown>, url.includes('FBIG') || JSON.stringify(body ?? '').includes('FBIG')))
+    if (slack) return json(slackJson(slack[1], body as Record<string, unknown>, url.includes('FBIG') || JSON.stringify(body ?? '').includes('FBIG'), new URL(url).searchParams.get('channel') ?? ''))
     if (url.startsWith('https://files.slack.com/')) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
     if (url.includes('graph')) {
       if (metaFailOn && url.includes(metaFailOn)) return json({ error: { message: 'Invalid parameter', error_user_msg: 'The budget is too low', code: 100 } }, 400)
@@ -300,6 +306,20 @@ describe('channel and user gating', () => {
     expect(await clientForChannel(CLIENT_CH)).toEqual({ ok: false, message: CLIENT_CHANNEL })
     expect(await clientForChannel('CRANDOM')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
     expect(await clientForChannel('CRANDOM', 'client-oko')).toEqual({ ok: false, message: CLIENT_CHANNEL })
+  })
+
+  it('webhook-connected clients: the #gcg- channel is matched by name (slug, name or initials)', async () => {
+    expect(await clientForChannel('CX', 'gcg-nbb')).toEqual({ ok: true, clientId: 'NBB', clientName: 'Nothing But Buckets' })
+    expect(await clientForChannel('CX', 'gcg-nothing-but-buckets')).toEqual({ ok: true, clientId: 'NBB', clientName: 'Nothing But Buckets' })
+    expect(await clientForChannel('CX', 'gcg-dwappeal')).toMatchObject({ ok: true, clientId: 'DW' })
+    expect(await clientForChannel('CX', 'gcg-creative')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
+    expect(await clientForChannel('CX', 'gcg-ba')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
+    // no name given (an @mention): Kado looks the channel up
+    expect(await clientForChannel('CDW')).toMatchObject({ ok: true, clientId: 'DW' })
+    expect(await clientForChannel('CBB')).toMatchObject({ ok: true, clientId: 'BB' })
+    expect(await clientForChannel('CNBBCLIENT')).toEqual({ ok: false, message: CLIENT_CHANNEL })
+    expect(await clientForChannel('CRANDOM')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
+    expect(await onAppMention({ user: 'U1', channel: 'CNBB', text: '<@UKADO> new ad' })).toBe('button')
   })
 
   it('refuses guests, unknown emails and people without edit access', async () => {

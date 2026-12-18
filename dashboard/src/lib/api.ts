@@ -541,6 +541,25 @@ export function updateDailyBudget(clientId: string, daily_budget: number | null)
   }).then((r) => jsonOrThrow(r));
 }
 
+// Turn campaigns, ad sets and ads on or off (2026-12-17). Read live from Meta.
+export type MetaLevel = "campaign" | "adset" | "ad";
+export type MetaOnOff = "ACTIVE" | "PAUSED";
+export interface MetaObject { id: string; name: string; status: MetaOnOff; effective: string }
+export interface MetaAdsetNode extends MetaObject { ads: MetaObject[] }
+export interface MetaCampaignNode extends MetaObject { adsets: MetaAdsetNode[] }
+
+export function getMetaObjects(clientId: string): Promise<{ connected: boolean; campaigns: MetaCampaignNode[] }> {
+  return apiRequest(`${API_URL}/clients/${clientId}/meta-objects`).then((r) => jsonOrThrow(r));
+}
+
+export function setMetaStatus(clientId: string, objectId: string, level: MetaLevel, status: MetaOnOff): Promise<{ id: string; name: string; status: MetaOnOff; changed: boolean }> {
+  return apiRequest(`${API_URL}/clients/${clientId}/meta-status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ objectId, level, status }),
+  }).then((r) => jsonOrThrow(r));
+}
+
 export interface BudgetPacingReport {
   month: string;
   daysInMonth: number;

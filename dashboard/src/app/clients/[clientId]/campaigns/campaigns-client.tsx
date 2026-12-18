@@ -27,6 +27,7 @@ import { SegmentedToggle } from "@/components/segmented-toggle";
 import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { LtvTable } from "@/components/ltv-table";
 import { AddCustomCostForm } from "@/components/add-custom-cost-form";
+import { MetaSwitchesCard } from "@/components/meta-switches-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -563,6 +564,8 @@ export function CampaignsClient({ clientId }: { clientId: string }) {
       {isError && (
         <p className="text-sm text-status-critical">Failed to load report. Is the API running?</p>
       )}
+
+      <MetaSwitchesCard clientId={clientId} />
 
       {!isLtv && <AddCustomCostForm clientId={clientId} />}
 

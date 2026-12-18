@@ -312,6 +312,7 @@ describe('channel and user gating', () => {
     expect(await clientForChannel('CX', 'gcg-nbb')).toEqual({ ok: true, clientId: 'NBB', clientName: 'Nothing But Buckets' })
     expect(await clientForChannel('CX', 'gcg-nothing-but-buckets')).toEqual({ ok: true, clientId: 'NBB', clientName: 'Nothing But Buckets' })
     expect(await clientForChannel('CX', 'gcg-dwappeal')).toMatchObject({ ok: true, clientId: 'DW' })
+    expect(await clientForChannel('CX', 'gcg-dw')).toMatchObject({ ok: true, clientId: 'DW' })
     expect(await clientForChannel('CX', 'gcg-creative')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
     expect(await clientForChannel('CX', 'gcg-ba')).toEqual({ ok: false, message: NOT_GCG_CHANNEL })
     // no name given (an @mention): Kado looks the channel up

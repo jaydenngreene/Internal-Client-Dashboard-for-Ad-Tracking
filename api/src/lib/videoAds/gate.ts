@@ -35,10 +35,10 @@ export async function clientForChannel(channelId: string, channelName?: string):
 /** Lowercase letters and digits only: "DW Appeal" and "dw-appeal" both become "dwappeal". */
 const compact = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '')
 
-/** What a #gcg-<x> channel may be called for this client: its slug, its name, or its initials (NBB). */
+/** What a #gcg-<x> channel may be called for this client: its slug, its name, its initials (NBB) or its first word (DW). */
 export function channelKeys(name: string, slug: string | null): string[] {
   const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean)
-  const keys = [compact(name), slug ? compact(slug) : '', words.length >= 2 ? compact(words.map((w) => w[0]).join('')) : '']
+  const keys = [compact(name), slug ? compact(slug) : '', words.length >= 2 ? compact(words.map((w) => w[0]).join('')) : '', words.length >= 2 ? compact(words[0]) : '']
   return [...new Set(keys.filter((k) => k.length >= 2))]
 }
 

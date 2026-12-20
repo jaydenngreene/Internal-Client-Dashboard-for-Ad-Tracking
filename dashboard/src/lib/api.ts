@@ -560,6 +560,42 @@ export function setMetaStatus(clientId: string, objectId: string, level: MetaLev
   }).then((r) => jsonOrThrow(r));
 }
 
+// Products page and Overview's Top products card (2026-12-20). Shopify order
+// lines; sales are after discounts, gift cards and refunded orders left out.
+export type ProductCostBasis = "real" | "partly_cogs_pct" | "cogs_pct" | "unknown";
+export interface ProductRow {
+  key: string;
+  title: string;
+  units: number;
+  orders: number;
+  sales: number;
+  productCost: number | null;
+  profitAfterCost: number | null;
+  shareOfSales: number;
+  costBasis: ProductCostBasis;
+}
+export interface RecentSale {
+  purchasedAt: string;
+  when: string;
+  title: string;
+  variantTitle: string | null;
+  quantity: number;
+  sales: number;
+  source: { platform: string; campaignName: string | null; adName: string | null; matchLevel: string } | null;
+}
+export interface ProductsReport {
+  shopify: boolean;
+  from: string;
+  to: string;
+  totals: { units: number; orders: number; sales: number; products: number };
+  top: ProductRow[];
+  recent: RecentSale[];
+}
+
+export function getProducts(clientId: string, range?: DateRange): Promise<ProductsReport> {
+  return apiRequest(`${API_URL}/clients/${clientId}/products${rangeQuery(range)}`).then((r) => jsonOrThrow(r));
+}
+
 export interface BudgetPacingReport {
   month: string;
   daysInMonth: number;

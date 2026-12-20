@@ -18,6 +18,7 @@ import {
   ForecastWindow,
   Niche,
 } from "@/lib/api";
+import { TopProductsCard } from "@/components/top-products-card";
 import { useDateRangeState } from "@/lib/date-range";
 import { RealProfitCard } from "@/components/cost-settings";
 import { formatCurrency, formatNumber, formatPercent, formatRoas } from "@/lib/format";
@@ -866,6 +867,8 @@ export function OverviewClient({ clientId }: { clientId: string }) {
           <ForecastSection clientId={clientId} />
 
           <BestPerformingCard clientId={clientId} range={range} goal={goal} />
+
+          {isEcomLike(niche) && <TopProductsCard clientId={clientId} range={range} />}
         </>
       )}
     </div>

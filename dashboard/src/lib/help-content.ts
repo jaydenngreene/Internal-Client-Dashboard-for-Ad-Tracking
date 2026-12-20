@@ -92,6 +92,17 @@ export const HELP_SECTIONS: HelpSection[] = [
         ],
       },
       {
+        slug: "products",
+        title: "Products",
+        purpose: "What sold: the top sellers in the date range and the latest items sold, from Shopify orders. Overview shows the top 5.",
+        metrics: [
+          { term: "Sales", definition: "Price x quantity minus discounts, per product. Gift cards and refunded orders are left out." },
+          { term: "Product cost", definition: "Each line's saved unit cost x quantity. Lines with no cost use the COGS % from Settings, and the row says so." },
+          { term: "Profit after cost", definition: "Sales minus product cost only. Ad spend, payment fees and shipping are not taken off here." },
+          { term: "From", definition: "The ad Kado traced the order to (last paid click within 7 days). Direct and organic visits show as not traced." },
+        ],
+      },
+      {
         slug: "export",
         title: "Data Export",
         purpose: "Download every number Kado has for this client in a date range, as a zip of spreadsheets (CSV) plus a README that explains each file. Built to drop into a Claude project for that client so you can ask questions about the data there.",

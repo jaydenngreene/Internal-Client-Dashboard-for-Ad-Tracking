@@ -15,6 +15,8 @@ import {
   CreativeRoleRow,
 } from "@/lib/api";
 import { SegmentedToggle } from "@/components/segmented-toggle";
+import { MetaSwitch, useMetaTree } from "@/components/meta-switch";
+import { findAds, findAdset, findCampaign, isMetaPlatform } from "@/lib/meta-switches";
 import { useDateRangeState } from "@/lib/date-range";
 import { StatTile } from "@/components/stat-tile";
 import { Badge } from "@/components/ui/badge";
@@ -32,9 +34,11 @@ function CreativeRowCard({
   href,
   goal,
   role,
+  switchSlot,
 }: {
   creative: CampaignCreativeRow;
   href: string;
+  switchSlot?: ReactNode;
   goal: "leads" | "sales";
   // Undefined while still loading; null once loaded if this creative never
   // appeared in a converting journey at all (nothing to tag a role onto).
@@ -84,6 +88,7 @@ function CreativeRowCard({
           <span>{formatPercent(creative.ctr)} CTR</span>
         </div>
       </div>
+      {switchSlot && <div className="shrink-0">{switchSlot}</div>}
     </div>
   );
 }
@@ -110,8 +115,10 @@ function AdsetCard({
   expanded,
   onToggle,
   children,
+  switchSlot,
 }: {
   adset: CampaignAdsetRow;
+  switchSlot?: ReactNode;
   goal: "leads" | "sales";
   expanded: boolean;
   onToggle: () => void;
@@ -119,11 +126,12 @@ function AdsetCard({
 }) {
   return (
     <div className="rounded-lg border border-border">
+      <div className="flex items-start rounded-lg hover:bg-accent/40">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full flex-col gap-3 rounded-lg p-3 text-left hover:bg-accent/40"
+        className="flex min-w-0 flex-1 flex-col gap-3 rounded-lg p-3 text-left"
       >
         <div className="flex w-full items-center gap-2">
           <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-90" : ""}`} />
@@ -168,6 +176,8 @@ function AdsetCard({
           <MiniStat label="CPM" value={adset.cpm === null ? "-" : formatCurrency(adset.cpm)} />
         </div>
       </button>
+      {switchSlot && <div className="shrink-0 p-3 pl-0">{switchSlot}</div>}
+      </div>
       {expanded && <div className="flex flex-col gap-2 border-t border-border p-2.5 pl-8">{children}</div>}
     </div>
   );
@@ -203,6 +213,22 @@ export function CampaignDetailClient({
   });
   const roleByKey = new Map((creativeRoles?.creatives ?? []).map((r) => [`${r.name}::${r.platform ?? ""}`, r.role]));
 
+  // Live Meta on/off for this campaign, its ad sets and its ads. Matched by
+  // Meta ad set id where Kado has it, else by name; a name used twice in the
+  // same place gets no switch (the Campaigns page card lists every one).
+  const onMeta = isMetaPlatform(platform);
+  const metaTree = useMetaTree(clientId, onMeta);
+  const tree = metaTree.data?.connected ? metaTree.data.campaigns : [];
+  const metaCampaign = onMeta ? findCampaign(tree, campaignName) : null;
+  const adsetByKey = new Map(
+    (data?.adsets ?? []).map((a) => [a.key, onMeta ? findAdset(tree, campaignName, a.id, a.name) : null]),
+  );
+  const adSwitch = (c: CampaignCreativeRow) => {
+    if (!onMeta || !metaTree.data?.connected) return null;
+    const hits = findAds(tree, campaignName, c.name, adsetByKey.get(c.adsetKey) ?? null);
+    return hits.length === 1 ? <MetaSwitch clientId={clientId} level="ad" obj={hits[0].ad} /> : null;
+  };
+
   const [view, setView] = useState<"adsets" | "ads">("adsets");
   const [expandedAdsets, setExpandedAdsets] = useState<Set<string>>(new Set());
   const toggleAdset = (key: string) =>
@@ -220,6 +246,7 @@ export function CampaignDetailClient({
       creative={c}
       goal={goal}
       role={creativeRoles ? (roleByKey.get(`${c.name}::${platform}`) ?? null) : undefined}
+      switchSlot={adSwitch(c)}
       href={`/clients/${clientId}/campaigns/${encodeURIComponent(platform)}/${encodeURIComponent(campaignName)}/creatives/${encodeURIComponent(c.name)}`}
     />
   );
@@ -239,7 +266,11 @@ export function CampaignDetailClient({
             {formatPlatformLabel(platform) && <Badge variant="secondary">{formatPlatformLabel(platform)}</Badge>}
           </div>
         </div>
+        {metaCampaign && <MetaSwitch clientId={clientId} level="campaign" obj={metaCampaign} />}
       </div>
+      {metaTree.isError && (
+        <p className="text-xs text-muted-foreground">Couldn&apos;t reach Meta, so the on/off switches are hidden: {(metaTree.error as Error).message}</p>
+      )}
 
       {isError && <p className="text-sm text-status-critical">Failed to load campaign. Is the API running?</p>}
 
@@ -317,6 +348,10 @@ export function CampaignDetailClient({
                       adset={a}
                       goal={goal}
                       expanded={expandedAdsets.has(a.key)}
+                      switchSlot={(() => {
+                        const m = adsetByKey.get(a.key);
+                        return m ? <MetaSwitch clientId={clientId} level="adset" obj={m} /> : null;
+                      })()}
                       onToggle={() => toggleAdset(a.key)}
                     >
                       {ads.length === 0 ? (

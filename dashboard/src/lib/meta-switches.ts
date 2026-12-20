@@ -36,3 +36,47 @@ export function filterTree<C extends CampaignLike>(campaigns: C[], query: string
     .filter((c) => !q || matches(c.name, q) || c.adsets.length > 0);
 }
 
+
+// ---- Matching Kado's report rows to the live Meta objects (2026-12-17) ----
+// Kado's Campaigns pages group by name (and ad set id when synced). These find
+// the one live Meta object a row stands for. More than one match means we
+// can't tell which one is meant, so no switch is shown for it.
+
+const norm = (s: string | null | undefined) => (s ?? "").trim().toLowerCase();
+
+/** Kado stores Meta spend as "facebook_ads"; pages pass "facebook". */
+export function isMetaPlatform(platform: string | null | undefined): boolean {
+  const p = norm(platform).replace(/_ads$/, "");
+  return p === "facebook" || p === "meta" || p === "instagram";
+}
+
+export function findCampaign<C extends CampaignLike>(tree: C[], name: string): C | null {
+  const hits = tree.filter((c) => norm(c.name) === norm(name));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/** By Meta id first (anywhere in the account), else by name inside the campaign. */
+export function findAdset<C extends CampaignLike>(tree: C[], campaignName: string, id: string | null, name: string): C["adsets"][number] | null {
+  if (id) {
+    for (const c of tree) {
+      const s = c.adsets.find((x) => x.id === id);
+      if (s) return s;
+    }
+  }
+  const c = findCampaign(tree, campaignName);
+  if (!c) return null;
+  const hits = c.adsets.filter((s) => norm(s.name) === norm(name));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/** Every ad with this name in the campaign, with the ad set it runs in.
+ *  Pass an ad set to look only inside that one. */
+export function findAds<C extends CampaignLike>(
+  tree: C[],
+  campaignName: string,
+  adName: string,
+  adset?: AdsetLike | null,
+): { ad: MetaObjectLike; adset: AdsetLike }[] {
+  const sets: AdsetLike[] = adset ? [adset] : (findCampaign(tree, campaignName)?.adsets ?? []);
+  return sets.flatMap((s) => s.ads.filter((a) => norm(a.name) === norm(adName)).map((ad) => ({ ad, adset: s })));
+}

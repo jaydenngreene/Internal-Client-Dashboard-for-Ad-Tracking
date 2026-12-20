@@ -1,21 +1,20 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { getMetaObjects, setMetaStatus, MetaLevel, MetaObject, MetaOnOff } from "@/lib/api";
+import { getMetaObjects, MetaLevel, MetaObject } from "@/lib/api";
+import { LEVEL_LABEL, MetaSwitch } from "@/components/meta-switch";
 import { deliveryNote, filterTree } from "@/lib/meta-switches";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
 
 // Turn campaigns, ad sets and ads on or off in Meta (2026-12-17). Read live
 // from Meta when opened. Each switch asks once ("Turn off?" / "Turn on?")
 // before anything changes; media buyers and up only (the API checks).
 
-const LEVEL_LABEL: Record<MetaLevel, string> = { campaign: "campaign", adset: "ad set", ad: "ad" };
 
 function Row({ clientId, level, obj, depth, open, onToggleOpen, childCount }: {
   clientId: string;
@@ -26,17 +25,6 @@ function Row({ clientId, level, obj, depth, open, onToggleOpen, childCount }: {
   onToggleOpen?: () => void;
   childCount?: number;
 }) {
-  const queryClient = useQueryClient();
-  const [asking, setAsking] = useState(false);
-  const next: MetaOnOff = obj.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
-  const mutation = useMutation({
-    mutationFn: () => setMetaStatus(clientId, obj.id, level, next),
-    onSuccess: () => {
-      setAsking(false);
-      queryClient.invalidateQueries({ queryKey: ["meta-objects", clientId] });
-    },
-  });
-  const on = obj.status === "ACTIVE";
   const note = deliveryNote(obj);
   return (
     <div className="flex flex-col gap-1 border-b border-border py-2 last:border-b-0" style={{ paddingLeft: depth * 20 }}>
@@ -54,33 +42,16 @@ function Row({ clientId, level, obj, depth, open, onToggleOpen, childCount }: {
           ) : (
             <span className="inline-block w-4" />
           )}
-          <span className={cn("size-2 shrink-0 rounded-full", on ? "bg-status-good" : "bg-muted-foreground/40")} aria-hidden />
           <span className="truncate text-sm" title={obj.name}>{obj.name}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {on ? "On" : "Off"}
-            {childCount !== undefined ? ` · ${childCount} ${level === "campaign" ? "ad set" : "ad"}${childCount === 1 ? "" : "s"}` : ""}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {asking ? (
-            <>
-              <span className="text-xs">{on ? `Turn this ${LEVEL_LABEL[level]} off?` : `Turn this ${LEVEL_LABEL[level]} on?`}</span>
-              <Button size="xs" variant={on ? "destructive" : "default"} disabled={mutation.isPending} onClick={() => mutation.mutate()}>
-                {mutation.isPending ? "Saving..." : on ? "Yes, turn off" : "Yes, turn on"}
-              </Button>
-              <Button size="xs" variant="ghost" disabled={mutation.isPending} onClick={() => { setAsking(false); mutation.reset(); }}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <Button size="xs" variant="outline" onClick={() => setAsking(true)}>
-              {on ? "Turn off" : "Turn on"}
-            </Button>
+          {childCount !== undefined && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {`${childCount} ${level === "campaign" ? "ad set" : "ad"}${childCount === 1 ? "" : "s"}`}
+            </span>
           )}
         </div>
+        <MetaSwitch clientId={clientId} level={level} obj={obj} showNote={false} className="shrink-0" />
       </div>
       {note && <p className="pl-6 text-xs text-muted-foreground">{note}</p>}
-      {mutation.isError && <p className="pl-6 text-xs text-status-critical">{(mutation.error as Error).message}</p>}
     </div>
   );
 }
@@ -136,7 +107,7 @@ export function MetaSwitchesCard({ clientId }: { clientId: string }) {
           </div>
           {isLoading && <Skeleton className="h-40 w-full" />}
           {isError && <p className="text-sm text-status-critical">{(error as Error).message}</p>}
-          {data && !data.connected && <p className="text-sm text-muted-foreground">Meta isn't connected for this client.</p>}
+          {data && !data.connected && <p className="text-sm text-muted-foreground">Meta isn&apos;t connected for this client.</p>}
           {data?.connected && tree.length === 0 && (
             <p className="text-sm text-muted-foreground">{searching ? "Nothing matches that search." : showOff ? "No campaigns in this ad account." : "Nothing is on. Tick \"Show ones that are off\" to turn something on."}</p>
           )}

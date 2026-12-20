@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { MetaSwitch, useMetaTree } from "@/components/meta-switch";
+import { findAds, isMetaPlatform } from "@/lib/meta-switches";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ImageIcon, Sparkles } from "lucide-react";
 import {
@@ -145,7 +147,7 @@ function AiTagsPanel({ clientId, platform, creativeName }: { clientId: string; p
         {isLoading && <Skeleton className="h-6 w-full" />}
         {!isLoading && !tags && !generate.isError && (
           <p className="text-sm text-muted-foreground">
-            Not tagged yet. Classifies this creative's hook, angle, and tone from its ad copy so patterns show up
+            Not tagged yet. Classifies this creative&apos;s hook, angle, and tone from its ad copy so patterns show up
             across your whole account in Creative Patterns.
           </p>
         )}
@@ -226,6 +228,12 @@ export function CreativeDetailClient({
   const niche = clients?.find((c) => c.id === clientId)?.niche;
   const goal = campaignGoalForNiche(niche ?? "other");
 
+  // Live Meta on/off for this ad. The same ad name can run in more than one
+  // ad set, so there is one switch per ad set it runs in.
+  const onMeta = isMetaPlatform(platform);
+  const metaTree = useMetaTree(clientId, onMeta);
+  const metaAds = onMeta && metaTree.data?.connected ? findAds(metaTree.data.campaigns, campaignName, creativeName) : [];
+
   return (
     <div className="flex flex-col gap-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
@@ -241,7 +249,22 @@ export function CreativeDetailClient({
             {formatPlatformLabel(platform) && <Badge variant="secondary">{formatPlatformLabel(platform)}</Badge>}
           </div>
         </div>
+        {metaAds.length === 1 && <MetaSwitch clientId={clientId} level="ad" obj={metaAds[0].ad} />}
       </div>
+      {metaAds.length > 1 && (
+        <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+          <p className="text-xs text-muted-foreground">This ad runs in {metaAds.length} ad sets. Each one switches on its own.</p>
+          {metaAds.map(({ ad, adset }) => (
+            <div key={ad.id} className="flex items-center justify-between gap-3">
+              <span className="truncate text-sm" title={adset.name}>In {adset.name}</span>
+              <MetaSwitch clientId={clientId} level="ad" obj={ad} />
+            </div>
+          ))}
+        </div>
+      )}
+      {metaTree.isError && (
+        <p className="text-xs text-muted-foreground">Couldn&apos;t reach Meta, so the on/off switch is hidden: {(metaTree.error as Error).message}</p>
+      )}
 
       {isError && <p className="text-sm text-status-critical">Failed to load creative. Is the API running?</p>}
 

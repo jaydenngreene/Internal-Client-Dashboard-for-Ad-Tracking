@@ -12,6 +12,7 @@ import {
   getIntegrations,
   campaignGoalForNiche,
   FunnelBreakdown,
+  FunnelRow,
   getAttributionComparison,
   getAttributionModelComparison,
   getCreativeRoles,
@@ -28,6 +29,8 @@ import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { LtvTable } from "@/components/ltv-table";
 import { AddCustomCostForm } from "@/components/add-custom-cost-form";
 import { MetaSwitchesCard } from "@/components/meta-switches-card";
+import { MetaSwitch, useMetaTree } from "@/components/meta-switch";
+import { findAds, findCampaign, isMetaPlatform } from "@/lib/meta-switches";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -496,6 +499,16 @@ const AD_PLATFORM_KEYS = new Set([
   'reddit_ads',
 ]);
 
+// Shown when a Meta row has no single live match: deleted or archived in Meta,
+// renamed since, or the same name used twice.
+function NotInMeta() {
+  return (
+    <span className="text-xs text-muted-foreground" title="Not found in Meta: deleted or archived, renamed, or the name is used twice. Use the Turn on or off card above.">
+      —
+    </span>
+  );
+}
+
 export function CampaignsClient({ clientId }: { clientId: string }) {
   // Lets a link from elsewhere (e.g. Overview's Best Performing Ads "View all")
   // land directly on a specific breakdown, e.g. /campaigns?view=creative, instead
@@ -522,6 +535,27 @@ export function CampaignsClient({ clientId }: { clientId: string }) {
   const effectiveView = viewOptions.some((o) => o.value === view) ? view : "campaign";
 
   const isLtv = effectiveView === "ltv";
+
+  // Live Meta on/off for each campaign (Campaign tab) and ad (Creative tab).
+  // Rows are matched to Meta by name; a name used twice gets no switch, since
+  // we can't tell which one is meant (the "Turn on or off" card lists both).
+  const hasMeta = (integrations ?? []).some((i) => i.platform === "facebook_ads");
+  const showSwitches = hasMeta && (effectiveView === "campaign" || effectiveView === "creative");
+  const metaTree = useMetaTree(clientId, showSwitches);
+  const switchCell = (row: FunnelRow) => {
+    if (!isMetaPlatform(row.platform)) return "—";
+    if (metaTree.isLoading) return <span className="text-xs text-muted-foreground">Loading...</span>;
+    if (metaTree.isError) return <span className="text-xs text-muted-foreground" title={(metaTree.error as Error).message}>Couldn&apos;t reach Meta</span>;
+    const tree = metaTree.data?.connected ? metaTree.data.campaigns : [];
+    if (effectiveView === "campaign") {
+      const c = findCampaign(tree, row.name);
+      return c ? <MetaSwitch clientId={clientId} level="campaign" obj={c} /> : <NotInMeta />;
+    }
+    const hits = row.campaignName ? findAds(tree, row.campaignName, row.name) : [];
+    if (hits.length === 1) return <MetaSwitch clientId={clientId} level="ad" obj={hits[0].ad} />;
+    if (hits.length > 1) return <span className="text-xs text-muted-foreground" title="Open the ad to switch each copy">In {hits.length} ad sets</span>;
+    return <NotInMeta />;
+  };
 
   const funnelQuery = useQuery({
     queryKey: ["campaigns", clientId, range.from, range.to, effectiveView],
@@ -613,12 +647,16 @@ export function CampaignsClient({ clientId }: { clientId: string }) {
                       { key: "closerCount", label: "Closer" },
                       { key: "assistCount", label: "Assist" },
                       { key: "role", label: "Role" },
+                      ...(showSwitches ? [{ key: "onOff", label: "On / Off" }] : []),
                     ]
-                  : undefined
+                  : showSwitches
+                    ? [{ key: "onOff", label: "On / Off" }]
+                    : undefined
               }
               renderExtraCell={
-                isCreativeView
+                isCreativeView || showSwitches
                   ? (row, key) => {
+                      if (key === "onOff") return switchCell(row);
                       const roleRow = roleByKey.get(`${row.name}::${row.platform ?? ""}`);
                       if (!roleRow) return "—";
                       if (key === "role") return <RoleBadge role={roleRow.role} />;

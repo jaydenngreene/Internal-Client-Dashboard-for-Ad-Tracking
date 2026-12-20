@@ -8,9 +8,11 @@ type Obj = { id: string; name: string; status: 'ACTIVE' | 'PAUSED'; effective: s
 type Camp = Obj & { adsets: (Obj & { ads: Obj[] })[] }
 let filterTree: (c: Camp[], q: string, showOff: boolean) => Camp[]
 let deliveryNote: (o: Obj) => string | null
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let m: any
 beforeAll(async () => {
   const file = resolve(__dirname, '..', '..', '..', '..', 'dashboard', 'src', 'lib', 'meta-switches.ts')
-  const m = await import(/* @vite-ignore */ pathToFileURL(file).href)
+  m = await import(/* @vite-ignore */ pathToFileURL(file).href)
   filterTree = m.filterTree
   deliveryNote = m.deliveryNote
 })
@@ -43,5 +45,46 @@ describe('Turn on or off card', () => {
     expect(deliveryNote(o('1', 'x', true, 'ADSET_PAUSED'))).toBe('Not running: its ad set is off')
     expect(deliveryNote(o('1', 'x'))).toBeNull()
     expect(deliveryNote(o('1', 'x', false))).toBeNull()
+  })
+})
+
+describe('switches on the Campaigns pages: matching rows to Meta', () => {
+  const t: Camp[] = [
+    ...tree,
+    // the same ad name in two ad sets of one campaign
+    { ...o('3', 'Evergreen'), adsets: [
+      { ...o('30', 'Cold'), ads: [o('300', 'Winner v2')] },
+      { ...o('31', 'Warm'), ads: [o('310', 'Winner v2')] },
+    ] },
+    // two campaigns with the same name
+    { ...o('4', 'Twin'), adsets: [] },
+    { ...o('5', 'twin '), adsets: [] },
+  ]
+
+  it('knows which platforms are Meta', () => {
+    expect(m.isMetaPlatform('facebook')).toBe(true)
+    expect(m.isMetaPlatform('facebook_ads')).toBe(true)
+    expect(m.isMetaPlatform('google')).toBe(false)
+    expect(m.isMetaPlatform(null)).toBe(false)
+  })
+
+  it('finds a campaign by name, ignoring case and spaces, and refuses a name used twice', () => {
+    expect(m.findCampaign(t, ' dw_tof_vid ')?.id).toBe('1')
+    expect(m.findCampaign(t, 'Twin')).toBeNull()
+    expect(m.findCampaign(t, 'Deleted campaign')).toBeNull()
+  })
+
+  it('finds an ad set by Meta id first, else by name in its campaign', () => {
+    expect(m.findAdset(t, 'anything', '20', 'renamed')?.name).toBe('RT_WEB')
+    expect(m.findAdset(t, 'Evergreen', null, 'warm')?.id).toBe('31')
+    expect(m.findAdset(t, 'Evergreen', '999', 'Nope')).toBeNull()
+  })
+
+  it('finds ads by name, inside one ad set or across the campaign', () => {
+    expect(m.findAds(t, 'Evergreen', 'Winner v2').map((h: { ad: Obj }) => h.ad.id)).toEqual(['300', '310'])
+    const warm = m.findAdset(t, 'Evergreen', '31', 'Warm')
+    expect(m.findAds(t, 'Evergreen', 'winner v2', warm).map((h: { ad: Obj }) => h.ad.id)).toEqual(['310'])
+    expect(m.findAds(t, 'DW_TOF_VID', 'UGC hook B')[0].adset.id).toBe('10')
+    expect(m.findAds(t, 'Not a campaign', 'UGC hook B')).toEqual([])
   })
 })

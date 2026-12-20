@@ -47,6 +47,7 @@ import { creativeTagRoutes } from './routes/creativeTags'
 import { budgetReallocationRoutes } from './routes/budgetReallocation'
 import { monthlyBudgetRoutes } from './routes/monthlyBudget'
 import { metaSwitchRoutes } from './routes/metaSwitches'
+import { productRoutes } from './routes/products'
 import { recommendationRoutes } from './routes/recommendations'
 import { dataExportRoutes } from './routes/dataExport'
 import { paceRoutes } from './routes/pace'
@@ -255,6 +256,7 @@ app.register(
     instance.register(budgetReallocationRoutes)
     instance.register(monthlyBudgetRoutes)
     instance.register(metaSwitchRoutes)
+    instance.register(productRoutes)
     instance.register(recommendationRoutes)
     instance.register(dataExportRoutes)
     instance.register(paceRoutes)

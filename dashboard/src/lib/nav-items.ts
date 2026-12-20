@@ -19,6 +19,7 @@ import {
   Users,
   Settings2,
   HelpCircle,
+  ShoppingBag,
   type LucideIcon,
 } from "lucide-react";
 
@@ -56,6 +57,9 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "Reports",
     items: [
       { slug: "overview", label: "Overview", icon: LayoutDashboard, enabled: true },
+      // 2026-12-20: top sellers for the date range and the latest items sold
+      // (Shopify order lines). Shopify clients; others see an empty state.
+      { slug: "products", label: "Products", icon: ShoppingBag, enabled: true, niches: ["ecommerce", "info_product"] },
       // Creative Patterns and Data-Driven Attribution used to be separate nav
       // items here — folded into Campaigns (2026-08-01 nav consolidation) as
       // cards on its Creative and Campaign tabs respectively, same "same

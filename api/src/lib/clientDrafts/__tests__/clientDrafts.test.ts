@@ -50,6 +50,12 @@ vi.mock('../store', async (orig) => {
     listPending: vi.fn(async () => [...rows.values()].filter((d) => d.status === 'pending').map((d) => ({ ...d }))),
     markReminded: vi.fn(async (id: string) => !!upd(id, (d) => d.status === 'pending' && !d.reminded_at, { reminded_at: new Date() })),
     markExpired: vi.fn(async (id: string) => upd(id, (d) => d.status === 'pending', { status: 'expired' })),
+    claimForAutoSend: vi.fn(async (id: string, text: string, payload: Draft['payload']) =>
+      upd(id, (d) => d.status !== 'sent' && d.status !== 'sending', { status: 'sending', text, payload, decided_by: real.AUTO_SENDER, decided_at: new Date(), error: null })
+    ),
+    failAutoSend: vi.fn(async (id: string, error: string) => {
+      upd(id, (d) => d.status === 'sending', { status: 'manual', error })
+    }),
   }
 })
 
@@ -78,7 +84,7 @@ vi.mock('../../ica/pipeline', () => ({
   icaQuestionsDropped: (...a: unknown[]) => icaDropped(...(a as [])),
 }))
 
-import { approveDraft, createClientDraft, draftApprover, saveEdit, skipDraft } from '../index'
+import { approveDraft, createClientDraft, draftApprover, saveEdit, sendClientDraftNow, skipDraft } from '../index'
 import { handleClientDraftPayload, isClientDraftPayload } from '../interactions'
 import { runDraftSweep } from '../sweep'
 import { sweepAction } from '../store'
@@ -291,5 +297,62 @@ describe('Slack dispatch', () => {
     expect(s).toContain('"Edit"')
     expect(s).toContain('"Skip"')
     expect(s).toMatch(/expires Wed, Dec 16, 8:00 AM ET/)
+  })
+})
+
+// The weekly update goes straight to the client (2026-12-21), still once per week.
+describe('sendClientDraftNow (weekly update, no click)', () => {
+  const weekly = (text = 'BlackB4U: weekly update') => ({ kind: 'weekly_summary' as const, dedupeKey: '2026-12-14', text, payload: { images: [{ url: 'https://x/chart.png', alt: 'chart' }] } })
+
+  it('posts in the client channel with the @mention and the chart, and marks it sent automatically', async () => {
+    expect(await sendClientDraftNow('c1', weekly())).toBe('sent')
+    const post = postSlack.mock.calls.find((c) => c[0] === 'slack-channel:C_CLIENT')!
+    expect(post[1]).toBe('<@UCLIENT> BlackB4U: weekly update')
+    expect(post[2]).toEqual([{ url: 'https://x/chart.png', alt: 'chart' }])
+    const d = [...rows.values()][0]
+    expect(d.status).toBe('sent')
+    expect(d.decided_by).toBe('kado-auto')
+    expect(slackCall.mock.calls.filter((c) => c[0] === 'chat.postMessage')).toHaveLength(0) // no Approve card
+  })
+
+  it('never sends the same week twice (reruns and restarts)', async () => {
+    expect(await sendClientDraftNow('c1', weekly())).toBe('sent')
+    expect(await sendClientDraftNow('c1', weekly('again'))).toBe('exists')
+    expect(clientPosts()).toBe(1)
+  })
+
+  it("a copy-and-share draft from before is sent with today's text, once", async () => {
+    cfg.teamUrl = 'https://hooks.slack.com/team'
+    expect(await createClientDraft('c1', weekly('old summary'))).toBe('manual')
+    postSlack.mockClear()
+    expect(await sendClientDraftNow('c1', weekly('new weekly update'))).toBe('sent')
+    expect(postSlack.mock.calls.find((c) => c[0] === 'slack-channel:C_CLIENT')![1]).toBe('<@UCLIENT> new weekly update')
+    expect(rows.size).toBe(1)
+  })
+
+  it('an Approve card from before is redrawn as sent automatically', async () => {
+    await createClientDraft('c1', weekly())
+    expect(await sendClientDraftNow('c1', weekly())).toBe('sent')
+    const update = slackCall.mock.calls.find((c) => c[0] === 'chat.update')!
+    expect(JSON.stringify(update[1].blocks)).toMatch(/Sent to the client\* automatically/)
+  })
+
+  it('Slack refuses: nothing marked sent, the team gets a copy with the reason, and the next run sends it', async () => {
+    postSlack.mockImplementationOnce(async () => {
+      throw new Error('channel_not_found')
+    })
+    expect(await sendClientDraftNow('c1', weekly())).toBe('failed')
+    const d = [...rows.values()][0]
+    expect(d.status).toBe('manual')
+    expect(d.error).toBe('channel_not_found')
+    const team = postSlack.mock.calls.find((c) => c[0] === 'slack-channel:C_GCG')!
+    expect(team[1]).toMatch(/couldn't post this in the client channel \(channel_not_found\)/)
+    expect(await sendClientDraftNow('c1', weekly())).toBe('sent')
+  })
+
+  it('no client channel: the usual copy-and-share draft, nothing sent', async () => {
+    cfg.clientUrl = null
+    expect(await sendClientDraftNow('c1', weekly())).toBe('manual')
+    expect(clientPosts()).toBe(0)
   })
 })

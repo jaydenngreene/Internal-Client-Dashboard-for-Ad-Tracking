@@ -25,7 +25,7 @@ import { detectReallocationOpportunities } from '../lib/budgetReallocation'
 import { closeOffRecommendationsForAll } from './liveAds'
 import { detectPauseCandidates } from '../jobs/pauseCandidates/run'
 import { evaluateRecommendationOutcomes } from '../lib/recommendations/outcomes'
-import { runSlackUpdates } from '../jobs/slackUpdates/run'
+import { runClientWeeklyCatchUp, runSlackUpdates } from '../jobs/slackUpdates/run'
 import { runRulebookEvaluate } from '../jobs/rulebookEvaluate/run'
 import { resumeStuckIcaRuns, sendDueIcaQuestions } from './ica/pipeline'
 import { sendWeeklyReports, sendMonthlyReports } from '../jobs/scheduledReports/run'
@@ -200,4 +200,6 @@ export function startScheduledJobs(): void {
   // Run once on startup too, so data isn't stale after a deploy until the next tick.
   console.log('[scheduler] running initial ad cost sync on startup')
   runAndRecord('ad_cost_sync', () => runAdCostSync())
+  // This week's client updates that never reached the client (2026-12-21).
+  runAndRecord('client_weekly_catchup', () => runClientWeeklyCatchUp())
 }

@@ -6,8 +6,8 @@ import { getPaceReport, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
 import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
 import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
-import { createClientDraft, type DraftKind, type DraftResult } from './clientDrafts'
-import { buildWeeklySummary } from './clientFacing/weeklySummary'
+import { createClientDraft, sendClientDraftNow, type AutoSendResult, type DraftKind, type DraftResult } from './clientDrafts'
+import { unsentDraft } from './clientDrafts/store'
 import { CLIENT_ROAS_LABEL } from './clientFacing/clientRoas'
 import { getBlendedMer, type BlendedMer } from './metrics/roas'
 import { makeWindow } from './metrics/windows'
@@ -19,10 +19,14 @@ import type { DraftPayload } from './clientDrafts/store'
 //   - TEAM message (private GCG channel): everything, incl. profit, add to
 //     carts, cart abandonment, top/losing ads, open recommendations, results
 //     of confirmed ones, tracking problems.
-//   - CLIENT message: the weekly summary (lib/clientFacing/weeklySummary.ts).
-//     Since 2026-12-14 it is a draft in the team channel with Approve & send /
-//     Edit / Skip (lib/clientDrafts), for every client: nothing reaches a
-//     client without a click. The old auto-send setting is retired.
+//   - CLIENT message (2026-12-21, Jayden: "clients get these every week,
+//     it's their stats"): the weekly update as clients got it up to Dec 13
+//     (sales, orders, new and returning customers, average order, ad spend,
+//     return on ad spend, site visitors, and a 4-week sales chart), posted
+//     straight to the client channel with no click (sendClientDraftNow). It
+//     is still saved as a draft first, so it goes out once a week at most.
+//     Every other client message (monthly recap, goal hit, records, winning
+//     ad, ICA questions) still waits for Approve & send (lib/clientDrafts).
 // The 1st of every month (8am client time) posts a recap of the previous
 // calendar month on its own (2026-12-14, Jayden: Feb 1-28 is February, posted
 // Mar 1; it used to ride along with the first Monday's weekly update).
@@ -126,7 +130,9 @@ export interface SlackSection {
 
 export interface WeeklyUpdate {
   team: SlackSection
+  client: SlackSection
   teamImages: SlackImage[]
+  clientImages: SlackImage[]
   week: { from: string; to: string }
 }
 
@@ -145,7 +151,9 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   const prevTo = addDays(from, -1)
   const monthStart = `${today.slice(0, 7)}-01`
 
-  const [week, month, cart, prevCart, ads, recs, outcomes, tracking] = await Promise.all([
+  const [mer, prevMer, week, month, cart, prevCart, ads, recs, outcomes, tracking] = await Promise.all([
+    getBlendedMer(clientId, makeWindow(from, to)),
+    getBlendedMer(clientId, makeWindow(prevFrom, prevTo)),
     getPaceReport(clientId, from, to, 'days'),
     today === monthStart ? Promise.resolve(null) : getPaceReport(clientId, monthStart, today, 'months'),
     getCartStats(clientId, from, to),
@@ -275,8 +283,20 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
 
   if (dashboard) t.push('', `<${dashboard}/overview|Open in Kado>`)
 
+  // ----- CLIENT ----- (the Dec 7-13 format, restored 2026-12-21)
+  const clientTitle = `*${client.name}: weekly update, ${range}*`
+  const c: string[] = []
+  c.push(clientBlock(w, 'the week before', mer, prevMer))
+  if (cart.people.people > 0) {
+    c.push(
+      `• People who visited the site: *${count(cart.people.people)}*${words(pctChange(cart.people.people, prevCart.people.people), 'the week before')}  ·  New visitors: *${count(cart.people.newPeople)}*  ·  Returning visitors: *${count(cart.people.returningPeople)}*`
+    )
+  }
+  c.push('')
+  c.push(`_Sales = total store sales (refunds excluded). ${CLIENT_ROAS_LABEL} = total sales ÷ ad spend._`)
+
   // ----- CHARTS -----
-  // Team: 4-week trend, this week by day, top/losing ads.
+  // Team: 4-week trend, this week by day, top/losing ads. Client: sales only.
   const weeks = week.periods
   const weekLabels = weeks.map((p) => shortLabel(p.from))
   const days = week.daily.filter((d) => d.date >= from && d.date <= to)
@@ -325,9 +345,17 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
         )
       : null,
   ].filter((i): i is SlackImage => i !== null)
+  const clientImages = [
+    chartImage(
+      { k: 'bars', t: 'Sales, last 4 weeks', s: 'Week starting', l: weekLabels, series: [{ n: 'Sales', c: COLORS.revenue, v: weeks.map((p) => p.totals.revenue) }] },
+      `${client.name}: sales for the last 4 weeks`
+    ),
+  ].filter((i): i is SlackImage => i !== null)
   return {
     team: { title: teamTitle, body: t.join('\n') },
+    client: { title: clientTitle, body: c.join('\n') },
     teamImages,
+    clientImages,
     week: { from, to },
   }
 }
@@ -401,8 +429,22 @@ export async function deliverClientMessage(clientId: string, kind: DraftKind, de
 const joinSection = (s: SlackSection) => `${s.title}\n\n${s.body}`
 
 const TEST_PREVIEW = '🧪 *TEST* (only posted here)  👇 _Client draft preview. Not saved and never sent: the real one comes with Approve & send / Edit / Skip._'
+const WEEKLY_TEST_PREVIEW = '🧪 *TEST* (only posted here)  👇 _Client update preview. Not saved and not sent: on Mondays the real one posts in the client channel on its own._'
 
-export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: DraftResult | 'preview' }> {
+/** The client's weekly update text: the client section, plus the one-time net sales line if it's due. */
+async function clientWeeklyText(clientId: string, u: WeeklyUpdate): Promise<{ text: string; notes: string[] }> {
+  const netNote = await needsNetSalesNote(clientId)
+  const body = netNote ? u.client.body.replace(/\n\n(_Sales = )/, `\n\n_${NET_SALES_NOTE}_\n\n$1`) : u.client.body
+  return { text: `${u.client.title}\n\n${body}`, notes: netNote ? [NET_SALES_NOTE_KEY] : [] }
+}
+
+/** Posts the client's weekly update in their channel (no click), once per week. */
+export async function sendClientWeekly(clientId: string, u: WeeklyUpdate): Promise<AutoSendResult> {
+  const { text, notes } = await clientWeeklyText(clientId, u)
+  return sendClientDraftNow(clientId, { kind: 'weekly_summary', dedupeKey: u.week.from, text, payload: { images: u.clientImages, notes } })
+}
+
+export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean } = {}): Promise<{ team: boolean; client: AutoSendResult | 'preview' }> {
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) throw new Error('No team Slack webhook set for this client (Settings → Integrations → Alerts)')
   const u = await buildWeeklyUpdate(clientId)
@@ -410,12 +452,32 @@ export async function sendWeeklyUpdate(clientId: string, opts: { test?: boolean 
   // Scheduled updates @channel everyone in the team channel. Tests never ping anyone.
   const ping = opts.test ? '' : '<!channel> '
   await postColored(cfg.teamUrl, { color: SLACK_COLORS.weekly, title: testTag + ping + u.team.title, body: u.team.body, images: u.teamImages })
-  const summary = await buildWeeklySummary(clientId)
   if (opts.test) {
-    await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${summary.text}`)
+    const { text } = await clientWeeklyText(clientId, u)
+    await postSlack(cfg.teamUrl, `${WEEKLY_TEST_PREVIEW}\n\n${text}`, u.clientImages)
     return { team: true, client: 'preview' }
   }
-  return { team: true, client: await deliverClientMessage(clientId, 'weekly_summary', summary.from, summary.text, { notes: summary.notes }) }
+  const client = await sendClientWeekly(clientId, u)
+  if (client === 'sent') await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
+  return { team: true, client }
+}
+
+/**
+ * Catch-up (2026-12-21): this week's client update that never reached the
+ * client (made while it still needed a click, or Slack refused it) is rebuilt
+ * and sent. Runs on startup and with the 8 AM job. Only this week's, and only
+ * clients that got a weekly update this week; a sent one is never resent.
+ */
+export async function catchUpClientWeekly(clientId: string, today: string): Promise<AutoSendResult | null> {
+  const monday = addDays(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7))
+  const key = addDays(monday, -7)
+  if (!(await unsentDraft(clientId, 'weekly_summary', key))) return null
+  const cfg = await getSlackConfig(clientId)
+  if (!cfg.clientUrl) return null
+  const u = await buildWeeklyUpdate(clientId, monday)
+  const result = await sendClientWeekly(clientId, u)
+  if (result === 'sent' && cfg.teamUrl) await postSlack(cfg.teamUrl, `_Client update for ${shortDate(u.week.from)} to ${shortDate(u.week.to)} was posted to the client channel._`)
+  return result
 }
 
 /** The monthly recap on the 1st: the team version (teal) and a client draft. */

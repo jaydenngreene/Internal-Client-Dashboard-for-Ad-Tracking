@@ -6,10 +6,12 @@ import { kadoUserFor } from '../videoAds/gate'
 import { decidedCard, editModal, manualText, pendingCard } from './blocks'
 import { sendDraftToClient } from './send'
 import {
+  claimForAutoSend,
   claimForSend,
   type Draft,
   type DraftKind,
   type DraftPayload,
+  failAutoSend,
   getDraft,
   insertDraft,
   markSent,
@@ -36,6 +38,9 @@ import {
 // A webhook team channel can't carry buttons Kado can update, and a client
 // with no client channel can't be sent to: both get a "copy and share it
 // yourself" draft instead.
+// Exception (2026-12-21, Jayden: "clients get these every week, it's their
+// stats"): the weekly update skips the click (sendClientDraftNow). It is
+// still saved here first, so it posts once per week however often it runs.
 
 export type { DraftKind } from './store'
 
@@ -79,6 +84,39 @@ export async function createClientDraft(clientId: string, input: NewDraft): Prom
   const posted = await slackCall('chat.postMessage', { channel, text: card.text, blocks: card.blocks, unfurl_links: false, unfurl_media: false })
   await setCard(draft.id, 'pending', String(posted.channel ?? channel), String(posted.ts ?? ''))
   return 'card'
+}
+
+export type AutoSendResult = 'sent' | 'exists' | 'failed' | DraftResult
+
+/**
+ * Sends a client message straight to the client channel, no click
+ * (the weekly update only, 2026-12-21). Saved as a draft first: a draft that
+ * was already sent is never sent again. No client channel: the usual
+ * copy-and-share draft. If Slack refuses, the team gets the copy-and-share
+ * draft with the reason, and the next run (or a restart) tries again.
+ */
+export async function sendClientDraftNow(clientId: string, input: NewDraft): Promise<AutoSendResult> {
+  const cfg = await getSlackConfig(clientId)
+  if (!cfg.clientUrl) return createClientDraft(clientId, input)
+  const { draft } = await insertDraft({ clientId, kind: input.kind, dedupeKey: input.dedupeKey, text: input.text, payload: input.payload })
+  const claimed = await claimForAutoSend(draft.id, input.text, input.payload ?? {})
+  if (!claimed) return 'exists'
+  const name = await clientName(clientId)
+  try {
+    await sendDraftToClient(claimed)
+  } catch (err) {
+    const message = (err as Error).message
+    await failAutoSend(claimed.id, message)
+    console.error(`[client-drafts] auto-send ${input.kind} for client ${clientId} failed:`, message)
+    if (cfg.teamUrl) {
+      await postSlack(cfg.teamUrl, manualText(claimed, name, `Kado couldn't post this in the client channel (${message}). It tries again on the next run.`)).catch(() => {})
+    }
+    return 'failed'
+  }
+  const sent = (await markSent(claimed.id)) ?? claimed
+  // A card from before (Approve buttons) now says it went out.
+  await updateCard(sent, decidedCard(sent, name, 'sent'))
+  return 'sent'
 }
 
 /** Redraws the card in the gcg- channel. Never throws: the decision is already saved. */

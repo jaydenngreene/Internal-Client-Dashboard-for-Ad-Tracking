@@ -103,6 +103,44 @@ export async function markSent(id: string): Promise<Draft | null> {
   return rows[0] ?? null
 }
 
+/** Who decided a draft Kado sent on its own (the weekly update, 2026-12-21). */
+export const AUTO_SENDER = 'kado-auto'
+
+/**
+ * Auto-send (weekly update, 2026-12-21): claims any draft that hasn't been
+ * sent yet (new, a copy-and-share "manual" one, pending or expired) and puts
+ * the latest text and charts on it. null = already sent or being sent, so a
+ * rerun or a restart never posts it twice.
+ */
+export async function claimForAutoSend(id: string, text: string, payload: DraftPayload): Promise<Draft | null> {
+  const { rows } = await db.query<Draft>(
+    `UPDATE client_message_drafts
+     SET status = 'sending', text = $2, payload = $3::jsonb, decided_by = $4, decided_by_user_id = NULL, decided_at = NOW(), error = NULL, updated_at = NOW()
+     WHERE id = $1 AND status NOT IN ('sent', 'sending')
+     RETURNING *`,
+    [id, text, JSON.stringify(payload), AUTO_SENDER]
+  )
+  return rows[0] ?? null
+}
+
+/** The auto-send failed: kept as a copy-and-share draft with the error, so a later run can try again. */
+export async function failAutoSend(id: string, error: string): Promise<void> {
+  await db.query(
+    `UPDATE client_message_drafts SET status = 'manual', error = $2, updated_at = NOW() WHERE id = $1 AND status = 'sending'`,
+    [id, error.slice(0, 1000)]
+  )
+}
+
+/** The weekly draft for this week's key that never reached the client (catch-up after a restart). */
+export async function unsentDraft(clientId: string, kind: DraftKind, dedupeKey: string): Promise<Draft | null> {
+  const { rows } = await db.query<Draft>(
+    `SELECT * FROM client_message_drafts
+     WHERE client_id = $1 AND kind = $2 AND dedupe_key = $3 AND status IN ('pending', 'manual', 'expired')`,
+    [clientId, kind, dedupeKey]
+  )
+  return rows[0] ?? null
+}
+
 /** The send failed: back to pending so Approve can be pressed again. */
 export async function releaseClaim(id: string, error: string): Promise<void> {
   await db.query(

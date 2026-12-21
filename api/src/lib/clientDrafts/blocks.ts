@@ -1,5 +1,5 @@
 import type { Draft, DraftKind } from './store'
-import { EXPIRE_AFTER_HOURS } from './store'
+import { AUTO_SENDER, EXPIRE_AFTER_HOURS } from './store'
 
 // Slack cards for client message drafts, in the client's gcg- channel.
 // Client-facing text is never colored (color bars mark team "tickets"), so
@@ -111,7 +111,9 @@ export function decidedCard(d: Draft, clientName: string, outcome: 'sent' | 'ski
   const when = etStamp(d.sent_at ?? d.decided_at ?? new Date())
   const line =
     outcome === 'sent'
-      ? `:white_check_mark: *Sent to the client* by <@${d.decided_by}> ${when}.`
+      ? d.decided_by === AUTO_SENDER
+        ? `:white_check_mark: *Sent to the client* automatically ${when}.`
+        : `:white_check_mark: *Sent to the client* by <@${d.decided_by}> ${when}.`
       : outcome === 'skipped'
         ? `:heavy_minus_sign: *Skipped* by <@${d.decided_by}> ${when}. Not sent to the client.`
         : `:hourglass: *Expired* ${etStamp(new Date())}. Nobody approved it within ${EXPIRE_AFTER_HOURS} hours, so it was not sent.`

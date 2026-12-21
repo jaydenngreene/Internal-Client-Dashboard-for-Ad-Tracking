@@ -3,7 +3,7 @@ import { revenueSql } from '../../lib/metrics/storeRevenue'
 import { sendAlert } from '../../lib/alerts'
 import { SLACK_COLORS } from '../../lib/slackPost'
 import { getPaceReport } from '../../lib/pace'
-import { deliverClientMessage, getSlackConfig, sendMonthlyRecap, sendWeeklyUpdate } from '../../lib/slackUpdates'
+import { catchUpClientWeekly, deliverClientMessage, getSlackConfig, sendMonthlyRecap, sendWeeklyUpdate } from '../../lib/slackUpdates'
 import { addDays, todayIn } from '../../lib/recommendations/performance'
 import type { DraftKind } from '../../lib/clientDrafts'
 import { sendPaceAlertsFor, weekStart } from '../paceAlerts/run'
@@ -14,7 +14,9 @@ import { getVerdicts } from '../../lib/rulebook/store'
 import { factValue, verdictRuleLine, verdictSourceLine } from '../../lib/rulebook/cards'
 
 // 8 AM ET Slack runner, one daily cron (2026-12-14; was hourly per client time zone):
-//   - Mondays: weekly update (team message + client-ready message).
+//   - Mondays: weekly update (team message, and the client's own update
+//     posted straight to their channel, 2026-12-21). Any day: this week's
+//     client update that never reached the client is sent (catch-up).
 //   - The 1st: last calendar month recap (team message + client-ready message).
 //   - Every day: alerts. Goal hit, record day / record week and new winning
 //     ad go to the team AND get a plain-language client draft that waits for
@@ -200,6 +202,15 @@ export async function runSlackUpdates(): Promise<number> {
         }
       }
 
+      // This week's client update that never reached the client (catch-up).
+      if (cfg.clientUrl) {
+        try {
+          if ((await catchUpClientWeekly(client.id, today)) === 'sent') sent++
+        } catch (err) {
+          console.error(`[slackUpdates] weekly catch-up failed for ${client.id}:`, (err as Error).message)
+        }
+      }
+
       // The 1st: last calendar month's recap, if it had ad spend.
       const monthStart = `${today.slice(0, 7)}-01`
       const lastMonthStart = `${addDays(monthStart, -1).slice(0, 7)}-01`
@@ -243,5 +254,27 @@ export async function runSlackUpdates(): Promise<number> {
       console.error(`[slackUpdates] client ${client.id} failed:`, (err as Error).message)
     }
   }
+  return sent
+}
+
+/**
+ * On startup (2026-12-21): sends this week's client updates that never
+ * reached the client, so a deploy after Monday 8 AM still delivers them.
+ * Never resends one that went out (clientDrafts claim).
+ */
+export async function runClientWeeklyCatchUp(): Promise<number> {
+  const { rows: clients } = await db.query<{ id: string }>(
+    `SELECT c.id FROM clients c JOIN client_integrations ci ON ci.client_id = c.id AND ci.platform = 'alerts'`
+  )
+  const today = etClock().date
+  let sent = 0
+  for (const c of clients) {
+    try {
+      if ((await catchUpClientWeekly(c.id, today)) === 'sent') sent++
+    } catch (err) {
+      console.error(`[slackUpdates] weekly catch-up failed for ${c.id}:`, (err as Error).message)
+    }
+  }
+  if (sent) console.log(`[slackUpdates] weekly catch-up: sent ${sent} client update${sent === 1 ? '' : 's'}`)
   return sent
 }

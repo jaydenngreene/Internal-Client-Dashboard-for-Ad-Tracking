@@ -8,6 +8,10 @@ import { isPurchaserAudience, MetaAdset, MetaAudience, MetaCampaign } from './me
 // was typed when block and action ids stay the same). Anything missing or
 // wrong comes back as Slack field errors (response_action: errors), so there's
 // no back and forth in chat.
+// 2026-12-21 (Jayden): up to 12 ads, and images too (Videos, Images, or Both,
+// where each ad can be either). Slack allows 100 blocks a page, so more than
+// 6 ads split over two pages: ads 1 to 6, then Next (views.push) with ads 7
+// to 12 and the settings. Page 1's ads wait in Kado's memory (flow.ts).
 
 export const VIDEO_VIEW = 'kado_video_ad' // modal callback_id
 export const VAD_OPEN = 'kado_vad_open' // button under "@Kado new ad"
@@ -15,6 +19,7 @@ export const VAD_PLACEMENT = 'kado_vad_placement'
 export const VAD_CAMPAIGN = 'kado_vad_campaign'
 export const VAD_COUNT = 'kado_vad_count'
 export const VAD_STAGE = 'kado_vad_stage'
+export const VAD_MEDIA = 'kado_vad_media'
 export const isVideoAdAction = (id: string | undefined) => !!id && id.startsWith('kado_vad_')
 
 export type Placement = 'existing_adset' | 'new_adset' | 'new_campaign'
@@ -25,8 +30,20 @@ export const STAGES: [FunnelStage, string][] = [
   ['BOF', 'Bottom of funnel (hot retargeting)'],
 ]
 
-/** Most videos in one form (Slack allows 100 blocks in a modal). */
-export const MAX_VIDEOS = 6
+/** Most ads in one form (2026-12-21: 12). Past PAGE_SIZE the form has two pages (Slack allows 100 blocks a page). */
+export const MAX_VIDEOS = 12
+export const PAGE_SIZE = 6
+
+/** What the form takes: videos, images, or both (each ad is either). */
+export type MediaChoice = 'video' | 'image' | 'both'
+export type Media = 'video' | 'image'
+export const MEDIA: [MediaChoice, string][] = [
+  ['video', 'Videos'],
+  ['image', 'Images'],
+  ['both', 'Both (each ad can be a video or an image)'],
+]
+const isMedia = (m: unknown): m is MediaChoice => m === 'video' || m === 'image' || m === 'both'
+export const mediaOf = (m: Pick<ModalMeta, 'media'>): MediaChoice => (isMedia(m.media) ? m.media : 'video')
 
 /** Kept in the modal's private_metadata (max 3,000 characters). */
 export interface ModalMeta {
@@ -37,6 +54,11 @@ export interface ModalMeta {
   cbo: boolean
   count?: number
   stage?: FunnelStage
+  media?: MediaChoice
+  /** 2 = the second page (ads 7 to 12 and the settings). */
+  page?: 2
+  /** Where page 1's ads wait (flow.ts). */
+  stash?: string
 }
 
 export interface ModalData {
@@ -70,6 +92,15 @@ const GROUP_LABEL: Record<MetaAudience['group'], string> = {
 }
 
 const VIDEO_TYPES = ['mp4', 'mov']
+const IMAGE_TYPES = ['jpg', 'jpeg', 'png']
+const typesFor = (m: MediaChoice) => (m === 'video' ? VIDEO_TYPES : m === 'image' ? IMAGE_TYPES : [...VIDEO_TYPES, ...IMAGE_TYPES])
+export const mediaOfType = (ext: string): Media | null => (VIDEO_TYPES.includes(ext) ? 'video' : IMAGE_TYPES.includes(ext) ? 'image' : null)
+
+const WORDS: Record<MediaChoice, { one: string; many: string; title: string; file: string; link: string; prefix: string }> = {
+  video: { one: 'Video', many: 'videos', title: 'New video ads', file: 'Video file (MP4 or MOV)', link: 'Or a link to the video', prefix: 'VID_' },
+  image: { one: 'Image', many: 'images', title: 'New image ads', file: 'Image file (JPG or PNG)', link: 'Or a link to the image', prefix: 'IMG_' },
+  both: { one: 'Ad', many: 'ads', title: 'New ads', file: 'Video or image file (MP4, MOV, JPG or PNG)', link: 'Or a link to the video or image', prefix: 'AD_' },
+}
 
 /** Slack's limit on options in one option group. */
 export const PICKER_MAX = 100
@@ -126,12 +157,14 @@ export function messageView(text: string) {
   return { type: 'modal', title: txt('New video ads'), close: txt('Close'), blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }] }
 }
 
-function videoBlocks(i: number, count: number, data: ModalData): Record<string, unknown>[] {
-  const adName = count === 1 ? data.defaults.adName : `${data.defaults.adName}_${i + 1}`
+function videoBlocks(i: number, count: number, data: ModalData, media: MediaChoice): Record<string, unknown>[] {
+  const w = WORDS[media]
+  const base = data.defaults.adName.replace(/^VID_/, w.prefix)
+  const adName = count === 1 ? base : `${base}_${i + 1}`
   return [
-    ...(count > 1 ? [{ type: 'header', text: txt(`Video ${i + 1} of ${count}`) }] : []),
-    input(vid('video_file', i), 'Video file (MP4 or MOV)', { type: 'file_input', action_id: 'v', filetypes: VIDEO_TYPES, max_files: 1 }, { optional: true }),
-    input(vid('video_url', i), 'Or a link to the video', textInput(null, { placeholder: txt('https://...') }), { optional: true }),
+    ...(count > 1 ? [{ type: 'header', text: txt(`${w.one} ${i + 1} of ${count}`) }] : []),
+    input(vid('video_file', i), w.file, { type: 'file_input', action_id: 'v', filetypes: typesFor(media), max_files: 1 }, { optional: true }),
+    input(vid('video_url', i), w.link, textInput(null, { placeholder: txt('https://...') }), { optional: true }),
     input(vid('ad_name', i), 'Ad name', textInput(adName, { max_length: 200 })),
     input(vid('primary_text', i), 'Primary text', textInput(null, { multiline: true, max_length: 2000 })),
     input(vid('headline', i), 'Headline', textInput(null, { max_length: 255 })),
@@ -210,21 +243,44 @@ const PLACEMENTS: [Placement, string][] = [
 export function buildVideoModal(meta: ModalMeta, data: ModalData) {
   const count = countOf(meta)
   const stage: FunnelStage = meta.stage ?? 'TOF'
-  const countOpt = (n: number) => opt(String(n), n === 1 ? '1 video' : `${n} videos`)
-  const blocks: Record<string, unknown>[] = [
-    input('video_count', 'How many videos?', {
-      type: 'static_select', action_id: VAD_COUNT,
-      options: Array.from({ length: MAX_VIDEOS }, (_, i) => countOpt(i + 1)),
-      initial_option: countOpt(count),
-    }, { dispatch_action: true, hint: txt(`Up to ${MAX_VIDEOS} at once, each with its own copy and landing page. They all go in the same ad set.`) }),
-    note('For each video, upload it *or* paste a link. Kado uploads them to Meta and makes the ads.'),
-    { type: 'divider' },
-  ]
-  for (let i = 0; i < count; i++) blocks.push(...videoBlocks(i, count, data))
+  const media = mediaOf(meta)
+  const w = WORDS[media]
+  const twoPages = count > PAGE_SIZE
+  const page = twoPages && meta.page === 2 ? 2 : 1
+  const countOpt = (n: number) => opt(String(n), n === 1 ? `1 ${w.one.toLowerCase()}` : `${n} ${w.many}`)
+  const mediaOpt = (m: MediaChoice) => opt(m, MEDIA.find(([v]) => v === m)![1])
+  const blocks: Record<string, unknown>[] = []
+  if (page === 1) {
+    blocks.push(
+      input('media', 'What are you uploading?', {
+        type: 'static_select', action_id: VAD_MEDIA, options: MEDIA.map(([v]) => mediaOpt(v)), initial_option: mediaOpt(media),
+      }, { dispatch_action: true }),
+      input('video_count', `How many ${w.many}?`, {
+        type: 'static_select', action_id: VAD_COUNT,
+        options: Array.from({ length: MAX_VIDEOS }, (_, i) => countOpt(i + 1)),
+        initial_option: countOpt(count),
+      }, { dispatch_action: true, hint: txt(`Up to ${MAX_VIDEOS} at once, each with its own copy and landing page. Over ${PAGE_SIZE} goes on two pages.`) }),
+      note(`For each ${w.one.toLowerCase()}, upload it *or* paste a link. Kado uploads them to Meta and makes the ads, all in the same ad set.`),
+      { type: 'divider' },
+    )
+  } else {
+    blocks.push(note(`Page 2 of 2: ${w.many} ${PAGE_SIZE + 1} to ${count}, then where they go. ${w.one === 'Ad' ? 'Ads' : `${w.one}s`} 1 to ${PAGE_SIZE} are saved: use the back arrow to change them.`), { type: 'divider' })
+  }
+  const first = page === 2 ? PAGE_SIZE : 0
+  const last = twoPages && page === 1 ? PAGE_SIZE : count
+  for (let i = first; i < last; i++) blocks.push(...videoBlocks(i, count, data, media))
+
+  // Page 1 of 2 stops here: Next pushes page 2 (flow.ts).
+  if (twoPages && page === 1) {
+    return {
+      type: 'modal', callback_id: VIDEO_VIEW, title: txt(`${w.title} (1 of 2)`), submit: txt('Next'), close: txt('Cancel'),
+      private_metadata: JSON.stringify({ ...meta, count, media, page: undefined, stash: undefined }), blocks,
+    }
+  }
 
   blocks.push(
-    input('cta', 'Button (all videos)', { type: 'static_select', action_id: 'v', options: CTAS.map(([v, l]) => opt(v, l)), initial_option: opt(CTAS[0][0], CTAS[0][1]) }),
-    input('url_tags', 'URL tags (all videos)', textInput(data.defaults.urlTags), { hint: txt("Kado's standard tags, so purchases are credited to each ad.") }),
+    input('cta', `Button (all ${w.many})`, { type: 'static_select', action_id: 'v', options: CTAS.map(([v, l]) => opt(v, l)), initial_option: opt(CTAS[0][0], CTAS[0][1]) }),
+    input('url_tags', `URL tags (all ${w.many})`, textInput(data.defaults.urlTags), { hint: txt("Kado's standard tags, so purchases are credited to each ad.") }),
     { type: 'divider' },
     input(
       'placement',
@@ -290,8 +346,9 @@ export function buildVideoModal(meta: ModalMeta, data: ModalData) {
   )
 
   return {
-    type: 'modal', callback_id: VIDEO_VIEW, title: txt('New video ads'), submit: txt(count === 1 ? 'Make the ad' : `Make the ${count} ads`), close: txt('Cancel'),
-    private_metadata: JSON.stringify({ ...meta, count, ...(meta.placement === 'new_campaign' ? { stage } : {}) }), blocks,
+    type: 'modal', callback_id: VIDEO_VIEW, title: txt(page === 2 ? `${w.title} (2 of 2)` : w.title), submit: txt(count === 1 ? 'Make the ad' : `Make the ${count} ads`),
+    close: txt(page === 2 ? 'Back' : 'Cancel'),
+    private_metadata: JSON.stringify({ ...meta, count, media, ...(meta.placement === 'new_campaign' ? { stage } : {}) }), blocks,
   }
 }
 
@@ -307,8 +364,9 @@ export type ViewState = Record<string, Record<string, StateValue>>
 
 export type VideoSource = { kind: 'slack'; fileId: string; filename: string } | { kind: 'url'; url: string }
 
-/** One video and its own copy. */
+/** One ad (a video or an image, 2026-12-21) and its own copy. */
 export interface VideoItem {
+  media: Media
   video: VideoSource
   adName: string
   primaryText: string
@@ -369,15 +427,17 @@ const isPlacement = (p: string | null): p is Placement => p === 'existing_adset'
 const isStage = (s: string | null): s is FunnelStage => s === 'TOF' || s === 'MOF' || s === 'BOF'
 
 /** What the form shows now: where they go, the campaign, how many videos, the funnel stage. */
-export function currentChoice(state: ViewState, meta: ModalMeta): { placement: Placement; campaignId: string | null; count: number; stage: FunnelStage } {
+export function currentChoice(state: ViewState, meta: ModalMeta): { placement: Placement; campaignId: string | null; count: number; stage: FunnelStage; media: MediaChoice } {
   const p = one(state, 'placement')
   const n = Number(one(state, 'video_count'))
   const s = one(state, 'funnel')
+  const m = one(state, 'media')
   return {
     placement: isPlacement(p) ? p : meta.placement,
     campaignId: one(state, 'campaign') ?? meta.campaignId,
     count: countOf({ count: Number.isFinite(n) && n > 0 ? n : meta.count }),
     stage: isStage(s) ? s : meta.stage ?? 'TOF',
+    media: isMedia(m) ? m : mediaOf(meta),
   }
 }
 
@@ -392,22 +452,46 @@ function validLink(s: string): boolean {
 
 export type Validation = { ok: true; req: VideoAdRequest } | { ok: false; errors: Record<string, string> }
 
-function readVideo(state: ViewState, i: number, errors: Record<string, string>): VideoItem | null {
+const WRONG_TYPE: Record<MediaChoice, string> = {
+  video: 'The video must be an MP4 or MOV file.',
+  image: 'The image must be a JPG or PNG file.',
+  both: 'Upload an MP4, MOV, JPG or PNG file.',
+}
+
+/** A link's type from its file extension (".../ad.mp4?x=1" is a video). */
+export function linkMedia(url: string): Media | null {
+  try {
+    const ext = new URL(url).pathname.split('.').pop()?.toLowerCase() ?? ''
+    return mediaOfType(ext)
+  } catch {
+    return null
+  }
+}
+
+function readVideo(state: ViewState, i: number, errors: Record<string, string>, choice: MediaChoice = 'video'): VideoItem | null {
   const k = (b: string) => vid(b, i)
+  const noun = choice === 'both' ? 'video or image' : choice
   const files = field(state, k('video_file'))?.files ?? []
   const videoUrl = str(state, k('video_url'))
   let video: VideoSource | null = null
+  let media: Media | null = choice === 'both' ? null : choice
   if (files.length && videoUrl) errors[k('video_url')] = 'Upload a file or paste a link, not both.'
   else if (files.length) {
     const f = files[0]
     const type = (f.filetype ?? f.name?.split('.').pop() ?? '').toLowerCase()
-    if (!VIDEO_TYPES.includes(type)) errors[k('video_file')] = 'The video must be an MP4 or MOV file.'
-    else if (!f.id) errors[k('video_file')] = 'Upload the video again.'
-    else video = { kind: 'slack', fileId: f.id, filename: f.name ?? `video.${type}` }
+    const kind = mediaOfType(type)
+    if (!kind || !typesFor(choice).includes(type)) errors[k('video_file')] = WRONG_TYPE[choice]
+    else if (!f.id) errors[k('video_file')] = `Upload the ${kind} again.`
+    else {
+      media = kind
+      video = { kind: 'slack', fileId: f.id, filename: f.name ?? `${kind}.${type}` }
+    }
   } else if (videoUrl) {
     if (!/^https:\/\//i.test(videoUrl) || !validLink(videoUrl)) errors[k('video_url')] = 'Paste a full link that starts with https://'
-    else video = { kind: 'url', url: videoUrl }
-  } else errors[k('video_file')] = 'Upload the video, or paste a link to it below.'
+    else if (choice === 'both' && !(media = linkMedia(videoUrl))) {
+      errors[k('video_url')] = "Kado can't tell if this link is a video or an image. Use a link that ends in .mp4, .mov, .jpg or .png, or upload the file."
+    } else video = { kind: 'url', url: videoUrl }
+  } else errors[k('video_file')] = `Upload the ${noun}, or paste a link to it below.`
 
   const adName = str(state, k('ad_name'))
   if (!adName) errors[k('ad_name')] = 'Give the ad a name.'
@@ -418,21 +502,40 @@ function readVideo(state: ViewState, i: number, errors: Record<string, string>):
   let landingUrl = str(state, k('landing_url'))
   if (!validLink(landingUrl)) errors[k('landing_url')] = 'Add the full landing page URL, starting with https://'
   else landingUrl = cleanLandingUrl(landingUrl)
-  if (!video || !adName || !primaryText || !headline || errors[k('landing_url')]) return null
-  return { video, adName, primaryText, headline, description: str(state, k('description')), landingUrl }
+  if (!video || !media || !adName || !primaryText || !headline || errors[k('landing_url')]) return null
+  return { media, video, adName, primaryText, headline, description: str(state, k('description')), landingUrl }
 }
 
 /**
  * Check the submitted form. `known` is what Kado loaded from Meta for this
  * form (campaign CBO, names); when it's missing, the metadata's CBO flag is used.
  */
-export function validateSubmission(state: ViewState, meta: ModalMeta, known: Partial<ModalData> = {}): Validation {
+/** Page 1 of 2 (ads 1 to 6): checked on Next, so mistakes show where they are. */
+export function validateFirstPage(state: ViewState, meta: ModalMeta): { ok: true; items: VideoItem[]; count: number; media: MediaChoice } | { ok: false; errors: Record<string, string> } {
   const errors: Record<string, string> = {}
-  const { placement, campaignId: pickedCampaign, count, stage } = currentChoice(state, meta)
+  const { count, media } = currentChoice(state, meta)
+  const items: VideoItem[] = []
+  for (let i = 0; i < Math.min(count, PAGE_SIZE); i++) {
+    const v = readVideo(state, i, errors, media)
+    if (v) items.push(v)
+  }
+  const names = items.map((v) => v.adName.toLowerCase())
+  names.forEach((n, i) => {
+    if (names.indexOf(n) !== i) errors[vid('ad_name', i)] = 'Each ad needs its own name.'
+  })
+  if (Object.keys(errors).length || items.length !== Math.min(count, PAGE_SIZE)) return { ok: false, errors }
+  return { ok: true, items, count, media }
+}
 
-  const videos: VideoItem[] = []
-  for (let i = 0; i < count; i++) {
-    const v = readVideo(state, i, errors)
+export function validateSubmission(state: ViewState, meta: ModalMeta, known: Partial<ModalData> = {}, earlier: VideoItem[] = []): Validation {
+  const errors: Record<string, string> = {}
+  const { placement, campaignId: pickedCampaign, count, stage, media } = currentChoice(state, meta)
+
+  // Page 2 of 2 reads ads 7 to 12; ads 1 to 6 come from page 1 (`earlier`).
+  const first = meta.page === 2 ? earlier.length : 0
+  const videos: VideoItem[] = [...earlier]
+  for (let i = first; i < count; i++) {
+    const v = readVideo(state, i, errors, media)
     if (v) videos.push(v)
   }
   const names = videos.map((v) => v.adName.toLowerCase())

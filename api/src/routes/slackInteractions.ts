@@ -180,14 +180,17 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
     // Video ad form (lib/videoAds): Slack field errors come back right away;
     // the upload and build run afterwards and post in the channel.
     if (payload.type === 'view_submission' && payload.view?.callback_id === VIDEO_VIEW) {
-      let errors: Record<string, string> | null
+      let res: ReturnType<typeof submitVideoAd>
       try {
-        errors = submitVideoAd({ ...payload.view, state: { values: (payload.view.state?.values ?? {}) as ViewState } }, userId)
+        res = submitVideoAd({ ...payload.view, state: { values: (payload.view.state?.values ?? {}) as ViewState } }, userId)
       } catch (err) {
         console.error('[video-ad] submit failed', err)
-        errors = { ad_name: 'Kado hit an error. Try again in a minute.' }
+        res = { errors: { ad_name: 'Kado hit an error. Try again in a minute.' } }
       }
-      return reply.send(errors ? { response_action: 'errors', errors } : undefined)
+      // Over 6 ads: Next pushes page 2; the last page closes both pages.
+      if ('errors' in res) return reply.send({ response_action: 'errors', errors: res.errors })
+      if ('push' in res) return reply.send({ response_action: 'push', view: res.push })
+      return reply.send({ response_action: 'clear' })
     }
 
     // Weekly plan forms (lib/creativeTesting/weeklyPlan.ts): Edit, Reject, Add an angle.

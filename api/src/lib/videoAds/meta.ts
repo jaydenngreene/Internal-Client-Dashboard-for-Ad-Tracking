@@ -192,6 +192,62 @@ export function videoCreativeParams(ctx: VideoContext, c: VideoCreativeInput): R
   }
 }
 
+/** Meta's image ad limit (2026-12-21: image ads from /kado-ad). */
+export const MAX_IMAGE_BYTES = 30 * 1024 * 1024
+
+/** Upload an image's bytes to the ad account. Returns its hash. */
+export async function uploadAdImage(ctx: VideoContext, bytes: Buffer): Promise<string> {
+  const out = await metaGraph('POST', `${ctx.account}/adimages`, ctx.token, { bytes: bytes.toString('base64') })
+  const first = Object.values(out.images ?? {})[0] as { hash?: string } | undefined
+  if (!first?.hash) throw new MetaError('Meta did not return an image hash.', null, false)
+  return first.hash
+}
+
+/** Download an image from a link (https only, size capped) to upload it. */
+export async function fetchImage(url: string): Promise<Buffer> {
+  if (!/^https:\/\//i.test(url)) throw new MetaError('The image link must start with https://', null, false)
+  const res = await fetch(url, { redirect: 'follow' }).catch((e) => {
+    throw new MetaError(`Kado couldn't download the image (${(e as Error).message}).`, null, true)
+  })
+  if (!res.ok) throw new MetaError(`Kado couldn't download the image (${res.status}).`, null, res.status >= 500)
+  const type = res.headers.get('content-type') ?? ''
+  if (type && !/^image\/(jpe?g|png)/i.test(type)) throw new MetaError(`That link is not a JPG or PNG image (it is ${type.split(';')[0]}).`, null, false)
+  const bytes = Buffer.from(await res.arrayBuffer())
+  if (bytes.length > MAX_IMAGE_BYTES) throw new MetaError(`The image is over ${MAX_IMAGE_BYTES / 1024 / 1024}MB.`, null, false)
+  return bytes
+}
+
+export interface ImageCreativeInput {
+  name: string
+  imageHash: string
+  primaryText: string
+  headline: string
+  description: string
+  cta: string
+  link: string
+  urlTags: string
+}
+
+/** A single image ad, like the video one: the copy, the button and the landing page. */
+export function imageCreativeParams(ctx: VideoContext, c: ImageCreativeInput): Record<string, unknown> {
+  return {
+    name: c.name,
+    object_story_spec: {
+      page_id: ctx.pageId,
+      ...(ctx.instagramId ? { instagram_user_id: ctx.instagramId } : {}),
+      link_data: {
+        image_hash: c.imageHash,
+        link: c.link,
+        message: c.primaryText,
+        name: c.headline,
+        ...(c.description ? { description: c.description } : {}),
+        call_to_action: { type: c.cta, value: { link: c.link } },
+      },
+    },
+    url_tags: c.urlTags,
+  }
+}
+
 export interface AdsetChoice {
   name: string
   campaignId: string

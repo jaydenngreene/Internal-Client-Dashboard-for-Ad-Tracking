@@ -151,6 +151,12 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/slack-update/test': 'client',
   '/clients/:id/geo-lift-tests': 'client',
   '/clients/:id/shopify-import': 'client',
+  // Upload ads tab (2026-12-21): edit access only, like /kado-ad (the GETs check it in the handler).
+  '/clients/:id/ad-uploads/form': 'client',
+  '/clients/:id/ad-uploads/adsets': 'client',
+  '/clients/:id/ad-uploads/files': 'client',
+  '/clients/:id/ad-uploads/launch': 'client',
+  '/clients/:id/ad-uploads/batches/:batchId': 'client',
   '/reports/agency-overview': 'skip',
   // Team page (agency level): handlers check admin themselves.
   '/team': 'skip',

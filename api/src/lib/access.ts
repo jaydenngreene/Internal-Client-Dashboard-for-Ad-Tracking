@@ -129,6 +129,9 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/tags/:tagId': 'media_buyer',
   '/clients/:id/leads/:email/tags': 'media_buyer',
   '/clients/:id/leads/:email/tags/:tagId': 'media_buyer',
+  // Upload ads tab (2026-12-21): same people who can run /kado-ad.
+  '/clients/:id/ad-uploads/files': 'media_buyer',
+  '/clients/:id/ad-uploads/launch': 'media_buyer',
 
   // Who is on a client. Account leads manage people on the clients they're
   // on (2026-12-11); the handlers stop them granting or touching anyone

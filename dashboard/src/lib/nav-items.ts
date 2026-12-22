@@ -20,6 +20,7 @@ import {
   Settings2,
   HelpCircle,
   ShoppingBag,
+  Upload,
   type LucideIcon,
 } from "lucide-react";
 
@@ -139,6 +140,9 @@ export const NAV_SECTIONS: NavSection[] = [
       { slug: "experiments", label: "Experiments", icon: FlaskConical, enabled: true },
       // 2026-12-11 — weekly static ad tests: Slack approvals, Kado builds and judges them.
       { slug: "creative-testing", label: "Creative Testing", icon: Images, enabled: true },
+      // 2026-12-21: /kado-ad in the browser: drop in videos and images, give
+      // each ad its own copy, and Kado uploads them to Meta and makes the ads.
+      { slug: "upload-ads", label: "Upload Ads", icon: Upload, enabled: true },
       // 2026-12-11 — ICA questionnaire form link, status and the finished ICA.
       { slug: "ica", label: "ICA", icon: Users, enabled: true },
     ],

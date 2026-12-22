@@ -149,6 +149,12 @@ export const getAdsets = (clientId: string, campaignId: string) =>
 export const launchAds = (clientId: string, body: LaunchBody) =>
   request<{ batchId: string }>(`${base(clientId)}/launch`, { method: "POST", body: JSON.stringify(body) });
 
+/** "Remove metadata from uploads": on unless turned off for this client (2026-12-21). */
+export const getUploadSettings = (clientId: string) => request<{ stripMetadata: boolean }>(`${base(clientId)}/settings`);
+
+export const setStripMetadata = (clientId: string, stripMetadata: boolean) =>
+  request<{ stripMetadata: boolean }>(`${base(clientId)}/settings`, { method: "PUT", body: JSON.stringify({ stripMetadata }) });
+
 export const getBatch = (clientId: string, batchId: string) => request<BatchStatus>(`${base(clientId)}/batches/${batchId}`);
 
 /** Upload one file, reporting progress from 0 to 1. abort() cancels it. */

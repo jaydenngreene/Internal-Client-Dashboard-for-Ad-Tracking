@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, ExternalLink, Film, ImageIcon, Link2, Loader2, Trash2, Upload, Wand2 } from "lucide-react";
 import { ClientKicker } from "@/components/client-kicker";
 import { SegmentedToggle } from "@/components/segmented-toggle";
@@ -22,6 +22,8 @@ import {
   BatchStatus,
   FunnelStage,
   getAdForm,
+  getUploadSettings,
+  setStripMetadata,
   getAdsets,
   getBatch,
   LaunchErrors,
@@ -425,6 +427,23 @@ function UploadForm({ clientId, form }: { clientId: string; form: AdFormData }) 
   const [batchId, setBatchId] = useState<string | null>(null);
   const [launchedKeys, setLaunchedKeys] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
+  const queryClient = useQueryClient();
+  const settingsQ = useQuery({ queryKey: ["ad-upload-settings", clientId], queryFn: () => getUploadSettings(clientId), retry: false });
+  const stripOn = settingsQ.data?.stripMetadata ?? true;
+  const [savingStrip, setSavingStrip] = useState(false);
+  const [stripError, setStripError] = useState<string | null>(null);
+  const toggleStrip = async (on: boolean) => {
+    setSavingStrip(true);
+    setStripError(null);
+    try {
+      const res = await setStripMetadata(clientId, on);
+      queryClient.setQueryData(["ad-upload-settings", clientId], res);
+    } catch (e) {
+      setStripError((e as Error).message);
+    } finally {
+      setSavingStrip(false);
+    }
+  };
   const counter = useRef(0);
   const aborts = useRef(new Map<string, () => void>());
   const started = useRef(new Set<string>());
@@ -694,6 +713,26 @@ function UploadForm({ clientId, form }: { clientId: string; form: AdFormData }) 
             }}
           />
           {notice && <p className="text-xs text-status-warning">{notice}</p>}
+        </div>
+      )}
+
+      {/* Remove metadata (saved for this client, on by default) */}
+      {!locked && (
+        <div className="flex flex-col gap-1">
+          <Check
+            checked={stripOn}
+            disabled={savingStrip || settingsQ.isLoading}
+            onChange={toggleStrip}
+            label={
+              <>
+                <span className="font-medium">Remove metadata from every file uploaded</span>
+                <span className="block text-xs text-muted-foreground">
+                  Camera and phone details, GPS location, dates, editing software and author are removed as each file uploads. The image or video itself is not changed. Saved for this client.
+                </span>
+              </>
+            }
+          />
+          {stripError && <p className="text-xs text-destructive">{stripError}</p>}
         </div>
       )}
 

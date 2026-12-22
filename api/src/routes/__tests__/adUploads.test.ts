@@ -16,6 +16,9 @@ import { clearProgress, forPage } from '../../lib/videoAds/dashboard'
 import { videoTiming } from '../../lib/videoAds/meta'
 import { VideoAdRequest } from '../../lib/videoAds/modal'
 import { clearUploads, getUpload, uploadDir } from '../../lib/videoAds/uploads'
+import { ffmpeg } from '../../lib/videoAds/stripMetadata'
+import { readFileSync, writeFileSync } from 'node:fs'
+import sharp from 'sharp'
 import { adUploadRoutes } from '../adUploads'
 
 // Upload ads tab (2026-12-21). Meta, Slack and the database are all fakes:
@@ -31,10 +34,17 @@ let rows: Record<string, any>[]
 let alerts: Record<string, string> | null
 let calls: { url: string; method: string; body: unknown }[]
 let metaFailOn: string | null
+// The client's "Remove metadata" setting. Off for the older tests, whose files are placeholders.
+let strip: boolean | null = false
 
 function fakeDb() {
   let n = 0
   dbQuery.mockImplementation(async (sql: string, params: any[] = []) => {
+    if (sql.includes('SELECT strip_ad_metadata')) return { rows: strip === null ? [] : [{ strip_ad_metadata: strip }] }
+    if (sql.includes('UPDATE clients SET strip_ad_metadata')) {
+      strip = params[1]
+      return { rows: [] }
+    }
     if (sql.includes('owner_user_id = $2 AS is_owner')) return { rows: params[0] === CLIENT || params[0] === OTHER ? [{ is_owner: false, collab_role: role, team_role: null }] : [] }
     if (sql.includes("platform = 'alerts'")) return { rows: alerts ? [{ config: alerts }] : [] }
     if (sql.includes("config->>'ad_account_id'")) return { rows: [{ account: '123' }] }
@@ -138,6 +148,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 beforeEach(() => {
   vi.clearAllMocks()
+  strip = false
   clearVideoAdCache()
   clearUploads()
   clearProgress()
@@ -396,5 +407,62 @@ describe('the launch core without Slack', () => {
   it('page wording drops the Slack command', () => {
     expect(forPage('Fix what Meta named above, then run /kado-ad again.')).toBe('Fix what Meta named above, then try again.')
     expect(forPage('Upload the video, or paste a link to it below.')).toBe('Upload the video, or paste a link to it.')
+  })
+})
+
+
+// ---------- removing metadata (2026-12-21) ----------
+
+describe('remove metadata from uploads', () => {
+  const exifJpeg = () => sharp({ create: { width: 40, height: 30, channels: 3, background: '#c33' } })
+    .jpeg().withExif({ IFD0: { Make: 'Apple', Model: 'iPhone 15 Pro', Artist: 'Jane Doe' } }).toBuffer()
+
+  it('is on unless turned off; media buyers can change it, viewers cannot', async () => {
+    strip = null // a client from before the setting: on
+    const a = await app()
+    expect((await a.inject({ method: 'GET', url: `/clients/${CLIENT}/ad-uploads/settings` })).json()).toEqual({ stripMetadata: true })
+    const off = await a.inject({ method: 'PUT', url: `/clients/${CLIENT}/ad-uploads/settings`, payload: { stripMetadata: false } })
+    expect(off.json()).toEqual({ stripMetadata: false })
+    expect(strip).toBe(false)
+    expect((await a.inject({ method: 'PUT', url: `/clients/${CLIENT}/ad-uploads/settings`, payload: { stripMetadata: 'yes' } })).statusCode).toBe(400)
+    role = 'viewer'
+    expect((await a.inject({ method: 'PUT', url: `/clients/${CLIENT}/ad-uploads/settings`, payload: { stripMetadata: true } })).statusCode).toBe(403)
+  })
+
+  it('an uploaded JPG is saved without its camera and author details', async () => {
+    strip = true
+    const jpg = await exifJpeg()
+    expect(jpg.includes(Buffer.from('iPhone 15 Pro'))).toBe(true)
+    const res = await upload(await app(), 'photo.jpg', jpg)
+    expect(res.statusCode).toBe(201)
+    expect(res.json().metadataRemoved).toBe(true)
+    const saved = readFileSync(getUpload(res.json().uploadId, CLIENT)!.path)
+    expect(saved.includes(Buffer.from('iPhone 15 Pro'))).toBe(false)
+    expect(saved.includes(Buffer.from('Jane Doe'))).toBe(false)
+    expect((await sharp(saved).metadata()).exif).toBeUndefined()
+    expect(res.json().size).toBe(saved.length)
+  })
+
+  it('a video goes through ffmpeg (copied, no metadata); if that fails, the upload is refused, not kept', async () => {
+    strip = true
+    const seen: string[][] = []
+    const real = ffmpeg.run
+    ffmpeg.run = async (args) => {
+      seen.push(args)
+      writeFileSync(args[args.length - 1], MP4)
+    }
+    try {
+      const ok = await upload(await app(), 'clip.mov', MP4)
+      expect(ok.statusCode).toBe(201)
+      expect(seen[0]).toEqual(expect.arrayContaining(['-map_metadata', '-1', '-c', 'copy', 'mov']))
+      ffmpeg.run = async () => {
+        throw new Error('bad file')
+      }
+      const bad = await upload(await app(), 'clip.mp4', MP4)
+      expect(bad.statusCode).toBe(422)
+      expect(bad.json().error).toMatch(/couldn't remove the metadata/)
+    } finally {
+      ffmpeg.run = real
+    }
   })
 })

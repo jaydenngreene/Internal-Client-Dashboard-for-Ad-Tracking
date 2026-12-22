@@ -62,6 +62,7 @@ import { teamRoutes } from './routes/team'
 import { jobRoutes } from './routes/jobs'
 import { authRoutes } from './routes/auth'
 import { uploadRoutes, uploadServeRoutes } from './routes/uploads'
+import { adUploadRoutes } from './routes/adUploads'
 import { authenticate } from './lib/auth'
 import { requireOwnership } from './lib/ownership'
 import { startScheduledJobs } from './lib/scheduler'
@@ -271,6 +272,8 @@ app.register(
     instance.register(jobRoutes)
     instance.register(auditLogRoutes)
     instance.register(uploadRoutes)
+    // Upload ads tab (2026-12-21): /kado-ad in the browser.
+    instance.register(adUploadRoutes)
     // Real costs per product (fix/costs): team-only settings, break-even guide, internal profit.
     instance.register(costRoutes)
   }

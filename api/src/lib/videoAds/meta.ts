@@ -123,17 +123,20 @@ function metaFail(status: number, json: Record<string, any>): MetaError {
   return new MetaError(msg, e.code ?? null, transient)
 }
 
-/** Upload a video file (multipart) or have Meta fetch it from a link. Returns the video id. */
-export async function uploadVideo(ctx: VideoContext, v: { bytes?: Buffer; filename?: string; fileUrl?: string; name: string }): Promise<string> {
+/**
+ * Upload a video file (multipart) or have Meta fetch it from a link. Returns the video id.
+ * `blob` is a dashboard upload read from disk as it streams (fs.openAsBlob), so a 500MB file never sits in memory.
+ */
+export async function uploadVideo(ctx: VideoContext, v: { bytes?: Buffer; blob?: Blob; filename?: string; fileUrl?: string; name: string }): Promise<string> {
   if (v.fileUrl) {
     const r = await metaGraph('POST', `${ctx.account}/advideos`, ctx.token, { file_url: v.fileUrl, name: v.name })
     return String(r.id)
   }
-  if (!v.bytes) throw new MetaError('No video to upload.', null, false)
+  if (!v.bytes && !v.blob) throw new MetaError('No video to upload.', null, false)
   const form = new FormData()
   form.set('access_token', ctx.token)
   form.set('name', v.name)
-  form.set('source', new Blob([new Uint8Array(v.bytes)]), v.filename ?? 'video.mp4')
+  form.set('source', v.blob ?? new Blob([new Uint8Array(v.bytes!)]), v.filename ?? 'video.mp4')
   const res = await fetch(`https://graph-video.facebook.com/${GRAPH_VERSION}/${ctx.account}/advideos`, { method: 'POST', body: form })
   const json = (await res.json().catch(() => ({}))) as Record<string, any>
   if (!res.ok || json.error || !json.id) throw metaFail(res.status, json)

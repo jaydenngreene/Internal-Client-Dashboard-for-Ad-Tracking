@@ -4,6 +4,7 @@ import { campaignParams, MetaError, metaGraph, STANDARD_URL_TAGS } from '../crea
 import { slackCall } from '../slackChannels'
 import { SLACK_COLORS } from '../slackPost'
 import { clientForChannel, gate, kadoUserFor } from './gate'
+import { uploadBlob, uploadBytes } from './uploads'
 import {
   adsManagerLink, fetchImage, fixHint, imageCreativeParams, listAdsets, listAudiences, listCampaigns, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
   uploadAdImage, uploadVideo, videoAdsetParams, videoContext, VideoContext, videoCreativeParams, videoTiming, waitForVideo,
@@ -43,7 +44,8 @@ async function lastLandingUrl(clientId: string): Promise<string | null> {
   return rows[0]?.url ?? null
 }
 
-async function account(clientId: string): Promise<Account> {
+/** The account's campaigns, audiences and defaults (and its Meta context: never send ctx to a browser, it has the token). */
+export async function account(clientId: string): Promise<Account> {
   const hit = accounts.get(clientId)
   if (hit && Date.now() - hit.at < CACHE_MS) return hit
   const ctx = await videoContext(clientId)
@@ -58,7 +60,7 @@ async function account(clientId: string): Promise<Account> {
   return a
 }
 
-async function adsetsOf(ctx: VideoContext, campaignId: string | null): Promise<MetaAdset[]> {
+export async function adsetsOf(ctx: VideoContext, campaignId: string | null): Promise<MetaAdset[]> {
   if (!campaignId) return []
   const hit = adsetCache.get(campaignId)
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.adsets
@@ -277,7 +279,8 @@ export function adNoun(items: Pick<VideoItem, 'media'>[]): string {
   return kinds.size === 1 ? `${[...kinds][0]} ad` : 'ad'
 }
 
-export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcome[], account: string, setupError: unknown | null, made: { campaign: string | null; adset: string | null }): { text: string; ok: boolean } {
+/** `by` names who made it: a Slack mention (<@U1>) from /kado-ad, a name from the dashboard. */
+export function resultText(r: VideoAdRequest, by: string, outcomes: AdOutcome[], account: string, setupError: unknown | null, made: { campaign: string | null; adset: string | null }): { text: string; ok: boolean } {
   const good = outcomes.filter((o) => o.adId)
   const bad = outcomes.filter((o) => !o.adId)
   const n = outcomes.length
@@ -285,10 +288,10 @@ export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcom
   const noun = adNoun(r.videos)
   const Noun = noun[0].toUpperCase() + noun.slice(1)
   const head = good.length === n
-    ? single ? `:white_check_mark: *${Noun} made in Meta: \`${esc(good[0].item.adName)}\`* (by <@${userId}>)` : `:white_check_mark: *${n} ${noun}s made in Meta* (by <@${userId}>)`
+    ? single ? `:white_check_mark: *${Noun} made in Meta: \`${esc(good[0].item.adName)}\`* (by ${by})` : `:white_check_mark: *${n} ${noun}s made in Meta* (by ${by})`
     : good.length
-      ? `:warning: *${good.length} of ${n} ${noun}s made in Meta* (for <@${userId}>)`
-      : single ? `:x: *Couldn't make the ${noun} \`${esc(outcomes[0].item.adName)}\`* (for <@${userId}>)` : `:x: *Couldn't make the ${n} ${noun}s* (for <@${userId}>)`
+      ? `:warning: *${good.length} of ${n} ${noun}s made in Meta* (for ${by})`
+      : single ? `:x: *Couldn't make the ${noun} \`${esc(outcomes[0].item.adName)}\`* (for ${by})` : `:x: *Couldn't make the ${n} ${noun}s* (for ${by})`
   const lines = [head]
   if (good.length) {
     lines.push(`*Where:* ${whereText(r)}`, `*Budget:* ${budgetText(r)}`)
@@ -318,51 +321,66 @@ export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcom
   return { text: lines.join('\n'), ok: good.length === n }
 }
 
-/** Upload, build and post. Every video is a row in slack_video_ads (one batch). */
-export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Promise<'live' | 'partial' | 'failed' | 'refused'> {
-  // Check again: the form could have been open a while.
-  const ch = await clientForChannel(r.channelId)
-  const user = ch.ok && ch.clientId === r.clientId ? await kadoUserFor(slackUserId, r.clientId) : { ok: false as const, message: ch.ok ? 'This form belongs to another channel.' : ch.message }
-  if (!user.ok) {
-    await slackCall('chat.postEphemeral', { channel: r.channelId, user: slackUserId, text: `:no_entry: ${user.message}` }).catch(() => null)
-    return 'refused'
-  }
+/** How far each ad has got (the dashboard shows it per ad). */
+export type AdStep = 'waiting' | 'uploading' | 'processing' | 'creative' | 'ready' | 'ad' | 'live' | 'failed'
 
+/** Who launched it, for slack_video_ads. Slack fills both Slack ids; the dashboard neither. */
+export interface Launcher {
+  kadoUserId: string
+  slackUserId: string | null
+  channelId: string | null
+  source: 'slack' | 'dashboard'
+}
+
+export interface Batch { rowIds: (string | undefined)[]; batchId: string | null }
+
+/** One row per ad in slack_video_ads, sharing a batch id. */
+export async function recordBatch(r: VideoAdRequest, who: Launcher): Promise<Batch> {
   const { videos, ...shared } = r
   const rowIds: (string | undefined)[] = []
   let batchId: string | null = null
   for (const item of videos) {
     const { video, ...copy } = item
     const ins: { rows: { id: string; batch_id: string | null }[] } = await db.query<{ id: string; batch_id: string | null }>(
-      `INSERT INTO slack_video_ads (client_id, slack_user_id, kado_user_id, slack_channel_id, ad_name, placement, landing_url, url_tags, requested_status, daily_budget, meta_campaign_id, meta_adset_id, request, batch_id, funnel_stage)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::uuid, gen_random_uuid()), $15) RETURNING id, batch_id`,
-      [r.clientId, slackUserId, user.kadoUserId, r.channelId, item.adName, r.placement, item.landingUrl, r.urlTags, r.status, r.placement !== 'existing_adset' && !r.cbo ? r.dailyBudget : null,
-        r.campaignId, r.adsetId, JSON.stringify({ ...shared, ...copy, video: video.kind === 'url' ? video : { kind: 'slack', filename: video.filename } }), batchId, r.stage]
+      `INSERT INTO slack_video_ads (client_id, slack_user_id, kado_user_id, slack_channel_id, ad_name, placement, landing_url, url_tags, requested_status, daily_budget, meta_campaign_id, meta_adset_id, request, batch_id, funnel_stage, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::uuid, gen_random_uuid()), $15, $16) RETURNING id, batch_id`,
+      [r.clientId, who.slackUserId, who.kadoUserId, who.channelId, item.adName, r.placement, item.landingUrl, r.urlTags, r.status, r.placement !== 'existing_adset' && !r.cbo ? r.dailyBudget : null,
+        r.campaignId, r.adsetId, JSON.stringify({ ...shared, ...copy, video: video.kind === 'url' ? video : { kind: video.kind, filename: video.filename } }), batchId, r.stage, who.source]
     )
     rowIds.push(ins.rows[0]?.id)
     batchId = batchId ?? ins.rows[0]?.batch_id ?? null
   }
+  return { rowIds, batchId }
+}
+
+export interface BuildHooks {
+  /** Names who made it in the result text. */
+  by: string
+  /** Report the result (Slack: the channel the form was in; dashboard: the client's #gcg- channel, if any). */
+  finish: (text: string, color: string) => Promise<void>
+  /** Each ad's step as it goes. */
+  step?: (i: number, step: AdStep, detail?: { error?: unknown; adId?: string }) => void
+}
+
+export type LaunchResult = 'live' | 'partial' | 'failed'
+
+/**
+ * The launch itself, with no Slack in it: every file uploaded and its
+ * creative made, then the campaign and ad set (once), then one ad per file.
+ * Files come from Slack, a link, or a dashboard upload.
+ */
+export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHooks): Promise<{ result: LaunchResult; outcomes: AdOutcome[]; account: string; setupError: unknown | null }> {
+  const { videos } = r
+  const { rowIds } = batch
+  const step = (i: number, s: AdStep, detail?: { error?: unknown; adId?: string }) => {
+    try {
+      hooks.step?.(i, s, detail)
+    } catch {
+      // progress is only for show
+    }
+  }
   const save = (i: number | 'all', col: string, val: string) =>
     db.query(`UPDATE slack_video_ads SET ${col} = $2 WHERE id = ANY($1::uuid[])`, [i === 'all' ? rowIds.filter(Boolean) : [rowIds[i]], val]).catch((err) => console.error('[video-ad] save failed', err))
-
-  const anyVideo = videos.some((v) => v.media !== 'image')
-  const plural = adNoun(videos).replace(/ ad$/, '').replace(/^ad$/, 'file')
-  const what = videos.length === 1 ? `\`${esc(videos[0].adName)}\`` : `${videos.length} ${plural}s`
-  const started = await slackCall('chat.postMessage', {
-    channel: r.channelId,
-    text: `:hourglass_flowing_sand: Uploading ${what} to Meta for <@${slackUserId}>.${anyVideo ? ` This can take a few minutes${videos.length > 1 ? ' per video' : ''}.` : ''}`,
-    unfurl_links: false,
-  }).catch(() => null)
-  const finish = async (text: string, color: string) => {
-    // Headline as the message, the details in the colored bar under it.
-    const [top, ...details] = text.split('\n')
-    const body = { channel: r.channelId, text: top, attachments: [{ color, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: details.join('\n') || ' ' } }] }], unfurl_links: false }
-    if (started?.ts) {
-      const ok = await slackCall('chat.update', { ...body, ts: started.ts }).then(() => true).catch(() => false)
-      if (ok) return
-    }
-    await slackCall('chat.postMessage', body).catch((err) => console.error('[video-ad] result post failed', err))
-  }
 
   const outcomes: AdOutcome[] = videos.map((item) => ({ item, adId: null, error: null, made: { video: null, creative: null } }))
   const made = { campaign: null as string | null, adset: null as string | null }
@@ -377,10 +395,17 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
       const item = videos[i]
       const o = outcomes[i]
       try {
+        step(i, 'uploading')
+        const src = item.video
         if (item.media === 'image') {
-          const bytes = item.video.kind === 'url' ? await retry(() => fetchImage((item.video as { url: string }).url)) : (await downloadSlackFile(item.video.fileId, 'image')).bytes
+          const bytes = src.kind === 'url'
+            ? await retry(() => fetchImage(src.url))
+            : src.kind === 'upload'
+              ? await uploadBytes(src.uploadId)
+              : (await downloadSlackFile(src.fileId, 'image')).bytes
           const imageHash = await retry(() => uploadAdImage(ctx, bytes))
           o.made.video = imageHash
+          step(i, 'creative')
           const creative = await retry(() =>
             metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, imageCreativeParams(ctx, {
               name: item.adName, imageHash, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
@@ -388,14 +413,17 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
           )
           o.made.creative = String(creative.id)
           await save(i, 'meta_creative_id', o.made.creative)
+          step(i, 'ready')
           continue
         }
-        const upload = item.video.kind === 'url' ? { fileUrl: item.video.url } : await downloadSlackFile(item.video.fileId)
+        const upload = src.kind === 'url' ? { fileUrl: src.url } : src.kind === 'upload' ? await uploadBlob(src.uploadId) : await downloadSlackFile(src.fileId)
         const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: item.adName }))
         o.made.video = videoId
         await save(i, 'meta_video_id', videoId)
+        step(i, 'processing')
         await waitForVideo(ctx, videoId)
         const thumbnailUrl = await pickThumbnail(ctx, videoId)
+        step(i, 'creative')
         const creative = await retry(() =>
           metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, videoCreativeParams(ctx, {
             name: item.adName, videoId, thumbnailUrl, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
@@ -403,9 +431,11 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
         )
         o.made.creative = String(creative.id)
         await save(i, 'meta_creative_id', o.made.creative)
+        step(i, 'ready')
       } catch (e) {
         console.error('[video-ad] video failed', item.adName, e)
         o.error = e
+        step(i, 'failed', { error: e })
       }
     }
 
@@ -431,12 +461,15 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
         const o = outcomes[i]
         if (!o.made.creative) continue
         try {
+          step(i, 'ad')
           const ad = await retry(() => metaGraph('POST', `${ctx.account}/ads`, ctx.token, { name: o.item.adName, adset_id: adsetId, creative: { creative_id: o.made.creative }, status: r.status }))
           o.adId = String(ad.id)
           await db.query(`UPDATE slack_video_ads SET meta_ad_id = $2, status = 'live', finished_at = NOW() WHERE id = $1`, [rowIds[i], o.adId])
+          step(i, 'live', { adId: o.adId })
         } catch (e) {
           console.error('[video-ad] ad failed', o.item.adName, e)
           o.error = e
+          step(i, 'failed', { error: e })
         }
       }
     }
@@ -444,7 +477,12 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
     // The account, campaign or ad set step failed: it applies to every video not yet an ad.
     console.error('[video-ad] build failed', e)
     setupError = e
-    for (const o of outcomes) if (!o.adId) o.error = o.error ?? e
+    for (let i = 0; i < outcomes.length; i++) {
+      const o = outcomes[i]
+      if (o.adId) continue
+      o.error = o.error ?? e
+      step(i, 'failed', { error: o.error })
+    }
   }
 
   for (let i = 0; i < outcomes.length; i++) {
@@ -453,8 +491,42 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
     const msg = o.error instanceof Error ? o.error.message : String(o.error ?? 'unknown')
     await db.query(`UPDATE slack_video_ads SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1`, [rowIds[i], msg.slice(0, 4000)]).catch(() => null)
   }
-  const res = resultText(r, slackUserId, outcomes, account, setupError, made)
+  const res = resultText(r, hooks.by, outcomes, account, setupError, made)
   const live = outcomes.filter((o) => o.adId).length
-  await finish(res.text, live === outcomes.length ? SLACK_COLORS.win : SLACK_COLORS.urgent)
-  return live === outcomes.length ? 'live' : live ? 'partial' : 'failed'
+  await hooks.finish(res.text, live === outcomes.length ? SLACK_COLORS.win : SLACK_COLORS.urgent)
+  return { result: live === outcomes.length ? 'live' : live ? 'partial' : 'failed', outcomes, account, setupError }
+}
+
+/** /kado-ad: check access again, record, post "Uploading..." in the channel, build, and post the result there. */
+export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Promise<LaunchResult | 'refused'> {
+  // Check again: the form could have been open a while.
+  const ch = await clientForChannel(r.channelId)
+  const user = ch.ok && ch.clientId === r.clientId ? await kadoUserFor(slackUserId, r.clientId) : { ok: false as const, message: ch.ok ? 'This form belongs to another channel.' : ch.message }
+  if (!user.ok) {
+    await slackCall('chat.postEphemeral', { channel: r.channelId, user: slackUserId, text: `:no_entry: ${user.message}` }).catch(() => null)
+    return 'refused'
+  }
+
+  const { videos } = r
+  const batch = await recordBatch(r, { kadoUserId: user.kadoUserId, slackUserId, channelId: r.channelId, source: 'slack' })
+
+  const anyVideo = videos.some((v) => v.media !== 'image')
+  const plural = adNoun(videos).replace(/ ad$/, '').replace(/^ad$/, 'file')
+  const what = videos.length === 1 ? `\`${esc(videos[0].adName)}\`` : `${videos.length} ${plural}s`
+  const started = await slackCall('chat.postMessage', {
+    channel: r.channelId,
+    text: `:hourglass_flowing_sand: Uploading ${what} to Meta for <@${slackUserId}>.${anyVideo ? ` This can take a few minutes${videos.length > 1 ? ' per video' : ''}.` : ''}`,
+    unfurl_links: false,
+  }).catch(() => null)
+  const finish = async (text: string, color: string) => {
+    // Headline as the message, the details in the colored bar under it.
+    const [top, ...details] = text.split('\n')
+    const body = { channel: r.channelId, text: top, attachments: [{ color, fallback: text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: details.join('\n') || ' ' } }] }], unfurl_links: false }
+    if (started?.ts) {
+      const ok = await slackCall('chat.update', { ...body, ts: started.ts }).then(() => true).catch(() => false)
+      if (ok) return
+    }
+    await slackCall('chat.postMessage', body).catch((err) => console.error('[video-ad] result post failed', err))
+  }
+  return (await buildBatch(r, batch, { by: `<@${slackUserId}>`, finish })).result
 }

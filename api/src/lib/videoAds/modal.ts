@@ -358,11 +358,16 @@ type StateValue = {
   value?: string | null
   selected_option?: { value?: string } | null
   selected_options?: { value?: string }[] | null
-  files?: { id?: string; name?: string; filetype?: string; size?: number }[] | null
+  /** kadoUpload: a file uploaded on the dashboard's Upload ads tab (id = its upload id), not a Slack file. */
+  files?: { id?: string; name?: string; filetype?: string; size?: number; kadoUpload?: boolean }[] | null
 }
 export type ViewState = Record<string, Record<string, StateValue>>
 
-export type VideoSource = { kind: 'slack'; fileId: string; filename: string } | { kind: 'url'; url: string }
+export type VideoSource =
+  | { kind: 'slack'; fileId: string; filename: string }
+  | { kind: 'url'; url: string }
+  /** A file uploaded on the dashboard (2026-12-21), kept on Kado's disk until the launch (uploads.ts). */
+  | { kind: 'upload'; uploadId: string; filename: string }
 
 /** One ad (a video or an image, 2026-12-21) and its own copy. */
 export interface VideoItem {
@@ -484,7 +489,8 @@ function readVideo(state: ViewState, i: number, errors: Record<string, string>, 
     else if (!f.id) errors[k('video_file')] = `Upload the ${kind} again.`
     else {
       media = kind
-      video = { kind: 'slack', fileId: f.id, filename: f.name ?? `${kind}.${type}` }
+      const filename = f.name ?? `${kind}.${type}`
+      video = f.kadoUpload ? { kind: 'upload', uploadId: f.id, filename } : { kind: 'slack', fileId: f.id, filename }
     }
   } else if (videoUrl) {
     if (!/^https:\/\//i.test(videoUrl) || !validLink(videoUrl)) errors[k('video_url')] = 'Paste a full link that starts with https://'

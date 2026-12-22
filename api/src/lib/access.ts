@@ -133,6 +133,8 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/clients/:id/ad-uploads/files': 'media_buyer',
   '/clients/:id/ad-uploads/launch': 'media_buyer',
   '/clients/:id/ad-uploads/settings': 'media_buyer',
+  // Budgets card (2026-12-21): change a CBO campaign or ad set budget.
+  '/clients/:id/budgets/change': 'media_buyer',
 
   // Who is on a client. Account leads manage people on the clients they're
   // on (2026-12-11); the handlers stop them granting or touching anyone

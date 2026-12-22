@@ -5,6 +5,7 @@ import { slackCall } from '../slackChannels'
 import { SLACK_COLORS } from '../slackPost'
 import { clientForChannel, gate, kadoUserFor } from './gate'
 import { uploadBlob, uploadBytes } from './uploads'
+import { cleanVideo, stripEnabled, stripImageBytes } from './stripMetadata'
 import {
   adsManagerLink, fetchImage, fixHint, imageCreativeParams, listAdsets, listAudiences, listCampaigns, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
   uploadAdImage, uploadVideo, videoAdsetParams, videoContext, VideoContext, videoCreativeParams, videoTiming, waitForVideo,
@@ -389,6 +390,9 @@ export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHo
   try {
     const ctx = await videoContext(r.clientId)
     account = ctx.account
+    // The client's "Remove metadata" setting (2026-12-21): Slack files and links are
+    // cleaned here; dashboard uploads were cleaned when they were saved.
+    const strip = await stripEnabled(r.clientId).catch(() => true)
 
     // 1. Every video's upload and creative first: nothing else is made unless at least one works.
     for (let i = 0; i < videos.length; i++) {
@@ -398,11 +402,12 @@ export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHo
         step(i, 'uploading')
         const src = item.video
         if (item.media === 'image') {
-          const bytes = src.kind === 'url'
+          const raw = src.kind === 'url'
             ? await retry(() => fetchImage(src.url))
             : src.kind === 'upload'
               ? await uploadBytes(src.uploadId)
               : (await downloadSlackFile(src.fileId, 'image')).bytes
+          const bytes = strip && src.kind !== 'upload' ? await stripImageBytes(raw) : raw
           const imageHash = await retry(() => uploadAdImage(ctx, bytes))
           o.made.video = imageHash
           step(i, 'creative')
@@ -416,8 +421,17 @@ export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHo
           step(i, 'ready')
           continue
         }
-        const upload = src.kind === 'url' ? { fileUrl: src.url } : src.kind === 'upload' ? await uploadBlob(src.uploadId) : await downloadSlackFile(src.fileId)
-        const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: item.adName }))
+        let cleanup: (() => Promise<void>) | null = null
+        let upload: { fileUrl?: string; bytes?: Buffer; blob?: Blob; filename?: string }
+        if (src.kind === 'upload') upload = await uploadBlob(src.uploadId)
+        else if (!strip) upload = src.kind === 'url' ? { fileUrl: src.url } : await downloadSlackFile(src.fileId)
+        else {
+          // Kado downloads the video itself (even a link) to clean it, then sends the clean copy.
+          const clean = await cleanVideo(src.kind === 'url' ? { url: src.url } : await downloadSlackFile(src.fileId), MAX_VIDEO_BYTES)
+          cleanup = clean.cleanup
+          upload = { blob: clean.blob, filename: clean.filename }
+        }
+        const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: item.adName })).finally(() => cleanup?.())
         o.made.video = videoId
         await save(i, 'meta_video_id', videoId)
         step(i, 'processing')

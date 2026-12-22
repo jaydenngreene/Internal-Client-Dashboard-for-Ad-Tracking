@@ -11,6 +11,8 @@ import { clientForChannel, CLIENT_CHANNEL, kadoUserFor, NOT_GCG_CHANNEL } from '
 import { audienceText, clearVideoAdCache, launchVideoAd, onAppMention, submitVideoAd } from '../videoAds/flow'
 import { videoAdsetParams, VideoContext, videoTiming } from '../videoAds/meta'
 import { VideoAdRequest } from '../videoAds/modal'
+import { ffmpeg } from '../videoAds/stripMetadata'
+import sharp from 'sharp'
 import { slackCommandRoutes } from '../../routes/slackCommands'
 import { slackInteractionRoutes } from '../../routes/slackInteractions'
 
@@ -25,8 +27,12 @@ interface Fake { role: string | null; email: string; guest: boolean; userExists:
 let fake: Fake
 const dbQuery = db.query as unknown as ReturnType<typeof vi.fn>
 
+// The client's "Remove metadata" setting. Off for the older tests, whose files are placeholders.
+let strip = false
+
 function fakeDb() {
   dbQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('SELECT strip_ad_metadata')) return { rows: [{ strip_ad_metadata: strip }] }
     if (sql.includes("NULLIF(ci.config->>'slack_team_channel_id', '') IS NULL")) return { rows: [
       { client_id: 'NBB', name: 'Nothing But Buckets', slug: null },
       { client_id: 'DW', name: 'DW Appeal', slug: null },
@@ -50,6 +56,7 @@ function fakeDb() {
 
 type Call = { url: string; method: string; body: unknown }
 let calls: Call[]
+let exifJpg: Buffer = Buffer.alloc(0)
 let metaFailOn: string | null
 
 function slackJson(method: string, body: Record<string, unknown>, bigFile = false, channelParam = ''): Record<string, unknown> {
@@ -76,6 +83,8 @@ function fakeFetch() {
     const json = (j: unknown, status = 200) => new Response(JSON.stringify(j), { status, headers: { 'content-type': 'application/json' } })
     const slack = /^https:\/\/slack\.com\/api\/([a-zA-Z.]+)/.exec(url)
     if (slack) return json(slackJson(slack[1], body as Record<string, unknown>, url.includes('FBIG') || JSON.stringify(body ?? '').includes('FBIG'), new URL(url).searchParams.get('channel') ?? ''))
+    if (url === 'https://cdn.test/exif.jpg') return new Response(new Uint8Array(exifJpg), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    if (url.startsWith('https://cdn.test/') && /\.mp4$/.test(url)) return new Response(new Uint8Array([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]), { status: 200, headers: { 'content-type': 'video/mp4' } })
     if (url.startsWith('https://cdn.test/') && /\.(jpe?g|png)$/.test(url)) return new Response(new Uint8Array([9, 9]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
     if (url.startsWith('https://files.slack.com/')) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
     if (url.includes('graph')) {
@@ -96,6 +105,7 @@ function fakeFetch() {
 }
 
 beforeEach(() => {
+  strip = false
   vi.clearAllMocks()
   clearVideoAdCache()
   calls = []
@@ -770,5 +780,70 @@ describe('launching image ads', () => {
     const done = calls.find((c) => c.url.endsWith('chat.update'))!.body as { text: string }
     expect(done.text).toContain('2 ads made in Meta')
     expect(graphCalls().filter((c) => c === 'POST act_123/ads')).toHaveLength(2)
+  })
+})
+
+
+// ---------- removing metadata from Slack files and links (2026-12-21) ----------
+
+describe('/kado-ad removes metadata when the client setting is on', () => {
+  beforeEach(async () => {
+    strip = true
+    exifJpg = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#f00' } }).jpeg().withExif({ IFD0: { Model: 'iPhone 15 Pro', Artist: 'Jane Doe' } }).toBuffer()
+  })
+
+  it('an image from a link is uploaded to Meta without its EXIF', async () => {
+    const pic = item(1, { media: 'image', video: { kind: 'url', url: 'https://cdn.test/exif.jpg' } })
+    expect(await launchVideoAd(req({ videos: [pic] }), 'U1')).toBe('live')
+    const sent = Buffer.from(String((calls.find((c) => c.url.includes('/adimages'))!.body as Record<string, string>).bytes), 'base64')
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.includes(Buffer.from('iPhone 15 Pro'))).toBe(false)
+    expect(sent.includes(Buffer.from('Jane Doe'))).toBe(false)
+  })
+
+  it('videos (a Slack upload and a link) go through ffmpeg and Kado sends the clean file, not the link', async () => {
+    const runs: string[][] = []
+    const real = ffmpeg.run
+    ffmpeg.run = async (args) => {
+      runs.push(args)
+      const { writeFile } = await import('node:fs/promises')
+      await writeFile(args[args.length - 1], Buffer.from('CLEANVIDEO'))
+    }
+    try {
+      const slackVid = item(2, { video: { kind: 'slack', fileId: 'F1', filename: 'clip.mov' } })
+      expect(await launchVideoAd(req({ videos: [item(1), slackVid] }), 'U1')).toBe('live')
+      expect(runs).toHaveLength(2)
+      expect(runs[1]).toEqual(expect.arrayContaining(['-map_metadata', '-1', '-c', 'copy', 'mp4']))
+      const uploads = calls.filter((c) => c.url.includes('/advideos'))
+      expect(uploads).toHaveLength(2)
+      for (const u of uploads) {
+        expect(u.url).toContain('graph-video.facebook.com')
+        expect((u.body as Record<string, string>).file_url).toBeUndefined()
+        expect((u.body as Record<string, string>).source).toBe('FILE')
+      }
+    } finally {
+      ffmpeg.run = real
+    }
+  })
+
+  it('if a video cannot be cleaned, that ad fails with a clear reason instead of going up with its metadata', async () => {
+    const real = ffmpeg.run
+    ffmpeg.run = async () => {
+      throw new Error('bad file')
+    }
+    try {
+      expect(await launchVideoAd(req(), 'U1')).toBe('failed')
+      expect(calls.some((c) => c.url.includes('/advideos'))).toBe(false)
+      const done = calls.find((c) => c.url.endsWith('chat.update'))!.body as { attachments: { blocks: { text: { text: string } }[] }[] }
+      expect(done.attachments[0].blocks[0].text.text).toMatch(/couldn't remove the metadata/)
+    } finally {
+      ffmpeg.run = real
+    }
+  })
+
+  it('with the setting off, links still go straight to Meta as before', async () => {
+    strip = false
+    expect(await launchVideoAd(req(), 'U1')).toBe('live')
+    expect((calls.find((c) => c.url.includes('/advideos'))!.body as Record<string, string>).file_url).toBe('https://cdn.test/clip.mp4')
   })
 })

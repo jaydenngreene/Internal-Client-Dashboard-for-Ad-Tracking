@@ -23,7 +23,8 @@ const TONE_TEXT = { critical: "text-status-critical", warning: "text-status-warn
 
 type Choice = { after: number; body: { mode: "pct"; pct: number } | { mode: "amount"; daily: number } };
 
-function BudgetRow({ clientId, owner, currency, rules, depth, subtitle }: {
+/** One budget with its buttons. Also used on a campaign's page (its CBO budget, or each ad set's). */
+export function BudgetRow({ clientId, owner, currency, rules, depth, subtitle }: {
   clientId: string;
   owner: BudgetOwner;
   currency: string;

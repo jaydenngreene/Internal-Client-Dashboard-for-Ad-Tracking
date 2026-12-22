@@ -16,6 +16,10 @@ import {
 } from "@/lib/api";
 import { SegmentedToggle } from "@/components/segmented-toggle";
 import { MetaSwitch, useMetaTree } from "@/components/meta-switch";
+import { BudgetRow } from "@/components/budgets-card";
+import { getBudgets, type BudgetOwner } from "@/lib/budgets-api";
+import { lastChangedText, money as budgetMoney, tone } from "@/lib/budgets";
+import { cn } from "@/lib/utils";
 import { findAds, findAdset, findCampaign, isMetaPlatform } from "@/lib/meta-switches";
 import { useDateRangeState } from "@/lib/date-range";
 import { StatTile } from "@/components/stat-tile";
@@ -116,9 +120,11 @@ function AdsetCard({
   onToggle,
   children,
   switchSlot,
+  budgetSlot,
 }: {
   adset: CampaignAdsetRow;
   switchSlot?: ReactNode;
+  budgetSlot?: ReactNode;
   goal: "leads" | "sales";
   expanded: boolean;
   onToggle: () => void;
@@ -145,6 +151,7 @@ function AdsetCard({
             </Badge>
           )}
         </div>
+        {budgetSlot && <div className="w-full pl-6">{budgetSlot}</div>}
         <div className="grid w-full grid-cols-3 gap-x-4 gap-y-2 pl-6 sm:grid-cols-5 lg:grid-cols-9">
           <MiniStat label="Spend" value={adset.matched ? formatCurrency(adset.cost) : "-"} />
           {goal === "leads" ? (
@@ -223,6 +230,37 @@ export function CampaignDetailClient({
   const adsetByKey = new Map(
     (data?.adsets ?? []).map((a) => [a.key, onMeta ? findAdset(tree, campaignName, a.id, a.name) : null]),
   );
+  // Budgets (2026-12-21): the CBO campaign budget at the top, or each ad
+  // set's on its row, with the same buttons as the Campaigns page's Budgets
+  // card. Shares its cache, so a change shows in both places.
+  const budgetsQ = useQuery({
+    queryKey: ["budgets", clientId],
+    queryFn: () => getBudgets(clientId),
+    enabled: onMeta && !!metaCampaign,
+  });
+  const budgets = budgetsQ.data?.connected ? budgetsQ.data : null;
+  const budgetCampaign = metaCampaign && budgets ? budgets.campaigns.find((c) => c.id === metaCampaign.id) ?? null : null;
+  const adsetOwner = (key: string): BudgetOwner | null => {
+    const m = adsetByKey.get(key);
+    return m && budgetCampaign ? budgetCampaign.adsets.find((a) => a.objectId === m.id) ?? null : null;
+  };
+  const toneText = { critical: "text-status-critical font-medium", warning: "text-status-warning font-medium", ok: "text-muted-foreground" } as const;
+  const budgetLine = (key: string) => {
+    if (!budgetCampaign) return null;
+    if (budgetCampaign.cbo) return <p className="text-xs text-muted-foreground">Budget is on the campaign (CBO), above.</p>;
+    const o = adsetOwner(key);
+    if (!o || !budgets) return null;
+    return (
+      <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+        <span className="text-sm font-semibold tabular-nums">
+          {o.daily !== null ? `${budgetMoney(o.daily, budgets.currency)}/day` : o.lifetime ? "Lifetime budget" : "No daily budget"}
+        </span>
+        <span className={cn(toneText[tone(o)])}>{lastChangedText(o)}</span>
+        <span className="text-muted-foreground">Click the ad set to change it.</span>
+      </p>
+    );
+  };
+
   const adSwitch = (c: CampaignCreativeRow) => {
     if (!onMeta || !metaTree.data?.connected) return null;
     const hits = findAds(tree, campaignName, c.name, adsetByKey.get(c.adsetKey) ?? null);
@@ -268,6 +306,19 @@ export function CampaignDetailClient({
         </div>
         {metaCampaign && <MetaSwitch clientId={clientId} level="campaign" obj={metaCampaign} />}
       </div>
+      {budgetCampaign?.cbo && budgetCampaign.owner && budgets && (
+        <Card className="px-4 py-1">
+          <BudgetRow
+            clientId={clientId}
+            owner={budgetCampaign.owner}
+            currency={budgets.currency}
+            rules={budgets.rules}
+            depth={0}
+            subtitle={`Campaign budget (CBO), shared by ${budgetCampaign.adsetCount} ad set${budgetCampaign.adsetCount === 1 ? "" : "s"}`}
+          />
+        </Card>
+      )}
+      {budgetsQ.isError && <p className="text-xs text-muted-foreground">Couldn&apos;t load the budgets from Meta: {(budgetsQ.error as Error).message}</p>}
       {metaTree.isError && (
         <p className="text-xs text-muted-foreground">Couldn&apos;t reach Meta, so the on/off switches are hidden: {(metaTree.error as Error).message}</p>
       )}
@@ -352,8 +403,17 @@ export function CampaignDetailClient({
                         const m = adsetByKey.get(a.key);
                         return m ? <MetaSwitch clientId={clientId} level="adset" obj={m} /> : null;
                       })()}
+                      budgetSlot={budgetLine(a.key)}
                       onToggle={() => toggleAdset(a.key)}
                     >
+                      {(() => {
+                        const o = budgetCampaign && !budgetCampaign.cbo ? adsetOwner(a.key) : null;
+                        return o && budgets ? (
+                          <div className="rounded-md border border-border px-3">
+                            <BudgetRow clientId={clientId} owner={o} currency={budgets.currency} rules={budgets.rules} depth={0} subtitle="Ad set budget" />
+                          </div>
+                        ) : null;
+                      })()}
                       {ads.length === 0 ? (
                         <p className="px-1 py-2 text-xs text-muted-foreground">
                           These sales came from links that named the ad set but not a specific ad.

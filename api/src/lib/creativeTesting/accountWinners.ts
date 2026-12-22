@@ -89,7 +89,7 @@ export function toWinner(ad: RankedAd, rank: number, copy: WinnerCopy | undefine
   }
 }
 
-async function loadCopy(clientId: string, adIds: string[]): Promise<Map<string, WinnerCopy>> {
+export async function loadCopy(clientId: string, adIds: string[]): Promise<Map<string, WinnerCopy>> {
   const out = new Map<string, WinnerCopy>()
   if (!adIds.length) return out
   const { rows } = await db.query<{ ad_id: string } & Record<string, string | null>>(

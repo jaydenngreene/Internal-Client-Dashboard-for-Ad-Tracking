@@ -157,6 +157,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/ad-uploads/files': 'client',
   '/clients/:id/ad-uploads/launch': 'client',
   '/clients/:id/ad-uploads/batches/:batchId': 'client',
+  '/clients/:id/ad-uploads/settings': 'client',
   '/reports/agency-overview': 'skip',
   // Team page (agency level): handlers check admin themselves.
   '/team': 'skip',

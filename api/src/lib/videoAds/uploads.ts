@@ -8,6 +8,7 @@ import { pipeline } from 'stream/promises'
 import { MetaError } from '../creativeTesting/metaBuilder'
 import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES } from './meta'
 import { Media, mediaOfType } from './modal'
+import { stripFile } from './stripMetadata'
 
 // Files uploaded on the dashboard's Upload ads tab (2026-12-21). Each file is
 // streamed straight to Kado's disk as it arrives (a 500MB video never sits in
@@ -66,7 +67,7 @@ function sweep(now = Date.now()) {
  * Save one uploaded file. `stream` is the multipart file stream; `truncated`
  * says if it went past the size limit (Busboy stops writing there).
  */
-export async function saveUpload(a: { clientId: string; userId: string; filename: string; stream: Readable; truncated?: () => boolean }): Promise<AdUpload> {
+export async function saveUpload(a: { clientId: string; userId: string; filename: string; stream: Readable; truncated?: () => boolean; stripMetadata?: boolean }): Promise<AdUpload> {
   sweep()
   const ext = extOf(a.filename)
   const media = mediaOfType(ext)
@@ -108,7 +109,19 @@ export async function saveUpload(a: { clientId: string; userId: string; filename
     await rm(file, { force: true }).catch(() => null)
     throw problem
   }
-  const u: AdUpload = { id, clientId: a.clientId, userId: a.userId, path: file, filename: a.filename, ext, media, size, at: Date.now() }
+  // The client's "Remove metadata" setting (on unless turned off): never keep a copy with it.
+  let finalSize = size
+  if (a.stripMetadata) {
+    try {
+      await stripFile(file, media, ext)
+      finalSize = (await stat(file)).size
+    } catch (e) {
+      console.error('[ad-uploads] metadata removal failed', a.filename, e)
+      await rm(file, { force: true }).catch(() => null)
+      throw new UploadError(`Kado couldn't remove the metadata from this ${media}, so it wasn't uploaded. Export it again and upload that, or turn off "Remove metadata" for this client.`, 422)
+    }
+  }
+  const u: AdUpload = { id, clientId: a.clientId, userId: a.userId, path: file, filename: a.filename, ext, media, size: finalSize, at: Date.now() }
   uploads.set(id, u)
   return u
 }

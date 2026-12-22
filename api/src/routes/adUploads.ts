@@ -1,4 +1,5 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { db } from '../db'
 import { atLeast } from '../lib/access'
 import { MetaError } from '../lib/creativeTesting/metaBuilder'
 import { adsetsFor, batchStatus, checkLaunch, DashboardLaunch, forPage, formData, launchFromDashboard } from '../lib/videoAds/dashboard'
@@ -26,7 +27,27 @@ function metaProblem(reply: FastifyReply, e: unknown) {
   throw e
 }
 
+/** The client's "Remove metadata from uploads" setting (on by default, 2026-12-21). */
+async function stripSetting(clientId: string): Promise<boolean> {
+  const { rows } = await db.query<{ strip_ad_metadata: boolean | null }>(`SELECT strip_ad_metadata FROM clients WHERE id = $1`, [clientId])
+  return rows[0]?.strip_ad_metadata !== false
+}
+
 export async function adUploadRoutes(app: FastifyInstance) {
+  app.get<{ Params: Params }>('/clients/:id/ad-uploads/settings', async (req, reply) => {
+    if (!canLaunch(req, reply)) return
+    return { stripMetadata: await stripSetting(req.params.id) }
+  })
+
+  app.put<{ Params: Params; Body: { stripMetadata?: unknown } }>('/clients/:id/ad-uploads/settings', async (req, reply) => {
+    if (!canLaunch(req, reply)) return
+    const on = req.body?.stripMetadata
+    if (typeof on !== 'boolean') return reply.code(400).send({ error: 'stripMetadata must be true or false.' })
+    await db.query(`UPDATE clients SET strip_ad_metadata = $2 WHERE id = $1`, [req.params.id, on])
+    req.auditDetails = `${on ? 'Turned on' : 'Turned off'} removing metadata from uploaded ad files`
+    return { stripMetadata: on }
+  })
+
   app.get<{ Params: Params }>('/clients/:id/ad-uploads/form', async (req, reply) => {
     if (!canLaunch(req, reply)) return
     try {
@@ -54,9 +75,10 @@ export async function adUploadRoutes(app: FastifyInstance) {
     const file = await req.file({ limits: { fileSize: MAX_VIDEO_BYTES, files: 1 } })
     if (!file) return reply.code(400).send({ error: 'No file uploaded.' })
     try {
-      const u = await saveUpload({ clientId: req.params.id, userId: req.userId!, filename: file.filename, stream: file.file, truncated: () => file.file.truncated })
+      const strip = await stripSetting(req.params.id)
+      const u = await saveUpload({ clientId: req.params.id, userId: req.userId!, filename: file.filename, stream: file.file, truncated: () => file.file.truncated, stripMetadata: strip })
       req.auditDetails = `Uploaded ${u.media} ${u.filename} (${Math.round(u.size / 1024 / 1024)}MB) for an ad`
-      return reply.code(201).send({ uploadId: u.id, media: u.media, filename: u.filename, size: u.size })
+      return reply.code(201).send({ uploadId: u.id, media: u.media, filename: u.filename, size: u.size, metadataRemoved: strip })
     } catch (e) {
       if (e instanceof UploadError) return reply.code(e.status).send({ error: e.message })
       throw e

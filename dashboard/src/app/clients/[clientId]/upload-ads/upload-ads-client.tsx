@@ -725,9 +725,9 @@ function UploadForm({ clientId, form }: { clientId: string; form: AdFormData }) 
             onChange={toggleStrip}
             label={
               <>
-                <span className="font-medium">Remove metadata from every file uploaded</span>
+                <span className="font-medium">Remove metadata from every ad file</span>
                 <span className="block text-xs text-muted-foreground">
-                  Camera and phone details, GPS location, dates, editing software and author are removed as each file uploads. The image or video itself is not changed. Saved for this client.
+                  Camera and phone details, GPS location, dates, editing software and author are removed as each file uploads. The image or video itself is not changed. Saved for this client, and used by /kado-ad in Slack and for links too.
                 </span>
               </>
             }

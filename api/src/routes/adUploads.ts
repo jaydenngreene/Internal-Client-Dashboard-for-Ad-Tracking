@@ -5,6 +5,7 @@ import { MetaError } from '../lib/creativeTesting/metaBuilder'
 import { adsetsFor, batchStatus, checkLaunch, DashboardLaunch, forPage, formData, launchFromDashboard } from '../lib/videoAds/dashboard'
 import { fixHint, MAX_VIDEO_BYTES } from '../lib/videoAds/meta'
 import { saveUpload, UploadError } from '../lib/videoAds/uploads'
+import { stripEnabled } from '../lib/videoAds/stripMetadata'
 
 // Upload ads tab (2026-12-21, Jayden): /kado-ad in the browser. Same rule as
 // the Slack form (videoAds/gate.ts): only people with edit access on the
@@ -27,11 +28,7 @@ function metaProblem(reply: FastifyReply, e: unknown) {
   throw e
 }
 
-/** The client's "Remove metadata from uploads" setting (on by default, 2026-12-21). */
-async function stripSetting(clientId: string): Promise<boolean> {
-  const { rows } = await db.query<{ strip_ad_metadata: boolean | null }>(`SELECT strip_ad_metadata FROM clients WHERE id = $1`, [clientId])
-  return rows[0]?.strip_ad_metadata !== false
-}
+const stripSetting = stripEnabled
 
 export async function adUploadRoutes(app: FastifyInstance) {
   app.get<{ Params: Params }>('/clients/:id/ad-uploads/settings', async (req, reply) => {

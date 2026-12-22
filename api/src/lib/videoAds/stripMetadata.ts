@@ -1,8 +1,16 @@
 import { execFile } from 'child_process'
-import { readFile, rename, rm, writeFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import { createWriteStream, openAsBlob } from 'fs'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import path from 'path'
+import { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
 import { promisify } from 'util'
 import sharp from 'sharp'
 import ffmpegPath from 'ffmpeg-static'
+import { db } from '../../db'
+import { MetaError } from '../creativeTesting/metaBuilder'
 import { Media } from './modal'
 
 // Remove metadata from ad files uploaded on the dashboard (2026-12-21, Jayden):
@@ -101,6 +109,60 @@ export const ffmpeg = {
     if (!ffmpegPath) throw new Error('ffmpeg is not available on this server')
     await run(ffmpegPath, args, { timeout: 10 * 60 * 1000, maxBuffer: 1024 * 1024 })
   },
+}
+
+/** The client's "Remove metadata" setting (Upload ads tab): on unless turned off. Slack /kado-ad uses it too. */
+export async function stripEnabled(clientId: string): Promise<boolean> {
+  const { rows } = await db.query<{ strip_ad_metadata: boolean | null }>(`SELECT strip_ad_metadata FROM clients WHERE id = $1`, [clientId])
+  return rows[0]?.strip_ad_metadata !== false
+}
+
+/** An image's bytes without metadata, the type read from its first bytes. */
+export async function stripImageBytes(buf: Buffer): Promise<Buffer> {
+  try {
+    return await stripImage(buf, buf.subarray(0, 8).equals(PNG_SIG) ? 'png' : 'jpg')
+  } catch (e) {
+    throw new MetaError(`Kado couldn't remove the metadata from the image (${(e as Error).message}), so it wasn't used. Export it again as a JPG or PNG.`, null, false)
+  }
+}
+
+/**
+ * A video from Slack (bytes) or a link, cleaned of metadata on Kado's disk and
+ * read from there while it goes to Meta. cleanup() removes the file.
+ */
+export async function cleanVideo(
+  src: { bytes: Buffer; filename: string } | { url: string },
+  maxBytes: number
+): Promise<{ blob: Blob; filename: string; cleanup: () => Promise<void> }> {
+  const dir = path.join(tmpdir(), 'kado-ad-clean')
+  await mkdir(dir, { recursive: true })
+  const name = 'bytes' in src ? src.filename : decodeURIComponent(new URL(src.url).pathname.split('/').pop() || 'video.mp4')
+  const ext = /\.mov$/i.test(name) ? 'mov' : 'mp4'
+  const file = path.join(dir, `${randomUUID()}.${ext}`)
+  const cleanup = () => rm(file, { force: true }).catch(() => undefined)
+  try {
+    if ('bytes' in src) await writeFile(file, src.bytes)
+    else {
+      const res = await fetch(src.url, { redirect: 'follow' }).catch((e) => {
+        throw new MetaError(`Kado couldn't download the video from the link (${(e as Error).message}).`, null, true)
+      })
+      if (!res.ok || !res.body) throw new MetaError(`Kado couldn't download the video from the link (${res.status}).`, null, res.status >= 500)
+      if (/text\/html/i.test(res.headers.get('content-type') ?? '')) throw new MetaError('That link opens a web page, not the video file. Use a direct link to the MP4 or MOV, or upload the file.', null, false)
+      const size = Number(res.headers.get('content-length') ?? 0)
+      if (size > maxBytes) throw new MetaError(`The video is over ${maxBytes / 1024 / 1024}MB.`, null, false)
+      await pipeline(Readable.fromWeb(res.body as never), createWriteStream(file))
+      if ((await stat(file)).size > maxBytes) throw new MetaError(`The video is over ${maxBytes / 1024 / 1024}MB.`, null, false)
+    }
+    try {
+      await stripFile(file, 'video', ext)
+    } catch (e) {
+      throw new MetaError(`Kado couldn't remove the metadata from the video, so it wasn't used. Export it again as an MP4 or MOV.`, null, false)
+    }
+    return { blob: await openAsBlob(file), filename: name.replace(/\.[^.]*$/, '') + `.${ext}`, cleanup }
+  } catch (e) {
+    await cleanup()
+    throw e
+  }
 }
 
 /** Remove the metadata from a file on disk, in place. */

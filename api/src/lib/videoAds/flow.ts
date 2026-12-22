@@ -1,15 +1,16 @@
+import { randomUUID } from 'crypto'
 import { db } from '../../db'
 import { campaignParams, MetaError, metaGraph, STANDARD_URL_TAGS } from '../creativeTesting/metaBuilder'
 import { slackCall } from '../slackChannels'
 import { SLACK_COLORS } from '../slackPost'
 import { clientForChannel, gate, kadoUserFor } from './gate'
 import {
-  adsManagerLink, fixHint, listAdsets, listAudiences, listCampaigns, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
-  uploadVideo, videoAdsetParams, videoContext, VideoContext, videoCreativeParams, videoTiming, waitForVideo,
+  adsManagerLink, fetchImage, fixHint, imageCreativeParams, listAdsets, listAudiences, listCampaigns, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
+  uploadAdImage, uploadVideo, videoAdsetParams, videoContext, VideoContext, videoCreativeParams, videoTiming, waitForVideo,
 } from './meta'
 import {
-  buildVideoModal, currentChoice, defaultNames, loadingView, messageView, ModalData, ModalMeta, parseMeta, VAD_OPEN,
-  validateSubmission, VideoAdRequest, VideoItem, ViewState,
+  buildVideoModal, currentChoice, defaultNames, loadingView, messageView, ModalData, ModalMeta, PAGE_SIZE, parseMeta, VAD_OPEN,
+  validateFirstPage, validateSubmission, vid, VideoAdRequest, VideoItem, ViewState,
 } from './modal'
 
 // Video ads from Slack (2026-12-11, Jayden). /kado-ad or "@Kado new ad" in a
@@ -72,6 +73,28 @@ async function formFor(meta: ModalMeta) {
   const m: ModalMeta = { ...meta, cbo: campaign?.cbo ?? false }
   const adsets = m.placement === 'existing_adset' ? await adsetsOf(a.ctx, m.campaignId) : []
   return buildVideoModal(m, { ...a.data, adsets })
+}
+
+// ---------- page 1 of 2 (7 to 12 ads, 2026-12-21) ----------
+
+// Page 1's ads (ads 1 to 6) wait here between Next and the final submit. In
+// memory: a restart means pressing Next again, which the error says.
+const STASH_MS = 2 * 60 * 60 * 1000
+const stashes = new Map<string, { at: number; clientId: string; items: VideoItem[] }>()
+
+function stashItems(clientId: string, items: VideoItem[]): string {
+  const now = Date.now()
+  for (const [k, v] of stashes) if (now - v.at > STASH_MS) stashes.delete(k)
+  const key = randomUUID()
+  stashes.set(key, { at: now, clientId, items })
+  return key
+}
+
+/** Page 1's ads for a page 2 form, if Kado still has them. */
+export function stashedItems(meta: ModalMeta): VideoItem[] | null {
+  const hit = meta.stash ? stashes.get(meta.stash) : undefined
+  if (!hit || hit.clientId !== meta.clientId || Date.now() - hit.at > STASH_MS) return null
+  return hit.items
 }
 
 const errorText = (e: unknown) => `:x: ${e instanceof Error ? e.message : String(e)}\n*What to do:* ${fixHint(e)}`
@@ -147,32 +170,60 @@ export async function onAppMention(ev: { user?: string; channel?: string; text?:
 
 // ---------- submit ----------
 
-/** Check the form. Returns Slack field errors, or null after starting the launch in the background. */
-export function submitVideoAd(view: ViewPayload, slackUserId: string): Record<string, string> | null {
+/** What to answer Slack: field errors, page 2 (push), or done (launch started; close every page). */
+export type SubmitResult = { errors: Record<string, string> } | { push: Record<string, unknown> } | { done: true }
+
+/** Check the form. Over 6 ads, page 1's Next opens page 2; the last page starts the launch in the background. */
+export function submitVideoAd(view: ViewPayload, slackUserId: string): SubmitResult {
   const meta = parseMeta(view.private_metadata)
-  if (!meta || !meta.clientId) return { video_file: 'This form expired. Close it and run /kado-ad again.' }
+  const state = view.state?.values ?? {}
+  if (!meta || !meta.clientId) return { errors: { video_file: 'This form expired. Close it and run /kado-ad again.' } }
   const cached = accounts.get(meta.clientId)
-  const choice = currentChoice(view.state?.values ?? {}, meta)
+  const choice = currentChoice(state, meta)
+
+  if (meta.page !== 2 && choice.count > PAGE_SIZE) {
+    const first = validateFirstPage(state, meta)
+    if (!first.ok) return { errors: first.errors }
+    const next: ModalMeta = { ...meta, count: first.count, media: first.media, page: 2, stash: stashItems(meta.clientId, first.items), campaignId: null }
+    if (cached && Date.now() - cached.at < CACHE_MS) return { push: buildVideoModal({ ...next, cbo: false }, { ...cached.data, adsets: [] }) }
+    // Meta's lists expired: open page 2 loading, then fill it in.
+    const externalId = `vad_${next.stash}`
+    setImmediate(() =>
+      formFor(next)
+        .then((v) => slackCall('views.update', { external_id: externalId, view: v }))
+        .catch((err) => console.error('[video-ad] page 2 failed', err))
+    )
+    return { push: { ...loadingView({ clientId: meta.clientId, channelId: meta.channelId }), private_metadata: JSON.stringify(next), external_id: externalId } }
+  }
+
+  let earlier: VideoItem[] = []
+  if (meta.page === 2) {
+    const items = stashedItems(meta)
+    if (!items) return { errors: { [vid('ad_name', PAGE_SIZE)]: 'Kado lost ads 1 to 6 (it restarted). Use the back arrow, then press Next again.' } }
+    earlier = items
+  }
   const adsets = choice.campaignId ? adsetCache.get(choice.campaignId)?.adsets : undefined
-  const v = validateSubmission(view.state?.values ?? {}, meta, { campaigns: cached?.data.campaigns, audiences: cached?.data.audiences, adsets })
-  if (!v.ok) return v.errors
+  const v = validateSubmission(state, meta, { campaigns: cached?.data.campaigns, audiences: cached?.data.audiences, adsets }, earlier)
+  if (!v.ok) return { errors: v.errors }
+  if (meta.stash) stashes.delete(meta.stash)
   setImmediate(() => launchVideoAd(v.req, slackUserId).catch((err) => console.error('[video-ad] launch failed', err)))
-  return null
+  return { done: true }
 }
 
 // ---------- launch ----------
 
-async function downloadSlackFile(fileId: string): Promise<{ bytes: Buffer; filename: string }> {
+async function downloadSlackFile(fileId: string, kind: 'video' | 'image' = 'video'): Promise<{ bytes: Buffer; filename: string }> {
   const info = await slackCall('files.info', { file: fileId }, true).catch((e) => {
-    throw new MetaError(`Kado couldn't read the video from Slack (${(e as Error).message}). The Kado app needs the files:read scope.`, null, false)
+    throw new MetaError(`Kado couldn't read the ${kind} from Slack (${(e as Error).message}). The Kado app needs the files:read scope.`, null, false)
   })
   const f = info.file as { url_private_download?: string; url_private?: string; size?: number; name?: string }
   const url = f.url_private_download ?? f.url_private
-  if (!url || !/^https:\/\/([a-z0-9-]+\.)*slack(-files)?\.com\//i.test(url)) throw new MetaError("Kado couldn't find the video file in Slack.", null, false)
-  if ((f.size ?? 0) > MAX_VIDEO_BYTES) throw new MetaError(`The video is over ${MAX_VIDEO_BYTES / 1024 / 1024}MB. Paste a link to it instead of uploading.`, null, false)
+  if (!url || !/^https:\/\/([a-z0-9-]+\.)*slack(-files)?\.com\//i.test(url)) throw new MetaError(`Kado couldn't find the ${kind} file in Slack.`, null, false)
+  const max = kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES
+  if ((f.size ?? 0) > max) throw new MetaError(`The ${kind} is over ${max / 1024 / 1024}MB.${kind === 'video' ? ' Paste a link to it instead of uploading.' : ''}`, null, false)
   const res = await fetch(url, { headers: { Authorization: `Bearer ${process.env.KADO_SLACK_BOT_TOKEN ?? ''}` } })
-  if (!res.ok || /text\/html/i.test(res.headers.get('content-type') ?? '')) throw new MetaError(`Kado couldn't download the video from Slack (${res.status}).`, null, false)
-  return { bytes: Buffer.from(await res.arrayBuffer()), filename: f.name ?? 'video.mp4' }
+  if (!res.ok || /text\/html/i.test(res.headers.get('content-type') ?? '')) throw new MetaError(`Kado couldn't download the ${kind} from Slack (${res.status}).`, null, false)
+  return { bytes: Buffer.from(await res.arrayBuffer()), filename: f.name ?? (kind === 'image' ? 'image.jpg' : 'video.mp4') }
 }
 
 async function retry<T>(fn: () => Promise<T>): Promise<T> {
@@ -215,21 +266,29 @@ export interface AdOutcome {
   item: VideoItem
   adId: string | null
   error: unknown | null
-  /** What Kado made in Meta for this video before it failed. */
+  /** What Kado made in Meta for this ad before it failed (video = the video id, or an image's hash). */
   made: { video: string | null; creative: string | null }
 }
 
 /** One message for the whole form: what was made, and what failed with what to fix. */
+/** "video ad", "image ad", or "ad" when the form had both. */
+export function adNoun(items: Pick<VideoItem, 'media'>[]): string {
+  const kinds = new Set(items.map((i) => i.media ?? 'video'))
+  return kinds.size === 1 ? `${[...kinds][0]} ad` : 'ad'
+}
+
 export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcome[], account: string, setupError: unknown | null, made: { campaign: string | null; adset: string | null }): { text: string; ok: boolean } {
   const good = outcomes.filter((o) => o.adId)
   const bad = outcomes.filter((o) => !o.adId)
   const n = outcomes.length
   const single = n === 1
+  const noun = adNoun(r.videos)
+  const Noun = noun[0].toUpperCase() + noun.slice(1)
   const head = good.length === n
-    ? single ? `:white_check_mark: *Video ad made in Meta: \`${esc(good[0].item.adName)}\`* (by <@${userId}>)` : `:white_check_mark: *${n} video ads made in Meta* (by <@${userId}>)`
+    ? single ? `:white_check_mark: *${Noun} made in Meta: \`${esc(good[0].item.adName)}\`* (by <@${userId}>)` : `:white_check_mark: *${n} ${noun}s made in Meta* (by <@${userId}>)`
     : good.length
-      ? `:warning: *${good.length} of ${n} video ads made in Meta* (for <@${userId}>)`
-      : single ? `:x: *Couldn't make the video ad \`${esc(outcomes[0].item.adName)}\`* (for <@${userId}>)` : `:x: *Couldn't make the ${n} video ads* (for <@${userId}>)`
+      ? `:warning: *${good.length} of ${n} ${noun}s made in Meta* (for <@${userId}>)`
+      : single ? `:x: *Couldn't make the ${noun} \`${esc(outcomes[0].item.adName)}\`* (for <@${userId}>)` : `:x: *Couldn't make the ${n} ${noun}s* (for <@${userId}>)`
   const lines = [head]
   if (good.length) {
     lines.push(`*Where:* ${whereText(r)}`, `*Budget:* ${budgetText(r)}`)
@@ -253,7 +312,7 @@ export function resultText(r: VideoAdRequest, userId: string, outcomes: AdOutcom
   const already = [
     ...(made.campaign && !good.length ? [`campaign ${made.campaign}`] : []),
     ...(made.adset && !good.length ? [`ad set ${made.adset}`] : []),
-    ...bad.flatMap((o) => [o.made.video ? `video ${o.made.video}` : '', o.made.creative ? `creative ${o.made.creative}` : ''].filter(Boolean)),
+    ...bad.flatMap((o) => [o.made.video ? `${o.item.media === 'image' ? 'image' : 'video'} ${o.made.video}` : '', o.made.creative ? `creative ${o.made.creative}` : ''].filter(Boolean)),
   ]
   if (already.length) lines.push(`Already made in Meta (reuse or delete): ${already.join(', ')}`)
   return { text: lines.join('\n'), ok: good.length === n }
@@ -286,10 +345,12 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
   const save = (i: number | 'all', col: string, val: string) =>
     db.query(`UPDATE slack_video_ads SET ${col} = $2 WHERE id = ANY($1::uuid[])`, [i === 'all' ? rowIds.filter(Boolean) : [rowIds[i]], val]).catch((err) => console.error('[video-ad] save failed', err))
 
-  const what = videos.length === 1 ? `\`${esc(videos[0].adName)}\`` : `${videos.length} videos`
+  const anyVideo = videos.some((v) => v.media !== 'image')
+  const plural = adNoun(videos).replace(/ ad$/, '').replace(/^ad$/, 'file')
+  const what = videos.length === 1 ? `\`${esc(videos[0].adName)}\`` : `${videos.length} ${plural}s`
   const started = await slackCall('chat.postMessage', {
     channel: r.channelId,
-    text: `:hourglass_flowing_sand: Uploading ${what} to Meta for <@${slackUserId}>. This can take a few minutes${videos.length > 1 ? ' per video' : ''}.`,
+    text: `:hourglass_flowing_sand: Uploading ${what} to Meta for <@${slackUserId}>.${anyVideo ? ` This can take a few minutes${videos.length > 1 ? ' per video' : ''}.` : ''}`,
     unfurl_links: false,
   }).catch(() => null)
   const finish = async (text: string, color: string) => {
@@ -316,6 +377,19 @@ export async function launchVideoAd(r: VideoAdRequest, slackUserId: string): Pro
       const item = videos[i]
       const o = outcomes[i]
       try {
+        if (item.media === 'image') {
+          const bytes = item.video.kind === 'url' ? await retry(() => fetchImage((item.video as { url: string }).url)) : (await downloadSlackFile(item.video.fileId, 'image')).bytes
+          const imageHash = await retry(() => uploadAdImage(ctx, bytes))
+          o.made.video = imageHash
+          const creative = await retry(() =>
+            metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, imageCreativeParams(ctx, {
+              name: item.adName, imageHash, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
+            }))
+          )
+          o.made.creative = String(creative.id)
+          await save(i, 'meta_creative_id', o.made.creative)
+          continue
+        }
         const upload = item.video.kind === 'url' ? { fileUrl: item.video.url } : await downloadSlackFile(item.video.fileId)
         const videoId = await retry(() => uploadVideo(ctx, { ...upload, name: item.adName }))
         o.made.video = videoId

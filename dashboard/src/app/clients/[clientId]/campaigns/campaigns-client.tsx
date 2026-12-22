@@ -29,6 +29,7 @@ import { CampaignBreakdownTable } from "@/components/campaign-breakdown-table";
 import { LtvTable } from "@/components/ltv-table";
 import { AddCustomCostForm } from "@/components/add-custom-cost-form";
 import { MetaSwitchesCard } from "@/components/meta-switches-card";
+import { BudgetsCard } from "@/components/budgets-card";
 import { MetaSwitch, useMetaTree } from "@/components/meta-switch";
 import { findAds, findCampaign, isMetaPlatform } from "@/lib/meta-switches";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -600,6 +601,9 @@ export function CampaignsClient({ clientId }: { clientId: string }) {
       )}
 
       <MetaSwitchesCard clientId={clientId} />
+
+      {/* 2026-12-21: change CBO campaign and ad set budgets, with days since the last change. */}
+      {hasMeta && <BudgetsCard clientId={clientId} />}
 
       {!isLtv && <AddCustomCostForm clientId={clientId} />}
 

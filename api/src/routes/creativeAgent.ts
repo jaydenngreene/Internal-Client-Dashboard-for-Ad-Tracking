@@ -12,6 +12,7 @@ import { checkPlan, maxConcepts, PlanInput, planContext, planExists, postPlan, s
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 import { accountWinners } from '../lib/creativeTesting/accountWinners'
+import { checkReport, postVideoReport, ReportInput, reportMessage, videoReportData } from '../lib/creativeTesting/videoReport'
 import { listReviews, parseFilters } from '../lib/reviews/store'
 import { FORMATS, HOOKS } from '../lib/creativeTesting/naming'
 import { listIterationsDue } from '../lib/creativeTesting/iterate'
@@ -130,6 +131,26 @@ export async function creativeAgentRoutes(app: FastifyInstance) {
       topSellers: sellers,
       vocab: { formats: Object.keys(FORMATS), hooks: Object.keys(HOOKS), presentations: PRESENTATIONS, elements: ELEMENTS },
     })
+  })
+
+  // Weekly video creative report (2026-12-22): proven winners (top 5 videos,
+  // last 90 days and all time), early signals and fading winners. Kado picks
+  // the ads and every number; the agent writes why and what to make.
+  app.get<{ Params: { id: string } }>('/clients/:id/video-report', async (req, reply) => {
+    const data = await videoReportData(req.params.id)
+    return data ? reply.send(data) : reply.code(404).send({ error: 'Client not found' })
+  })
+
+  // Post it to the team channel. ?dryRun=1 checks it and returns the Slack
+  // message without posting or saving.
+  app.post<{ Params: { id: string }; Querystring: { dryRun?: string }; Body: ReportInput }>('/clients/:id/video-report', async (req, reply) => {
+    const data = await videoReportData(req.params.id)
+    if (!data) return reply.code(404).send({ error: 'Client not found' })
+    const errors = checkReport(req.body, data, etToday())
+    if (errors.length) return reply.code(422).send({ errors })
+    if (req.query.dryRun === '1') return reply.send({ ok: true, dryRun: true, message: reportMessage(data, req.body) })
+    const posted = await postVideoReport(data, req.body)
+    return posted.ok ? reply.send({ ok: true, id: posted.id }) : reply.code(posted.status).send({ errors: [posted.error] })
   })
 
   // Add or update angles in the bank. New angles start Untested.

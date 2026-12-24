@@ -275,6 +275,8 @@ const toDraft = (s: CreativeTestingSettings, defaults?: CreativeTestingData["def
   url_tags: s.url_tags ?? defaults?.url_tags ?? "",
   scale_daily_budget: s.scale_daily_budget?.toString() ?? "",
   scale_refresh_days: s.scale_refresh_days?.toString() ?? "21",
+  scale_bid_strategy: s.scale_bid_strategy ?? "lowest_cost",
+  scale_cost_cap: s.scale_cost_cap?.toString() ?? "",
   iterate_min_roas: s.iterate_min_roas?.toString() ?? "3.5",
   conversion_event: s.conversion_event ?? "",
   quality_tag: s.quality_tag ?? "",
@@ -456,6 +458,74 @@ function PlanPreview({ clientId, daily, cpa, mode, saved }: { clientId: string; 
   );
 }
 
+const READINESS: Record<string, { label: string; cls: string }> = {
+  ready: { label: "Ready for cost cap", cls: "bg-status-good/15 text-status-good" },
+  borderline: { label: "Borderline", cls: "bg-status-warning/15 text-status-warning" },
+  not_ready: { label: "Not enough sales yet", cls: "bg-muted text-muted-foreground" },
+};
+
+// SCALE bid strategy (2026-12-23): lowest cost, or cost cap once the client
+// has the sales volume (api lib/creativeTesting/scaleBidding.ts).
+function ScaleBidField({
+  draft,
+  setDraft,
+  cc,
+}: {
+  draft: Draft;
+  setDraft: React.Dispatch<React.SetStateAction<Draft>>;
+  cc: CreativeTestingData["costCap"];
+}) {
+  const isCap = draft.scale_bid_strategy === "cost_cap";
+  const r = cc ? READINESS[cc.readiness] : null;
+  return (
+    <div className="flex flex-col gap-3 sm:col-span-2">
+      <Field
+        label="SCALE bid strategy"
+        hint={
+          <>
+            Cost cap keeps the average cost per purchase near the cap, so Meta spends less on bad days instead of chasing pricey
+            buyers. It needs sales volume: about {cc?.readyAt ?? 35}+ Meta purchases a week.
+            {cc && (
+              <>
+                {" "}
+                This client: {cc.purchasesLast7} in the last 7 days.
+              </>
+            )}
+            {cc?.liveScaleStrategy && cc.liveScaleStrategy !== draft.scale_bid_strategy && (
+              <> The live SCALE campaign stays on {cc.liveScaleStrategy === "cost_cap" ? "cost cap" : "lowest cost"}: this is used for the next one, or change it in Ads Manager.</>
+            )}
+          </>
+        }
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <SegmentedToggle
+            value={draft.scale_bid_strategy as string}
+            onChange={(v) => setDraft((d) => ({ ...d, scale_bid_strategy: v }))}
+            options={[
+              { value: "lowest_cost", label: "Lowest cost" },
+              { value: "cost_cap", label: "Cost cap" },
+            ]}
+          />
+          {r && <Badge className={r.cls}>{r.label}</Badge>}
+        </div>
+      </Field>
+      {isCap && (
+        <Field
+          label="Cost cap per purchase"
+          hint={`Empty: target CPA + 15%${cc?.autoCap ? ` (${formatCurrency(cc.autoCap)} now)` : ""}, so it follows the target. Change it in small steps (10 to 20%), a few days apart.`}
+        >
+          <Input
+            inputMode="decimal"
+            value={draft.scale_cost_cap as string}
+            onChange={(e) => setDraft((d) => ({ ...d, scale_cost_cap: e.target.value }))}
+            placeholder={cc?.autoCap ? String(cc.autoCap) : "Target CPA + 15%"}
+          />
+        </Field>
+      )}
+    </div>
+  );
+}
+
 function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTestingData }) {
   const qc = useQueryClient();
   const canEdit = useCanEdit(clientId);
@@ -530,6 +600,7 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
             <Field label="SCALE starting budget / day" hint="Used once, when Kado makes the SCALE campaign. Empty: the first winner's test budget.">
               <Input inputMode="decimal" value={draft.scale_daily_budget as string} onChange={set("scale_daily_budget")} placeholder="Kado default" />
             </Field>
+            <ScaleBidField draft={draft} setDraft={setDraft} cc={data.costCap} />
             <Field
               label="SCALE refresh reminder (days)"
               hint="Once a graduated ad has run this long in SCALE, Kado reminds the team to plan a refresh: new hooks on it, or a new winner. 14 to 28 days."

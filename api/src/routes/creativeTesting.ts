@@ -9,6 +9,7 @@ import { setTestingEnabled } from '../lib/creativeTesting/toggle'
 import { testingProfile } from '../lib/creativeTesting/businessType'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
+import { costCapStatus, SCALE_BID_STRATEGIES } from '../lib/creativeTesting/scaleBidding'
 import { listOwnTestCampaigns, recentCampaigns, setOwnTestCampaigns } from '../lib/creativeTesting/ownTests'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
@@ -27,7 +28,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const settings = await getSettings(id)
     const { rows: extra } = await db.query(
       `SELECT url_tags, scale_daily_budget::float AS scale_daily_budget, auto_pause_kills, test_cold_campaign_id, scale_cold_campaign_id, paused_at, conversion_event, quality_tag,
-              scale_refresh_days
+              scale_refresh_days, scale_bid_strategy, scale_cost_cap::float AS scale_cost_cap
        FROM creative_settings WHERE client_id = $1`,
       [id]
     )
@@ -72,8 +73,9 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       decision: c.decision, spend: c.spend, purchases: c.purchases, revenue: c.revenue, cpa: c.cpa, link_ctr: c.link_ctr, cpc: c.cpc, cpm: c.cpm,
     }))
     return reply.send({
-      settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true, scale_refresh_days: 21 }) },
+      settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true, scale_refresh_days: 21, scale_bid_strategy: 'lowest_cost', scale_cost_cap: null }) },
       defaults,
+      costCap: await costCapStatus(id),
       plan: cold,
       adsets,
       ads,
@@ -150,7 +152,7 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       if (b.test_mode === 'standard' || b.test_mode === 'volume') sets.test_mode = b.test_mode
       else errors.push('test_mode must be standard or volume')
     }
-    for (const [k, min, max] of [['cold_test_budget', 0, 1e6], ['cold_target_cpa', 0.5, 10000], ['target_roas', 0.1, 50], ['scale_daily_budget', 5, 1e5]] as const) {
+    for (const [k, min, max] of [['cold_test_budget', 0, 1e6], ['cold_target_cpa', 0.5, 10000], ['target_roas', 0.1, 50], ['scale_daily_budget', 5, 1e5], ['scale_cost_cap', 1, 10000]] as const) {
       if (!(k in b)) continue
       const v = num(b[k], min, max)
       if (v === 'bad') errors.push(`${k}: a number from ${min} to ${max}, or empty for Kado's default`)
@@ -177,6 +179,10 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       const v = String(b.conversion_event ?? '').trim()
       if (v && !['purchase', 'lead', 'schedule'].includes(v)) errors.push('conversion_event: purchase, lead or schedule (or empty for the business type default)')
       else sets.conversion_event = v || null
+    }
+    if ('scale_bid_strategy' in b) {
+      if (SCALE_BID_STRATEGIES.includes(b.scale_bid_strategy as never)) sets.scale_bid_strategy = b.scale_bid_strategy
+      else errors.push('scale_bid_strategy: lowest_cost or cost_cap')
     }
     if ('scale_refresh_days' in b) {
       // Days a graduated ad runs in SCALE before the refresh reminder (14 to 28).

@@ -14,6 +14,7 @@ import { getDecisionSourceState } from '../rulebook/store'
 import { getDailyAdRows } from '../metrics/adStats'
 import { addDays } from '../metrics/etDate'
 import { SOURCE_SHORT, type DecisionSource } from '../rulebook/source'
+import { scaleBidFor, winnerAdsetCap, type ScaleBid } from './scaleBidding'
 
 // Creative test results (2026-12-11). Every morning Kado judges each launched
 // test ad (decisions.ts, on the one rulebook since 2026-12-14: Kado tracked
@@ -325,12 +326,14 @@ export async function ensureScaleCampaign(clientId: string, ctx: BuildContext, s
   // A new SCALE campaign is new daily spend: never make it underfunded (2026-12-16).
   const fund = await checkFunding({ clientId, ads: 1, targetCpa: await testTargetCpa(clientId, 'COLD'), adsetDaily: budget })
   if (!fund.ok) throw new MetaError(`there is no SCALE campaign yet and a new one isn't funded. ${fundingText(fund)}`, null, false)
-  const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget, ctx.metaEvent))
-  await db.query(`UPDATE creative_settings SET scale_cold_campaign_id = $2 WHERE client_id = $1`, [clientId, made.id])
+  // Lowest cost, or cost cap when the client is set to it (scaleBidding.ts).
+  const bid = await scaleBidFor(clientId)
+  const made = await metaGraph('POST', `${ctx.account}/campaigns`, ctx.token, scaleCampaignParams(scaleCampaignName('COLD', r.brand_code || r.name), budget, ctx.metaEvent, bid))
+  await db.query(`UPDATE creative_settings SET scale_cold_campaign_id = $2, scale_cold_bid_strategy = $3 WHERE client_id = $1`, [clientId, made.id, bid.strategy])
   return String(made.id)
 }
 
-export function scaleCampaignParams(name: string, dailyBudget: number, metaEvent: BuildContext['metaEvent'] = 'PURCHASE'): Record<string, unknown> {
+export function scaleCampaignParams(name: string, dailyBudget: number, metaEvent: BuildContext['metaEvent'] = 'PURCHASE', bid: ScaleBid = { strategy: 'lowest_cost' }): Record<string, unknown> {
   return {
     name,
     objective: metaEvent === 'PURCHASE' ? 'OUTCOME_SALES' : 'OUTCOME_LEADS',
@@ -338,15 +341,17 @@ export function scaleCampaignParams(name: string, dailyBudget: number, metaEvent
     special_ad_categories: [],
     // CBO: Meta splits the campaign budget across the WIN_ ad sets.
     daily_budget: Math.round(dailyBudget * 100),
-    bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+    // Cost cap: the cap itself goes on each WIN_ ad set (bid_amount), as Meta wants for CBO.
+    bid_strategy: bid.strategy === 'cost_cap' ? 'COST_CAP' : 'LOWEST_COST_WITHOUT_CAP',
     status: 'ACTIVE',
   }
 }
 
-export function winnerAdsetParams(ctx: BuildContext, name: string, campaignId: string): Record<string, unknown> {
+export function winnerAdsetParams(ctx: BuildContext, name: string, campaignId: string, costCap: number | null = null): Record<string, unknown> {
   return {
     name,
     campaign_id: campaignId,
+    ...(costCap ? { bid_amount: Math.round(costCap * 100) } : {}),
     billing_event: 'IMPRESSIONS',
     optimization_goal: 'OFFSITE_CONVERSIONS',
     promoted_object: { pixel_id: ctx.pixelId, custom_event_type: ctx.metaEvent },
@@ -371,7 +376,7 @@ export async function ensureWinnerAdset(clientId: string, ctx: BuildContext, cam
     [clientId, adsetName]
   )
   if (ar[0].meta_adset_id) return ar[0].meta_adset_id
-  const made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, winnerAdsetParams(ctx, adsetName, campaignId))
+  const made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, winnerAdsetParams(ctx, adsetName, campaignId, await winnerAdsetCap(clientId)))
   await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, status = 'live', built_at = NOW() WHERE id = $1`, [ar[0].id, String(made.id)])
   return String(made.id)
 }

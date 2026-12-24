@@ -2829,6 +2829,10 @@ export interface CreativeTestingSettings {
   quality_tag?: string | null;
   /** Least 14-day ROAS a SCALE ad needs to be iterated (the higher of this and target ROAS). Default 3.5. */
   iterate_min_roas?: number | null;
+  /** SCALE bid strategy: lowest cost (default) or cost cap. */
+  scale_bid_strategy?: "lowest_cost" | "cost_cap";
+  /** Cost cap in dollars; empty = target CPA + 15%. */
+  scale_cost_cap?: number | null;
 }
 
 export interface CreativeTestingData {
@@ -2876,6 +2880,15 @@ export interface CreativeTestingData {
   redosOwed: unknown[];
   angles: { id: string; name: string; angle_type: string; status: string; ads_made: number; winners: number; weeks_run: number; win_rate: number | null }[];
   elementStats: CreativeElementStat[];
+  /** Whether this client has the sales volume for a SCALE cost cap. */
+  costCap?: {
+    purchasesLast7: number;
+    readiness: "ready" | "borderline" | "not_ready";
+    readyAt: number;
+    targetCpa: number | null;
+    autoCap: number | null;
+    liveScaleStrategy: "lowest_cost" | "cost_cap" | null;
+  };
 }
 
 export function getCreativeTesting(clientId: string): Promise<CreativeTestingData> {

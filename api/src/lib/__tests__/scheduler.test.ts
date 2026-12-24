@@ -41,6 +41,7 @@ describe('scheduler', () => {
     expect(at('creative_results')).toBe(hm(5, 15))
     expect(at('rec_followups')).toBe(hm(5, 20))
     expect(at('breakouts')).toBe(hm(5, 25))
+    expect(at('meta_rejections')).toBe(hm(6, 10))
     expect(at('funnel_alerts')).toBe(hm(9, 0))
     expect(at('slack_updates')).toBe(hm(8, 0))
     expect(at('spike_flags')).toBe(hm(7, 45))

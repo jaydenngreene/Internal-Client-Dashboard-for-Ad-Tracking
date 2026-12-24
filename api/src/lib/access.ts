@@ -99,6 +99,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/clients/:id/creative-testing/settings': 'media_buyer',
   '/clients/:id/creative-testing/own-campaigns': 'media_buyer',
   '/clients/:id/creative-testing/warm-audiences': 'media_buyer',
+  // GET /clients/:id/creative-testing/ad-health is media_buyer too, checked in its handler (reads are 'view' here).
   '/pause-candidates/:id/dismiss': 'media_buyer',
   '/budget-reallocations/:id/confirm': 'media_buyer',
   '/budget-reallocations/:id/dismiss': 'media_buyer',

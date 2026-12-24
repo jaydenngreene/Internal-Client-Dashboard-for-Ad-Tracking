@@ -2965,6 +2965,37 @@ export function createWarmAudiences(clientId: string): Promise<{ audiences: Warm
   return sendJson(`/clients/${clientId}/creative-testing/warm-audiences`, "POST", {});
 }
 
+// Ad account health (2026-12-23): what the 6:10 AM ET Meta rejection check stored. No Meta call on load.
+export interface AdHealthAd {
+  meta_ad_id: string;
+  ad_name: string | null;
+  campaign_name: string | null;
+  adset_name: string | null;
+  status: string;
+  reasons: string[];
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface AdHealth {
+  checkedOn: string | null;
+  checkedAt: string | null;
+  error: string | null;
+  accountStatus: number | null;
+  accountLabel: string;
+  accountFix: string;
+  adsMade30d: number | null;
+  rejected30d: number | null;
+  rate: number | null;
+  level: "ok" | "warning" | "urgent" | "too_few" | null;
+  levels: { warn: number; urgent: number; minAds: number };
+  ads: AdHealthAd[];
+}
+
+export function getAdHealth(clientId: string): Promise<AdHealth> {
+  return fetchJson<AdHealth>(`/clients/${clientId}/creative-testing/ad-health`);
+}
+
 export interface CreativeToggleResult {
   enabled: boolean;
   campaigns: { id: string; ok: boolean; error?: string }[];

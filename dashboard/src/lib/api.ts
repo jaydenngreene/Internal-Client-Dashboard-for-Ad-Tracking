@@ -2808,6 +2808,60 @@ export interface CreativeTestAd {
   link_ctr: number | null;
   cpc: number | null;
   cpm: number | null;
+  /** Pre-launch score (0 to 100, 50 = account average). Null: scored before scoring existed. */
+  score?: number | null;
+  score_confidence?: ScoreConfidence | null;
+  score_reasons?: ScoreReason[];
+}
+
+export type ScoreConfidence = "low" | "medium" | "high";
+export interface ScoreReason {
+  kind: string;
+  text: string;
+  wins?: number;
+  tests?: number;
+}
+
+export interface CreativeScoring {
+  base_rate: number;
+  finished_tests: number;
+  upcoming: {
+    id: string;
+    concept_id: string;
+    adset_name: string | null;
+    adset_status: string | null;
+    launch_date: string | null;
+    angle: string | null;
+    angle_type: string | null;
+    format: string;
+    hook_type: string;
+    elements: string[];
+    score: number;
+    confidence: ScoreConfidence;
+    reasons: ScoreReason[];
+    /** False: no saved score yet, worked out just now. */
+    saved: boolean;
+    scored_at: string | null;
+  }[];
+  features: {
+    kind: "angle" | "angle_type" | "format" | "hook" | "element";
+    key: string;
+    label: string;
+    wins: number;
+    tests: number;
+    rate: number | null;
+    smoothed: number;
+  }[];
+  bands: { label: string; min: number; max: number; tests: number; winners: number; rate: number | null }[];
+  constants: { PRIOR_TESTS: number; MIN_HISTORY: number; RECENT_KILL_DAYS: number; [k: string]: unknown };
+}
+
+export function getCreativeScoring(clientId: string): Promise<CreativeScoring> {
+  return fetchJson<CreativeScoring>(`/clients/${clientId}/creative-testing/scoring`);
+}
+
+export function rescoreCreatives(clientId: string): Promise<CreativeScoring & { rescored: number }> {
+  return sendJson(`/clients/${clientId}/creative-testing/scoring`, "POST", {});
 }
 
 export interface CreativeTestAdset {

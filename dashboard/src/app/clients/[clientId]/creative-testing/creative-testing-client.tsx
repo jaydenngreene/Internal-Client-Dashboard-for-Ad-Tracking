@@ -15,6 +15,10 @@ import {
   CreativeTestAd,
   CreativeTestingData,
   CreativeTestingSettings,
+  getCreativeScoring,
+  rescoreCreatives,
+  CreativeScoring,
+  ScoreConfidence,
 } from "@/lib/api";
 import { ClientKicker } from "@/components/client-kicker";
 import { SegmentedToggle } from "@/components/segmented-toggle";
@@ -36,9 +40,10 @@ import { AdHealthCard } from "./ad-health-card";
 // of it, plus the client's creative testing settings. Approve and Graduate
 // stay in Slack so there's one place to decide.
 
-type Tab = "tests" | "own" | "angles" | "elements" | "settings";
+type Tab = "tests" | "scoring" | "own" | "angles" | "elements" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "tests", label: "Tests" },
+  { value: "scoring", label: "Scoring" },
   { value: "own", label: "Your campaigns" },
   { value: "angles", label: "Angles" },
   { value: "elements", label: "Design elements" },
@@ -78,6 +83,20 @@ function ResultBadge({ ad }: { ad: CreativeTestAd }) {
   if (r === "unread") return <Badge variant="secondary">Unread</Badge>;
   if (r === "rejected_by_meta") return <Badge variant="destructive">Meta rejected</Badge>;
   return <Badge variant="outline">Testing</Badge>;
+}
+
+// Pre-launch score (2026-12-23): 0 to 100 from this client's own finished
+// tests, 50 = average for the account. Advice only (api creativeTesting/scoring.ts).
+const SCORE_CLS = (score: number) =>
+  score >= 60 ? "bg-status-good/15 text-status-good" : score < 40 ? "bg-status-critical/15 text-status-critical" : "bg-muted text-foreground";
+
+function ScoreBadge({ score, confidence, title }: { score: number; confidence: ScoreConfidence | null | undefined; title?: string }) {
+  return (
+    <Badge className={SCORE_CLS(score)} title={title}>
+      Score {score}
+      <span className="font-normal opacity-70">{confidence ? ` · ${confidence}` : ""}</span>
+    </Badge>
+  );
 }
 
 function TestsTab({ data }: { data: CreativeTestingData }) {
@@ -139,8 +158,15 @@ function TestsTab({ data }: { data: CreativeTestingData }) {
                       </div>
                     )}
                     <div className="flex min-w-0 flex-col gap-1 text-xs">
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <ResultBadge ad={a} />
+                        {a.score !== null && a.score !== undefined && (
+                          <ScoreBadge
+                            score={a.score}
+                            confidence={a.score_confidence}
+                            title={(a.score_reasons ?? []).map((r) => r.text).join("\n") || undefined}
+                          />
+                        )}
                       </div>
                       <p className="truncate font-mono text-[11px]" title={a.concept_id}>
                         {a.concept_id.split("_").slice(4).join(" ")}
@@ -167,6 +193,173 @@ function TestsTab({ data }: { data: CreativeTestingData }) {
           </Card>
         );
       })}
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<CreativeScoring["features"][number]["kind"], string> = {
+  angle: "Angles",
+  angle_type: "Angle types",
+  format: "Formats",
+  hook: "Hooks",
+  element: "Design elements",
+};
+const pct = (r: number | null) => (r === null ? "-" : `${Math.round(r * 100)}%`);
+
+function ScoringTab({ clientId }: { clientId: string }) {
+  const canEdit = useCanEdit(clientId);
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["creative-scoring", clientId],
+    queryFn: () => getCreativeScoring(clientId),
+    enabled: canEdit === true,
+  });
+  const rescore = useMutation({
+    mutationFn: () => rescoreCreatives(clientId),
+    onSuccess: (r) => {
+      qc.setQueryData(["creative-scoring", clientId], r);
+      qc.invalidateQueries({ queryKey: ["creative-testing", clientId] });
+    },
+  });
+  const [kind, setKind] = useState<CreativeScoring["features"][number]["kind"]>("angle_type");
+  if (canEdit === false) return <p className="text-sm text-muted-foreground">The Scoring tab is for media buyers, account leads and admins on this client.</p>;
+  if (isLoading || canEdit === undefined) return <Skeleton className="h-48 w-full" />;
+  if (error) return <p className="text-sm text-destructive">{(error as Error).message}</p>;
+  if (!data) return null;
+  const kinds = (Object.keys(KIND_LABEL) as (keyof typeof KIND_LABEL)[]).filter((k) => data.features.some((f) => f.kind === k));
+  const active = kinds.includes(kind) ? kind : kinds[0] ?? kind;
+  const features = data.features.filter((f) => f.kind === active);
+  const scoredDone = data.bands.reduce((n, b) => n + b.tests, 0);
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="max-w-3xl text-sm text-muted-foreground">
+        Each new ad gets a score from 0 to 100 before it launches, from this client&apos;s own finished tests (winners vs killed; watch and
+        unread are left out). 50 is average for this account. Each angle, angle type, format, hook and design element gets a win rate here,
+        pulled toward the account average as if it had {data.constants.PRIOR_TESTS} more tests, so a lucky small sample doesn&apos;t count for
+        much. The score only advises and never blocks anything. Your own hand-built campaigns aren&apos;t used, since their ads have no angle or
+        format tags.
+      </p>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Badge variant="outline">{data.finished_tests} finished tests</Badge>
+        <Badge variant="outline">Account win rate {pct(data.base_rate)}</Badge>
+        {data.finished_tests < data.constants.MIN_HISTORY && (
+          <Badge className="bg-status-warning/15 text-status-warning">
+            Not enough history yet: every score is low confidence until {data.constants.MIN_HISTORY} tests finish
+          </Badge>
+        )}
+      </div>
+
+      <SettingsCard
+        title="Coming up, best score first"
+        description="Ads that haven't launched yet. A score is saved when the batch is made, so it can be checked against the result later."
+        footer={
+          <div className="flex items-center gap-3">
+            <Button size="sm" variant="outline" disabled={rescore.isPending || !data.upcoming.length} onClick={() => rescore.mutate()}>
+              {rescore.isPending ? "Scoring" : "Score again from today's history"}
+            </Button>
+            {rescore.data && <span className="text-xs text-muted-foreground">Scored {rescore.data.rescored} ads again.</span>}
+            {rescore.error && <span className="text-xs text-destructive">{(rescore.error as Error).message}</span>}
+          </div>
+        }
+      >
+        {!data.upcoming.length ? (
+          <p className="text-sm text-muted-foreground">No ads waiting to launch.</p>
+        ) : (
+          <ul className="flex flex-col divide-y">
+            {data.upcoming.map((c) => (
+              <li key={c.id} className="flex flex-col gap-1 py-2.5 text-sm sm:flex-row sm:gap-4">
+                <div className="w-40 shrink-0">
+                  <ScoreBadge score={c.score} confidence={c.confidence} />
+                  {!c.saved && <p className="mt-1 text-[11px] text-muted-foreground">Not saved yet</p>}
+                </div>
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <p className="truncate font-mono text-xs" title={c.concept_id}>
+                    {c.concept_id}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {[c.angle, c.angle_type?.replace(/_/g, " "), c.format.replace(/_/g, " "), `${c.hook_type.replace(/_/g, " ")} hook`]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    {c.adset_status ? ` · ${STATUS_LABEL[c.adset_status] ?? c.adset_status}` : ""}
+                    {c.launch_date ? ` · launches ${c.launch_date}` : ""}
+                  </p>
+                  <ul className="mt-0.5 list-disc pl-4 text-xs">
+                    {c.reasons.map((r) => (
+                      <li key={r.text} className={r.kind === "recent_kill" ? "text-status-critical" : ""}>
+                        {r.text}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsCard>
+
+      <SettingsCard title="What wins here" description="Win rate on finished tests. The smoothed rate is what the score uses: small samples stay close to the account average.">
+        {!data.features.length ? (
+          <p className="text-sm text-muted-foreground">No finished tests yet.</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <SegmentedToggle value={active} onChange={(v) => setKind(v as typeof kind)} options={kinds.map((k) => ({ value: k, label: KIND_LABEL[k] }))} />
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{KIND_LABEL[active].replace(/s$/, "")}</TableHead>
+                  <TableHead className="text-right">Tests</TableHead>
+                  <TableHead className="text-right">Winners</TableHead>
+                  <TableHead className="text-right">Win rate</TableHead>
+                  <TableHead className="text-right">Smoothed</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {features.map((f) => (
+                  <TableRow key={f.key} className={f.tests < 3 ? "text-muted-foreground" : ""}>
+                    <TableCell className="font-medium">{f.label}</TableCell>
+                    <TableCell className="text-right">{f.tests}</TableCell>
+                    <TableCell className="text-right">{f.wins}</TableCell>
+                    <TableCell className="text-right">{pct(f.rate)}</TableCell>
+                    <TableCell className={cn("text-right", f.smoothed > data.base_rate ? "text-status-good" : f.smoothed < data.base_rate ? "text-status-critical" : "")}>
+                      {pct(f.smoothed)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </SettingsCard>
+
+      <SettingsCard
+        title="How good is the score?"
+        description="Ads that were scored before launch and have finished since: how often each score band won. If the score works, the higher bands win more often."
+      >
+        {!scoredDone ? (
+          <p className="text-sm text-muted-foreground">No scored ads have finished yet. This fills in as scored ads get a winner or killed result.</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Score</TableHead>
+                <TableHead className="text-right">Finished ads</TableHead>
+                <TableHead className="text-right">Winners</TableHead>
+                <TableHead className="text-right">Win rate</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.bands.map((b) => (
+                <TableRow key={b.label} className={b.tests < 5 ? "text-muted-foreground" : ""}>
+                  <TableCell className="font-medium">{b.label}</TableCell>
+                  <TableCell className="text-right">{b.tests}</TableCell>
+                  <TableCell className="text-right">{b.winners}</TableCell>
+                  <TableCell className="text-right">{pct(b.rate)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </SettingsCard>
     </div>
   );
 }
@@ -961,6 +1154,7 @@ export function CreativeTestingClient({ clientId }: { clientId: string }) {
       {isLoading && <Skeleton className="h-48 w-full" />}
       {error && <p className="text-sm text-destructive">{(error as Error).message}</p>}
       {data && tab === "tests" && <TestsTab data={data} />}
+      {tab === "scoring" && <ScoringTab clientId={clientId} />}
       {tab === "own" && <OwnCampaignsTab clientId={clientId} />}
       {data && tab === "angles" && <AnglesTab data={data} />}
       {data && tab === "elements" && <ElementsTab data={data} />}

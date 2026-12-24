@@ -10,8 +10,7 @@ import { getSlackConfig } from '../slackUpdates'
 import { judge, linkCtr, median, type Decision } from './decisions'
 import { testTargetCpa } from './funding'
 import { buildContext, metaGraph } from './metaBuilder'
-import { winnerAdsetName } from './naming'
-import { ensureScaleCampaign, ensureWinnerAdset, pauseInMeta } from './results'
+import { abandonWinnerAdset, createWinnerAdset, ensureScaleCampaign, MIN_SPEND_DAYS, pauseInMeta } from './results'
 
 // Your own test campaigns (2026-12-23, Jayden). Campaigns built by hand in
 // Ads Manager, with the spend picked by hand, judged every morning with the
@@ -23,7 +22,7 @@ import { ensureScaleCampaign, ensureWinnerAdset, pauseInMeta } from './results'
 //
 // Kado never changes these campaigns by itself. New results go to the team
 // channel in one post: winners get Graduate (the same post, so likes and
-// comments carry over, goes into this week's WIN_ ad set in the client's
+// comments carry over, goes into its own WIN_ ad set in the client's
 // SCALE_COLD campaign, made with the first winner; the test ad is paused),
 // kills and unread ads get Turn off. The rulebook leaves these campaigns out
 // like TEST_ ones, so they never get scale or kill cards.
@@ -281,8 +280,8 @@ export function ownResultBlocks(clientName: string, rows: OwnRow[], scaleName: s
     blocks.push({
       type: 'context',
       elements: [{ type: 'mrkdwn', text: scaleName
-        ? `Graduate copies the same post (likes and comments come along) into this week's WIN_ ad set in \`${esc(scaleName)}\` and pauses the test ad.`
-        : 'Graduate makes the SCALE campaign with the first winner, then copies each winner (same post, likes and comments come along) into this week\'s WIN_ ad set and pauses the test ad.' }],
+        ? `Graduate copies the same post (likes and comments come along) into its own WIN_ ad set in \`${esc(scaleName)}\` (with a minimum spend for its first week) and pauses the test ad.`
+        : 'Graduate makes the SCALE campaign with the first winner, then gives each winner its own WIN_ ad set (same post, likes and comments come along, with a minimum spend for its first week) and pauses the test ad.' }],
     })
   }
   if (kills.length) {
@@ -376,7 +375,7 @@ async function metaToken(clientId: string): Promise<string> {
   return t
 }
 
-/** Graduate: same creative (same post) into this week's WIN_ ad set in SCALE_COLD, made with the first winner. Pauses the test ad. */
+/** Graduate: same creative (same post) into its own WIN_ ad set in SCALE_COLD, made with the first winner. Pauses the test ad. */
 export async function graduateOwn(id: string, slackUserId: string): Promise<OwnActionResult> {
   const claim = await db.query<{ client_id: string; meta_ad_id: string; ad_name: string | null }>(
     `UPDATE own_test_ads SET graduated_at = NOW(), graduated_by = $2
@@ -398,10 +397,13 @@ export async function graduateOwn(id: string, slackUserId: string): Promise<OwnA
     const daily = Number(src?.adset?.daily_budget ?? src?.campaign?.daily_budget ?? 0) / 100
     const today = etToday()
     const campaignId = await ensureScaleCampaign(w.client_id, ctx, daily > 0 ? daily : 20)
-    const adsetName = winnerAdsetName('COLD', today)
-    const adsetId = await ensureWinnerAdset(w.client_id, ctx, campaignId, adsetName, 'COLD', today)
+    const set = await createWinnerAdset(w.client_id, ctx, campaignId, w.ad_name ?? `graduated_${w.meta_ad_id}`, 'COLD', today)
+    const adsetName = set.name
     const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {
-      name: w.ad_name ?? `graduated_${w.meta_ad_id}`, adset_id: adsetId, creative: { creative_id: creativeId }, status: 'ACTIVE',
+      name: w.ad_name ?? `graduated_${w.meta_ad_id}`, adset_id: set.metaAdsetId, creative: { creative_id: creativeId }, status: 'ACTIVE',
+    }).catch(async (e) => {
+      await abandonWinnerAdset(ctx, set).catch(() => undefined)
+      throw e
     })
     await db.query(`UPDATE own_test_ads SET scale_ad_id = $2, graduated_to = $3 WHERE id = $1`, [id, String(ad.id), adsetName])
     const paused = await pauseInMeta(ctx, w.meta_ad_id)
@@ -410,7 +412,7 @@ export async function graduateOwn(id: string, slackUserId: string): Promise<OwnA
     const tagNote = (src?.creative?.url_tags ?? '') !== ctx.urlTags ? " Note: this ad's link tags aren't Kado's standard ones, so Kado may miss some of its sales." : ''
     return {
       ok: true,
-      line: `:mortar_board: ${label} graduated by <@${slackUserId}> into \`${adsetName}\` (SCALE campaign). Same post.${paused ? ' Test ad paused.' : ' Pause the test ad in Ads Manager: Kado couldn\'t.'}${tagNote}`,
+      line: `:mortar_board: ${label} graduated by <@${slackUserId}> into its own ad set \`${adsetName}\` (SCALE campaign)${set.minSpend ? `, $${set.minSpend.toFixed(2)}/day minimum for ${MIN_SPEND_DAYS} days` : ''}. Same post.${paused ? ' Test ad paused.' : ' Pause the test ad in Ads Manager: Kado couldn\'t.'}${tagNote}`,
     }
   } catch (e) {
     await undo()

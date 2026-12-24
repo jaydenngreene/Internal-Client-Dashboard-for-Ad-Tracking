@@ -6,7 +6,7 @@ import { SLACK_COLORS } from '../slackPost'
 import { getSlackConfig } from '../slackUpdates'
 import { nextAngleStatus, TEST_DAYS } from './decisions'
 import { BuildContext, buildContext, cleanLandingUrl, MetaError, metaGraph, verifyAd } from './metaBuilder'
-import { scaleCampaignName, winnerAdsetName } from './naming'
+import { namePart, scaleCampaignName } from './naming'
 import { getPlan, getSettings, judgeAll, listConcepts, testingContext } from './store'
 import { CONVERSION_WORD } from './businessType'
 import { postLateSales, type LateSale } from '../ctrev'
@@ -28,7 +28,7 @@ import { scaleBidFor, winnerAdsetCap, type ScaleBid } from './scaleBidding'
 // statuses (untested/testing/proven/retired) follow from the finished weeks.
 //
 // Graduate: the winner's own creative (same post, so likes and comments carry
-// over) goes into this week's WIN_ ad set in the SCALE_ campaign (CBO), and
+// over) goes into its own WIN_ ad set in the SCALE_ campaign (CBO), and
 // the test ad is paused. Kado only pauses or adds ads inside the TEST_ and
 // SCALE_ campaigns it made; it never touches the client's other campaigns.
 
@@ -257,7 +257,7 @@ export function winnerBlocks(w: WinnerRow): unknown[] {
     type: 'context',
     elements: [{ type: 'mrkdwn', text: w.home_adset
       ? `Graduate adds this ad (same post) to \`${esc(w.home_adset)}\`, where the original runs, and pauses the test ad.`
-      : "Graduate moves this ad (same post, so its likes and comments come along) into this week's WIN_ ad set in the SCALE_ campaign and pauses the test ad." }],
+      : "Graduate moves this ad (same post, so its likes and comments come along) into its own WIN_ ad set in the SCALE_ campaign, with a minimum spend for its first week, and pauses the test ad." }],
   })
   blocks.push({
     type: 'actions',
@@ -364,21 +364,86 @@ export function winnerAdsetParams(ctx: BuildContext, name: string, campaignId: s
   }
 }
 
-/** This week's WIN_ ad set in the SCALE campaign: reuse it, or make it. Returns its Meta id. */
-export async function ensureWinnerAdset(clientId: string, ctx: BuildContext, campaignId: string, adsetName: string, audience: string, today: string): Promise<string> {
+/** Share of the SCALE campaign budget a new winner's ad set gets as its minimum daily spend, for its first week. */
+export const NEW_WINNER_MIN_SHARE = 0.2
+/** All new winners' minimums together stay under this share of the campaign budget. */
+export const MIN_SHARE_TOTAL_CAP = 0.6
+export const MIN_SPEND_DAYS = 7
+
+/** Pure: the minimum daily spend (dollars) for a new winner's ad set, or null when there's no room. */
+export function newWinnerMinSpend(campaignDaily: number | null, activeMinimums: number): number | null {
+  if (!campaignDaily || campaignDaily <= 0) return null
+  const want = Math.round(campaignDaily * NEW_WINNER_MIN_SHARE * 100) / 100
+  const room = Math.round((campaignDaily * MIN_SHARE_TOTAL_CAP - activeMinimums) * 100) / 100
+  const min = Math.min(want, room)
+  return min >= 1 ? min : null
+}
+
+/** One ad set per winner (2026-12-23): WIN_COLD_261223_<ad>, unique per client. */
+export function winnerAdsetLabel(audience: string, date: string, label: string): string {
+  const [y, m, d] = date.split('-')
+  const part = namePart(label).slice(0, 80).replace(/_+$/, '') || 'Winner'
+  return `WIN_${audience}_${y.slice(2)}${m}${d}_${part}`
+}
+
+export interface WinnerAdset {
+  id: string
+  metaAdsetId: string
+  name: string
+  minSpend: number | null
+}
+
+/**
+ * A new WIN_ ad set for one winner in the SCALE campaign (CBO), with the
+ * cost cap when the campaign is on one, and a minimum daily spend for its
+ * first 7 days so it gets a real test next to the proven ad sets. Kado's
+ * SCALE check (scaleCheck.ts) takes the minimum off on day 7.
+ */
+export async function createWinnerAdset(clientId: string, ctx: BuildContext, campaignId: string, label: string, audience: string, today: string): Promise<WinnerAdset> {
+  const base = winnerAdsetLabel(audience, today, label)
+  let name = base
+  for (let i = 2; ; i++) {
+    const { rowCount } = await db.query(
+      `INSERT INTO creative_adsets (client_id, kind, name, audience, launch_date, status, meta_campaign_id)
+       VALUES ($1, 'winner', $2, $3, $4, 'building', $5) ON CONFLICT (client_id, name) DO NOTHING`,
+      [clientId, name, audience, today, campaignId]
+    )
+    if (rowCount) break
+    if (i > 20) throw new Error('too many winner ad sets with this name today')
+    name = `${base}_${i}`
+  }
+  const { rows: ar } = await db.query<{ id: string }>(`SELECT id FROM creative_adsets WHERE client_id = $1 AND name = $2`, [clientId, name])
+  const id = ar[0].id
+  // The minimum comes from the campaign budget (Meta's own number).
+  const camp = await metaGraph('GET', campaignId, ctx.token, { fields: 'daily_budget' }).catch(() => null)
+  const daily = camp?.daily_budget ? Number(camp.daily_budget) / 100 : null
+  const { rows: mr } = await db.query<{ total: string | null }>(
+    `SELECT SUM(min_spend) AS total FROM creative_adsets
+     WHERE client_id = $1 AND kind = 'winner' AND status = 'live' AND meta_campaign_id = $2 AND min_spend IS NOT NULL AND min_spend_removed_at IS NULL`,
+    [clientId, campaignId]
+  )
+  const minSpend = newWinnerMinSpend(daily, Number(mr[0]?.total ?? 0))
+  const params = winnerAdsetParams(ctx, name, campaignId, await winnerAdsetCap(clientId))
+  let made: Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+  try {
+    made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, minSpend ? { ...params, daily_min_spend_target: Math.round(minSpend * 100) } : params)
+  } catch (e) {
+    await db.query(`DELETE FROM creative_adsets WHERE id = $1 AND meta_adset_id IS NULL`, [id])
+    throw e
+  }
   await db.query(
-    `INSERT INTO creative_adsets (client_id, kind, name, audience, launch_date, status, meta_campaign_id)
-     VALUES ($1, 'winner', $2, $3, $4, 'building', $5) ON CONFLICT (client_id, name) DO NOTHING`,
-    [clientId, adsetName, audience, today, campaignId]
+    `UPDATE creative_adsets SET meta_adset_id = $2, status = 'live', built_at = NOW(), daily_budget = NULL,
+       min_spend = $3, min_spend_until = CASE WHEN $3::numeric IS NULL THEN NULL ELSE $4::date + $5::int END
+     WHERE id = $1`,
+    [id, String(made.id), minSpend, today, MIN_SPEND_DAYS]
   )
-  const { rows: ar } = await db.query<{ id: string; meta_adset_id: string | null }>(
-    `SELECT id, meta_adset_id FROM creative_adsets WHERE client_id = $1 AND name = $2`,
-    [clientId, adsetName]
-  )
-  if (ar[0].meta_adset_id) return ar[0].meta_adset_id
-  const made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, winnerAdsetParams(ctx, adsetName, campaignId, await winnerAdsetCap(clientId)))
-  await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, status = 'live', built_at = NOW() WHERE id = $1`, [ar[0].id, String(made.id)])
-  return String(made.id)
+  return { id, metaAdsetId: String(made.id), name, minSpend }
+}
+
+/** A winner ad set whose ad couldn't be made: pause it and mark it ended, so nothing empty is left live. */
+export async function abandonWinnerAdset(ctx: BuildContext, a: WinnerAdset): Promise<void> {
+  await pauseInMeta(ctx, a.metaAdsetId)
+  await db.query(`UPDATE creative_adsets SET status = 'ended' WHERE id = $1`, [a.id])
 }
 
 /** Move a winner into SCALE (same creative and post) and pause the test ad. */
@@ -421,13 +486,16 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
       return { ok: true, summary: `:mortar_board: *Graduated* by <@${slackUserId}> into \`${esc(original.name)}\`, next to the original. Same post, tracking checked. Test ad paused.` }
     }
     const campaignId = await ensureScaleCampaign(w.client_id, ctx, Number(w.daily_budget ?? 0) || 20)
-    const adsetName = winnerAdsetName(w.audience as never, today)
-
-    const metaAdsetId = await ensureWinnerAdset(w.client_id, ctx, campaignId, adsetName, w.audience, today)
+    // Its own WIN_ ad set (one winner each), with a minimum spend for its first week.
+    const set = await createWinnerAdset(w.client_id, ctx, campaignId, w.concept_id, w.audience, today)
+    const adsetName = set.name
 
     // Same creative id = same post, so engagement carries over.
     const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {
-      name: w.concept_id, adset_id: metaAdsetId, creative: { creative_id: w.meta_creative_id }, status: 'ACTIVE',
+      name: w.concept_id, adset_id: set.metaAdsetId, creative: { creative_id: w.meta_creative_id }, status: 'ACTIVE',
+    }).catch(async (e) => {
+      await abandonWinnerAdset(ctx, set).catch(() => undefined)
+      throw e
     })
     const problems = await verifyAd(ctx, String(ad.id), cleanLandingUrl(w.landing_url))
     if (problems.length) {
@@ -438,7 +506,7 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
     if (await pauseInMeta(ctx, w.meta_ad_id)) await db.query(`UPDATE creative_concepts SET paused_at = NOW() WHERE id = $1`, [conceptUuid])
     return {
       ok: true,
-      summary: `:mortar_board: *Graduated* by <@${slackUserId}> into \`${adsetName}\` (SCALE campaign). Same post, tracking checked. Test ad paused.`,
+      summary: `:mortar_board: *Graduated* by <@${slackUserId}> into its own ad set \`${adsetName}\` (SCALE campaign)${set.minSpend ? `, with a $${set.minSpend.toFixed(2)}/day minimum for its first ${MIN_SPEND_DAYS} days` : ''}. Same post, tracking checked. Test ad paused.`,
     }
   } catch (e) {
     await undo()

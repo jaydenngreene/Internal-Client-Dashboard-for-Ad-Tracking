@@ -80,6 +80,12 @@ export const SOP_INFO: Record<string, { title: string; what: string; when: strin
     what: 'If this, then that rules for when to kill, watch, scale or fix, so no decision is made on gut feel.',
     when: 'On the daily check of every account, whenever a Kado alert lands in #gcg-<brand>, and before any budget change.',
   },
+  Creative_Testing_and_Scaling_SOP: {
+    order: 9.5,
+    title: 'Creative Testing and Scaling',
+    what: "How we test new ads and scale winners: your own test campaigns and Kado's TEST_ campaigns, how Kado judges each ad every morning, the Graduate and Turn off buttons, the SCALE campaign (CBO, cost cap once a client is ready), and how the target CPA is set (10% profit default).",
+    when: 'Before building any test campaign, when the morning results post lands in #gcg-<brand>, and before graduating a winner or changing a SCALE campaign.',
+  },
   Funnel_Bottleneck_Diagnosis_SOP: {
     order: 10,
     title: 'Funnel Bottleneck Diagnosis',

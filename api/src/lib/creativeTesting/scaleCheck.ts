@@ -18,7 +18,7 @@ import { MIN_SPEND_DAYS } from './results'
 //   day 7: the minimum spend comes off, and the new winner is kept or offered
 //          a Turn off button
 //   more live ad sets than the budget carries (SCALE budget / target CPA,
-//          between 2 and 5): a Turn off button for the weakest older one
+//          between 2 and 10): a Turn off button for the weakest older one
 // Kado never turns anything off by itself.
 
 export const SCL_PREFIX = 'scl'
@@ -27,7 +27,8 @@ const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const money = (n: number) => `$${n.toFixed(2)}`
 
 export const MIN_LIVE = 2
-export const MAX_LIVE = 5
+// Raised from 5 to 10 (2026-12-23, Jayden): the budget decides; past 10, start a second SCALE campaign.
+export const MAX_LIVE = 10
 export const CHECK_DAY = 4
 /** A new winner under this share of the campaign's spend is "starved". */
 export const STARVED_SHARE = 0.1

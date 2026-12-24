@@ -86,10 +86,14 @@ export function targetDrift(now: Pick<RulebookTarget, 'source' | 'roas'>, then: 
 }
 
 /** Pure (decision F): account totals with TEST_ campaigns taken out. */
-export function withoutTestCampaigns(all: AccountDecisionTotals, campaigns: Pick<AdDecisionRow, 'name' | 'campaignName' | 'spend' | 'kadoPurchases' | 'kadoRevenue' | 'metaPurchases' | 'metaRevenue'>[]): AccountDecisionTotals {
+export function withoutTestCampaigns(
+  all: AccountDecisionTotals,
+  campaigns: (Pick<AdDecisionRow, 'name' | 'campaignName' | 'spend' | 'kadoPurchases' | 'kadoRevenue' | 'metaPurchases' | 'metaRevenue'> & { id?: string })[],
+  ownTestIds: Set<string> = new Set()
+): AccountDecisionTotals {
   const out = { ...all }
   for (const c of campaigns) {
-    if (!isTestCampaign(c.campaignName ?? c.name)) continue
+    if (!isTestCampaign(c.campaignName ?? c.name) && !(c.id && ownTestIds.has(c.id))) continue
     out.spend -= c.spend
     out.kadoPurchases -= c.kadoPurchases
     out.kadoRevenue -= c.kadoRevenue
@@ -106,12 +110,14 @@ export function withoutTestCampaigns(all: AccountDecisionTotals, campaigns: Pick
 
 /** lib/metrics account totals, TEST_ campaigns left out (target and tracking check). */
 export async function decisionTotalsWithoutTests(clientId: string, w: DateWindow): Promise<AccountDecisionTotals> {
-  const [all, campaigns] = await Promise.all([
+  const [all, campaigns, ownTests] = await Promise.all([
     getAccountDecisionTotals(clientId, w),
     // live: null = no Meta call; only the numbers are needed here.
     getAdDecisionStats(clientId, w, 'campaign', { live: null }),
+    // Imported when called: ownTests pulls in Slack and Meta helpers.
+    import('../creativeTesting/ownTests').then((m) => m.ownTestCampaignIds(clientId)),
   ])
-  return withoutTestCampaigns(all, campaigns)
+  return withoutTestCampaigns(all, campaigns, ownTests)
 }
 
 export interface Margins {

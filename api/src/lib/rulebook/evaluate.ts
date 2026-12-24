@@ -49,6 +49,8 @@ export interface BuildInput {
   budgetChanges: Map<string, BudgetChange[]>
   /** First ET day with spend per ad / ad set / campaign id, when known from further back than rows. */
   firstSpend?: Map<string, EtDate>
+  /** Campaigns the client marked as its own tests (creativeTesting/ownTests.ts): left out like TEST_ ones. */
+  ownTestCampaignIds?: Set<string>
 }
 
 export interface Entities {
@@ -143,7 +145,7 @@ export function buildEntities(i: BuildInput): Entities {
     if (r.platform !== 'facebook_ads') continue
     const campaignId = r.campaignId ?? (r.adsetId ? adsetCampaign.get(r.adsetId) ?? null : null)
     const campaignName = campaignId ? names.campaign.get(campaignId) ?? r.campaignName : r.campaignName
-    if (isTestCampaign(campaignName)) continue
+    if (isTestCampaign(campaignName) || (campaignId && i.ownTestCampaignIds?.has(campaignId))) continue
     const targets: Acc[] = []
     if (r.adId) targets.push(get('ad', r.adId, r))
     if (r.adsetId) targets.push(get('adset', r.adsetId, r))

@@ -20,6 +20,7 @@ import { CMP_VIEW, handleFeedbackView, openFeedback } from '../lib/creativeTesti
 import { slackActor } from '../lib/budgetChanges'
 import { decodeLL, handleLL, LL_PREFIX, updatedCard } from '../lib/learningLimited'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
+import { decodeOwnAction, graduateOwn, OWN_PREFIX, ownActedMessage, turnOffOwn } from '../lib/creativeTesting/ownTests'
 import { handleCtrev } from '../lib/ctrev'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
@@ -538,6 +539,26 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         })
         if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
         else if (payload.message) await respond(payload.response_url, graduatedMessage(payload.message, result.summary))
+      })
+      return reply.send()
+    }
+
+    // Your own test campaigns (lib/creativeTesting/ownTests.ts): Graduate and Turn off.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${OWN_PREFIX}:`)) {
+      const act = decodeOwnAction(payload.actions[0].action_id ?? '')
+      if (!act) return reply.send()
+      const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
+      if (!(await isApprover(userId))) {
+        await say(act.kind === 'grad' ? 'Only admins and media buyers can graduate winners.' : 'Only admins and media buyers can turn ads off.')
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await (act.kind === 'grad' ? graduateOwn(act.id, userId) : turnOffOwn(act.id, userId)).catch((err) => {
+          console.error('[own tests] button failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Try again, or do it in Ads Manager.' }
+        })
+        if (!r.ok) await say(r.message)
+        else if (payload.message) await respond(payload.response_url, ownActedMessage(payload.message, act.id, r.line))
       })
       return reply.send()
     }

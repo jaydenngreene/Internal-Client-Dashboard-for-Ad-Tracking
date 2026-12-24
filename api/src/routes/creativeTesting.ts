@@ -9,6 +9,7 @@ import { setTestingEnabled } from '../lib/creativeTesting/toggle'
 import { testingProfile } from '../lib/creativeTesting/businessType'
 import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
+import { listOwnTestCampaigns, recentCampaigns, setOwnTestCampaigns } from '../lib/creativeTesting/ownTests'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -113,6 +114,30 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       standard: standard.plan,
       volume: volume.plan,
     })
+  })
+
+  // Your own test campaigns: the picked ones, the last 30 days' campaigns to pick from, and the ads judged so far.
+  app.get<{ Params: { id: string } }>('/clients/:id/creative-testing/own-campaigns', async (req, reply) => {
+    const id = req.params.id
+    const [picked, recent, ads] = await Promise.all([
+      listOwnTestCampaigns(id),
+      recentCampaigns(id),
+      db.query(
+        `SELECT id, meta_campaign_id, meta_ad_id, ad_name, adset_name, first_spend::text AS first_spend, result, result_reason,
+                watch_since::text AS watch_since, result_at, turned_off_at, graduated_at, graduated_to
+         FROM own_test_ads WHERE client_id = $1 ORDER BY result_at DESC NULLS LAST LIMIT 200`,
+        [id]
+      ),
+    ])
+    return reply.send({ picked, recent, ads: ads.rows })
+  })
+
+  app.put<{ Params: { id: string }; Body: { campaign_ids?: unknown } }>('/clients/:id/creative-testing/own-campaigns', async (req, reply) => {
+    const ids = req.body?.campaign_ids
+    if (!Array.isArray(ids)) return reply.code(400).send({ error: 'campaign_ids: a list of Meta campaign ids' })
+    const r = await setOwnTestCampaigns(req.params.id, ids.map(String), req.userId ?? null)
+    if (!r.ok) return reply.code(422).send({ error: r.error })
+    return reply.send({ ok: true, picked: await listOwnTestCampaigns(req.params.id) })
   })
 
   app.patch<{ Params: { id: string }; Body: Record<string, unknown> }>('/clients/:id/creative-testing/settings', async (req, reply) => {

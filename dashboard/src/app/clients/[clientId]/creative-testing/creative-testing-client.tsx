@@ -6,6 +6,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getCreativeTesting,
   getCreativePlanPreview,
+  getOwnTestCampaigns,
+  setOwnTestCampaigns,
   updateCreativeTestingSettings,
   CreativeTestAd,
   CreativeTestingData,
@@ -30,9 +32,10 @@ import { cn } from "@/lib/utils";
 // of it, plus the client's creative testing settings. Approve and Graduate
 // stay in Slack so there's one place to decide.
 
-type Tab = "tests" | "angles" | "elements" | "settings";
+type Tab = "tests" | "own" | "angles" | "elements" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "tests", label: "Tests" },
+  { value: "own", label: "Your campaigns" },
   { value: "angles", label: "Angles" },
   { value: "elements", label: "Design elements" },
   { value: "settings", label: "Settings" },
@@ -657,6 +660,119 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
   );
 }
 
+// Your own test campaigns (2026-12-23): built by hand with your own spend,
+// judged every morning at 5:20 AM ET with the same rules. Results go to the
+// team channel with Graduate and Turn off buttons; Kado changes nothing alone.
+function OwnCampaignsTab({ clientId }: { clientId: string }) {
+  const canEdit = useCanEdit(clientId) === true;
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["own-test-campaigns", clientId],
+    queryFn: () => getOwnTestCampaigns(clientId),
+  });
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const current = useMemo(() => new Set((data?.picked ?? []).map((p) => p.meta_campaign_id)), [data]);
+  const chosen = picked ?? current;
+  const save = useMutation({
+    mutationFn: () => setOwnTestCampaigns(clientId, [...chosen]),
+    onSuccess: () => {
+      setPicked(null);
+      qc.invalidateQueries({ queryKey: ["own-test-campaigns", clientId] });
+    },
+  });
+  if (isLoading) return <Skeleton className="h-48 w-full" />;
+  if (error) return <p className="text-sm text-destructive">{(error as Error).message}</p>;
+  if (!data) return null;
+  const names = new Map<string, string>([
+    ...data.picked.map((p) => [p.meta_campaign_id, p.name ?? p.meta_campaign_id] as [string, string]),
+    ...data.recent.map((c) => [c.id, c.name ?? c.id] as [string, string]),
+  ]);
+  const options = [
+    ...data.recent,
+    ...data.picked.filter((p) => !data.recent.some((c) => c.id === p.meta_campaign_id)).map((p) => ({ id: p.meta_campaign_id, name: p.name, spend: 0, last: "" })),
+  ];
+  const changed = picked !== null && (picked.size !== current.size || [...picked].some((i) => !current.has(i)));
+  const label = (r: string | null, off: string | null, grad: string | null) =>
+    grad ? "Graduated" : off ? "Turned off" : r === "winner" ? "Winner" : r === "killed" ? "Loser" : r === "unread" ? "Unread" : r === "watch" ? "Watch" : "Testing";
+  return (
+    <div className="flex flex-col gap-4">
+      <SettingsCard
+        title="Your test campaigns"
+        description="Campaigns you built yourself, with the spend you picked. Kado judges their ads every morning with the same test rules and posts winners (Graduate) and losers (Turn off) in the team channel. It never changes these campaigns unless someone clicks."
+        footer={
+          canEdit ? (
+            <div className="flex items-center gap-3">
+              <Button size="sm" disabled={!changed || save.isPending} onClick={() => save.mutate()}>
+                {save.isPending ? "Saving" : "Save"}
+              </Button>
+              {save.error && <span className="text-xs text-destructive">{(save.error as Error).message}</span>}
+            </div>
+          ) : undefined
+        }
+      >
+        {options.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No Meta campaigns with spend in the last 30 days.</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {options.map((c) => (
+              <label key={c.id} className="flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={chosen.has(c.id)}
+                  onChange={(e) => {
+                    const next = new Set(chosen);
+                    if (e.target.checked) next.add(c.id);
+                    else next.delete(c.id);
+                    setPicked(next);
+                  }}
+                />
+                <span className="font-medium">{c.name ?? c.id}</span>
+                {c.last && (
+                  <span className="text-xs text-muted-foreground">
+                    {formatCurrency(c.spend)} in 30 days · last spend {c.last}
+                  </span>
+                )}
+              </label>
+            ))}
+          </div>
+        )}
+      </SettingsCard>
+      <Card className="px-0 py-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Ad</TableHead>
+              <TableHead>Campaign</TableHead>
+              <TableHead>Result</TableHead>
+              <TableHead>Why</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.ads.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={4} className="text-center text-sm text-muted-foreground">
+                  No results yet. An ad gets a result once it has spent about 2x the target CPA (or 7 days pass).
+                </TableCell>
+              </TableRow>
+            )}
+            {data.ads.map((a) => (
+              <TableRow key={a.id}>
+                <TableCell className="font-medium">{a.ad_name ?? a.meta_ad_id}</TableCell>
+                <TableCell className="text-xs text-muted-foreground">{names.get(a.meta_campaign_id) ?? a.meta_campaign_id}</TableCell>
+                <TableCell>
+                  <Badge variant="outline">{label(a.result, a.turned_off_at, a.graduated_at)}</Badge>
+                </TableCell>
+                <TableCell className="max-w-md text-xs text-muted-foreground">{a.graduated_to ? `Into ${a.graduated_to}. ` : ""}{a.result_reason}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 export function CreativeTestingClient({ clientId }: { clientId: string }) {
   const [tab, setTab] = useState<Tab>("tests");
   const { data, isLoading, error } = useQuery({
@@ -702,6 +818,7 @@ export function CreativeTestingClient({ clientId }: { clientId: string }) {
       {isLoading && <Skeleton className="h-48 w-full" />}
       {error && <p className="text-sm text-destructive">{(error as Error).message}</p>}
       {data && tab === "tests" && <TestsTab data={data} />}
+      {tab === "own" && <OwnCampaignsTab clientId={clientId} />}
       {data && tab === "angles" && <AnglesTab data={data} />}
       {data && tab === "elements" && <ElementsTab data={data} />}
       {data && tab === "settings" && <SettingsTab key={JSON.stringify([data.settings, data.defaults])} clientId={clientId} data={data} />}

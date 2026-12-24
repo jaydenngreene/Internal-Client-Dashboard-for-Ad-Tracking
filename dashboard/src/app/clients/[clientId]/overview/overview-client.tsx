@@ -34,6 +34,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ClientKicker } from "@/components/client-kicker";
+import { PerformanceFlagsCard } from "@/components/performance-flags-card";
 import { cn } from "@/lib/utils";
 import { breakEvenStatus } from "@/lib/break-even";
 import type { OverviewReport } from "@/lib/api";
@@ -861,6 +862,9 @@ export function OverviewClient({ clientId }: { clientId: string }) {
             aov={data.sales > 0 ? data.revenue / data.sales : null}
             cost={data.cost}
           />
+
+          {/* Performance spike flags (api lib/spikeFlags.ts): only shows when something flagged. */}
+          <PerformanceFlagsCard clientId={clientId} />
 
           <BudgetPacingCard clientId={clientId} />
 

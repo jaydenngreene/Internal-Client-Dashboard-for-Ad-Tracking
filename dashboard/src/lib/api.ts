@@ -596,6 +596,30 @@ export function getProducts(clientId: string, range?: DateRange): Promise<Produc
   return apiRequest(`${API_URL}/clients/${clientId}/products${rangeQuery(range)}`).then((r) => jsonOrThrow(r));
 }
 
+// Performance spike flags (api lib/spikeFlags.ts): CPA up, ROAS down or CPM
+// up far outside the client's own last 14 days. Read only, from stored data.
+export interface PerformanceFlag {
+  metric: "sales" | "cpa" | "roas" | "cpm";
+  kind: "spike" | "pattern";
+  windowLabel: string;
+  current: number;
+  normal: number;
+  changePct: number;
+  driver: "cpm" | "ctr" | "cvr" | "aov" | null;
+  trackingSuspect: boolean;
+  headline: string;
+  line: string;
+}
+
+export interface PerformanceFlagsReport {
+  asOf: string | null;
+  flags: PerformanceFlag[];
+}
+
+export function getPerformanceFlags(clientId: string): Promise<PerformanceFlagsReport> {
+  return fetchJson<PerformanceFlagsReport>(`/clients/${clientId}/reports/performance-flags`);
+}
+
 export interface BudgetPacingReport {
   month: string;
   daysInMonth: number;

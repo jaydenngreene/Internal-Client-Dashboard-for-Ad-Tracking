@@ -23,10 +23,12 @@ describe('winner ad sets', () => {
 })
 
 describe('SCALE check', () => {
-  it('the budget carries budget / target CPA ad sets, between 2 and 5', () => {
+  it('the budget carries budget / target CPA ad sets, between 2 and 10', () => {
     expect(liveLimit(100, 30)).toBe(3)
     expect(liveLimit(20, 30)).toBe(2)
-    expect(liveLimit(400, 30)).toBe(5)
+    expect(liveLimit(400, 30)).toBe(10)
+    expect(liveLimit(300, 30)).toBe(10)
+    expect(liveLimit(150, 30)).toBe(5)
   })
 
   it('weakest older: highest 7-day CPA, no sales with spend is worst, new ones left out', () => {

@@ -88,6 +88,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/reports/calls': 'client',
   '/clients/:id/reports/cohorts': 'client',
   '/clients/:id/reports/budget-pacing': 'client',
+  '/clients/:id/reports/performance-flags': 'client',
   '/clients/:id/reports/email-sms': 'client',
   '/clients/:id/reports/forecast': 'client',
   '/clients/:id/reports/mmm': 'client',

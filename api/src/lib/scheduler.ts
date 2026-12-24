@@ -40,6 +40,7 @@ import { runBreakouts } from './breakout'
 import { runFunnelAlerts } from './funnel'
 import { runMetaRulesAudit } from './metaRulesAudit'
 import { runDraftSweep } from './clientDrafts/sweep'
+import { runSpikeFlags } from '../jobs/spikeFlags/run'
 
 // Records one row per job run so a failure is queryable (GET /jobs/status)
 // instead of vanishing into a console.error nobody's watching. Recording the run
@@ -83,6 +84,7 @@ export async function runAndRecord(jobName: string, fn: () => Promise<unknown>):
 //   5:05     tracking health, 5:10 anomaly detection, 5:15 creative results
 //   5:20     SOP follow-ups (pause or roll back, holds), 5:25 breakouts (fix/sop-gaps)
 //   5:30     health check (cloud), 6:00 morning brief (cloud)
+//   7:45     performance spike flags (lib/spikeFlags.ts), team channel
 //   8:00     Slack updates (one daily run); weekly and monthly report emails
 //   9:00     funnel alerts; Mondays 9:30 Meta automated rules audit (read only)
 //   11 PM / 11:30 PM / midnight: audience sync, warehouse export, recommendation outcomes
@@ -147,6 +149,10 @@ export const ET_JOBS: EtJob[] = [
 
   // Daytime posts
   { name: 'setup_checklist_team', cron: '30 7 * * 1-5', run: runTeamChecklists, note: 'after the 6 AM brief' },
+  // Performance spike flags (lib/spikeFlags.ts): CPA, ROAS, CPM vs the client's
+  // own 14 days. After the 4 AM ad costs and 4:45 rulebook, before 8 AM Slack
+  // updates so the weekly cpm_jump skips a CPM move that already posted.
+  { name: 'spike_flags', cron: '45 7 * * *', run: () => runSpikeFlags() },
   { name: 'slack_updates', cron: '0 8 * * *', run: runSlackUpdates },
   { name: 'weekly_report_email', cron: '0 8 * * 1', run: sendWeeklyReports },
   { name: 'monthly_report_email', cron: '0 8 1 * *', run: sendMonthlyReports },

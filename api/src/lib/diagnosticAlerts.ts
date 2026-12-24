@@ -4,6 +4,7 @@ import { addDays, normPlatform, todayIn } from './recommendations/performance'
 import { BusinessType, CONVERSION_WORD, ConversionEvent, TestingProfile, testingProfile } from './creativeTesting/businessType'
 import { getSlackConfig } from './slackUpdates'
 import { postColored, SLACK_COLORS } from './slackPost'
+import { cpmFlagPostedSince } from './spikeFlags'
 
 // Diagnostic alerts + warm campaign monitor (2026-12-11, Jayden). Checked
 // daily at 8am client time with the other team alerts (jobs/slackUpdates),
@@ -532,6 +533,9 @@ export async function sendDiagnosticAlertsFor(
   const week = mondayOf(today)
   const fresh: DiagIssue[] = []
   for (const i of evaluateDiagnostics(data.rows, data.status, today, data.profile)) {
+    // The daily performance flags (lib/spikeFlags.ts, 7:45 AM ET) already
+    // posted a CPM flag for the Meta account this week: don't post it twice.
+    if (i.rule === 'cpm_jump' && i.key === 'account:facebook' && (await cpmFlagPostedSince(client.id, week))) continue
     if (await claim(client.id, `diag:${i.rule}:${i.key}`, week, `${i.title}. ${i.detail}`)) fresh.push(i)
   }
   if (fresh.length === 0) return 0

@@ -2923,6 +2923,24 @@ export function setOwnTestCampaigns(clientId: string, campaignIds: string[]): Pr
   return sendJson(`/clients/${clientId}/creative-testing/own-campaigns`, "PUT", { campaign_ids: campaignIds });
 }
 
+export interface WarmAudience {
+  key: string;
+  name: string;
+  description: string;
+  metaId: string | null;
+  skip: string | null;
+  made?: boolean;
+  error?: string | null;
+}
+
+export function getWarmAudiences(clientId: string): Promise<{ audiences: WarmAudience[] }> {
+  return fetchJson<{ audiences: WarmAudience[] }>(`/clients/${clientId}/creative-testing/warm-audiences`);
+}
+
+export function createWarmAudiences(clientId: string): Promise<{ audiences: WarmAudience[] }> {
+  return sendJson(`/clients/${clientId}/creative-testing/warm-audiences`, "POST", {});
+}
+
 export interface CreativeToggleResult {
   enabled: boolean;
   campaigns: { id: string; ok: boolean; error?: string }[];

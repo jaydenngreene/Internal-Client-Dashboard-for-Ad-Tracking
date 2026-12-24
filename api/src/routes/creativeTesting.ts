@@ -11,6 +11,7 @@ import { DAYS_PER_MONTH } from '../lib/creativeTesting/plan'
 import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
 import { costCapStatus, SCALE_BID_STRATEGIES } from '../lib/creativeTesting/scaleBidding'
 import { listOwnTestCampaigns, recentCampaigns, setOwnTestCampaigns } from '../lib/creativeTesting/ownTests'
+import { createWarmAudiences, warmAudienceStatus } from '../lib/creativeTesting/warmAudiences'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -140,6 +141,23 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const r = await setOwnTestCampaigns(req.params.id, ids.map(String), req.userId ?? null)
     if (!r.ok) return reply.code(422).send({ error: r.error })
     return reply.send({ ok: true, picked: await listOwnTestCampaigns(req.params.id) })
+  })
+
+  // Warm audiences (lib/creativeTesting/warmAudiences.ts): GET reads Meta, POST makes the missing ones.
+  app.get<{ Params: { id: string } }>('/clients/:id/creative-testing/warm-audiences', async (req, reply) => {
+    try {
+      return reply.send({ audiences: await warmAudienceStatus(req.params.id) })
+    } catch (e) {
+      return reply.code(422).send({ error: (e as Error).message })
+    }
+  })
+
+  app.post<{ Params: { id: string } }>('/clients/:id/creative-testing/warm-audiences', async (req, reply) => {
+    try {
+      return reply.send({ audiences: await createWarmAudiences(req.params.id) })
+    } catch (e) {
+      return reply.code(422).send({ error: (e as Error).message })
+    }
   })
 
   app.patch<{ Params: { id: string }; Body: Record<string, unknown> }>('/clients/:id/creative-testing/settings', async (req, reply) => {

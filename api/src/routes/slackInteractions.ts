@@ -21,6 +21,7 @@ import { slackActor } from '../lib/budgetChanges'
 import { decodeLL, handleLL, LL_PREFIX, updatedCard } from '../lib/learningLimited'
 import { decodeGraduate, GRAD_PREFIX, graduate, graduatedMessage } from '../lib/creativeTesting/results'
 import { decodeOwnAction, graduateOwn, OWN_PREFIX, ownActedMessage, turnOffOwn } from '../lib/creativeTesting/ownTests'
+import { decodeScaleAction, SCL_PREFIX, scaleActedMessage, turnOffWinnerAdset } from '../lib/creativeTesting/scaleCheck'
 import { handleCtrev } from '../lib/ctrev'
 import { ICA_ACTION, ICA_VIEW, openAnswersModal, receiveAnswers } from '../lib/ica/pipeline'
 import { isVideoAdAction, VAD_OPEN, VIDEO_VIEW, ViewState } from '../lib/videoAds/modal'
@@ -539,6 +540,26 @@ export async function slackInteractionRoutes(app: FastifyInstance) {
         })
         if (!result.ok) await respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text: result.message })
         else if (payload.message) await respond(payload.response_url, graduatedMessage(payload.message, result.summary))
+      })
+      return reply.send()
+    }
+
+    // SCALE check (lib/creativeTesting/scaleCheck.ts): Turn off a WIN_ ad set.
+    if ((payload.actions[0].action_id ?? '').startsWith(`${SCL_PREFIX}:`)) {
+      const id = decodeScaleAction(payload.actions[0].action_id ?? '')
+      if (!id) return reply.send()
+      const say = (text: string) => respond(payload.response_url, { response_type: 'ephemeral', replace_original: false, text })
+      if (!(await isApprover(userId))) {
+        await say('Only admins and media buyers can turn ad sets off.')
+        return reply.send()
+      }
+      setImmediate(async () => {
+        const r = await turnOffWinnerAdset(id, userId).catch((err) => {
+          console.error('[scale check] turn off failed', err)
+          return { ok: false as const, message: 'Kado hit an error. Try again, or turn it off in Ads Manager.' }
+        })
+        if (!r.ok) await say(r.message)
+        else if (payload.message) await respond(payload.response_url, scaleActedMessage(payload.message, id, r.line))
       })
       return reply.send()
     }

@@ -2,6 +2,7 @@ import cron from 'node-cron'
 import { runFatigueSync } from '../jobs/adCosts/fatigue'
 import { judgeAllClients } from './creativeTesting/results'
 import { judgeOwnAllClients } from './creativeTesting/ownTests'
+import { checkScaleAllClients } from './creativeTesting/scaleCheck'
 import { runCreativeAlerts } from './creativeTesting/alerts'
 import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
@@ -130,6 +131,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'creative_results', cron: '15 5 * * *', run: judgeAllClients },
   // Your own test campaigns (ownTests.ts): same rules, buttons only.
   { name: 'own_test_results', cron: '20 5 * * *', run: judgeOwnAllClients },
+  // SCALE check (scaleCheck.ts): new winners on day 4 and 7, room in the campaign.
+  { name: 'scale_check', cron: '30 5 * * *', run: checkScaleAllClients },
   // SOP follow-ups on this morning's verdicts: the 3-days-after-a-cut "Pause
   // or roll back" card, hold cards and re-checks (lib/recFollowups.ts).
   { name: 'rec_followups', cron: '20 5 * * *', run: () => runFollowups() },

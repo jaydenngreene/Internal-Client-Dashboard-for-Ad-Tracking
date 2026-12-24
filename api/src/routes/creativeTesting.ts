@@ -12,6 +12,11 @@ import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
 import { costCapStatus, SCALE_BID_STRATEGIES } from '../lib/creativeTesting/scaleBidding'
 import { listOwnTestCampaigns, recentCampaigns, setOwnTestCampaigns } from '../lib/creativeTesting/ownTests'
 import { createWarmAudiences, warmAudienceStatus } from '../lib/creativeTesting/warmAudiences'
+import { rescoreUnlaunched, scoringView } from '../lib/creativeTesting/scoringStore'
+import { SCORING } from '../lib/creativeTesting/scoring'
+import { atLeast } from '../lib/access'
+
+const SCORING_DENIED = 'The Scoring tab is for media buyers, account leads and admins on this client.'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -72,6 +77,8 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
       image_url: c.image_url ?? null, image_url_916: c.image_url_916 ?? null, landing_url: c.landing_url,
       launch_date: c.launch_date, result: c.result, result_reason: c.result_reason ?? null, graduated_to: c.graduated_to ?? null,
       decision: c.decision, spend: c.spend, purchases: c.purchases, revenue: c.revenue, cpa: c.cpa, link_ctr: c.link_ctr, cpc: c.cpc, cpm: c.cpm,
+      score: c.score === null || c.score === undefined ? null : Number(c.score), score_confidence: c.score_confidence ?? null,
+      score_reasons: Array.isArray(c.score_reasons) ? c.score_reasons : [],
     }))
     return reply.send({
       settings: { ...settings, ...(extra[0] ?? { url_tags: null, scale_daily_budget: null, auto_pause_kills: true, scale_refresh_days: 21, scale_bid_strategy: 'lowest_cost', scale_cost_cap: null }) },
@@ -141,6 +148,22 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     const r = await setOwnTestCampaigns(req.params.id, ids.map(String), req.userId ?? null)
     if (!r.ok) return reply.code(422).send({ error: r.error })
     return reply.send({ ok: true, picked: await listOwnTestCampaigns(req.params.id) })
+  })
+
+  // Pre-launch creative score (lib/creativeTesting/scoring.ts): unlaunched ads
+  // ranked by score, the feature leaderboard and how well past scores did.
+  // Media buyers and up, GET included (Jayden, 2026-12-23): requireOwnership
+  // checks the POST (MUTATION_POLICY), the GET checks here, like adUploads.ts.
+  app.get<{ Params: { id: string } }>('/clients/:id/creative-testing/scoring', async (req, reply) => {
+    if (!atLeast(req.clientRole ?? null, 'media_buyer')) return reply.code(403).send({ error: SCORING_DENIED })
+    const view = await scoringView(req.params.id)
+    return reply.send({ ...view, constants: SCORING })
+  })
+
+  // Score every ad that hasn't launched yet again, from today's history (media buyers and up).
+  app.post<{ Params: { id: string } }>('/clients/:id/creative-testing/scoring', async (req, reply) => {
+    const rescored = await rescoreUnlaunched(req.params.id)
+    return reply.send({ ok: true, rescored, ...(await scoringView(req.params.id)), constants: SCORING })
   })
 
   // Warm audiences (lib/creativeTesting/warmAudiences.ts): GET reads Meta, POST makes the missing ones.

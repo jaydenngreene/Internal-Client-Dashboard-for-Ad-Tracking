@@ -7,6 +7,8 @@ import { getSlackConfig } from '../slackUpdates'
 import { weekCode } from './naming'
 import { rejectAdset } from './store'
 import { checkBuildSetup, gapLines, SetupGap } from './setupCheck'
+import { Reason, slackScoreLine } from './scoring'
+import { scoreAdsetsSafely } from './scoringStore'
 
 // Creative testing approvals in Slack (2026-12-11). One post per ad set in the
 // client's TEAM channel (never a client channel), with every ad's image and
@@ -38,6 +40,10 @@ export interface ApprovalAd {
   relaunch_of?: string | null
   /** Iterations: the proven ad whose image this reuses with a new hook. */
   iterates_concept_id?: string | null
+  /** Pre-launch score (scoring.ts): advice only, never blocks the approval. */
+  score?: number | null
+  score_confidence?: string | null
+  score_reasons?: Reason[] | null
 }
 export interface ApprovalAdset {
   id: string
@@ -156,12 +162,14 @@ export function approvalBlocks(a: ApprovalAdset, gaps: SetupGap[] = []): unknown
       ad.relaunch_of ? `_Relaunch of unread ad ${esc(ad.relaunch_of)}_` : null,
       ad.iterates_concept_id ? `_New hook on ${esc(ad.iterates_concept_id)}'s image_` : null,
     ].filter(Boolean)
+    const scoreLine = slackScoreLine({ score: ad.score ?? null, confidence: ad.score_confidence ?? null, reasons: ad.score_reasons ?? null })
     blocks.push({
       type: 'section',
       text: {
         type: 'mrkdwn',
         text: cut(
           `*Ad ${i + 1}: ${esc(ad.concept_id)}*\n` +
+            (scoreLine ? `_${esc(scoreLine)}_\n` : '') +
             (a.version_kind === 'catalog' ? '' : `On image: *${esc(ad.on_image_headline)}*${ad.on_image_extra?.length ? ` + ${ad.on_image_extra.map((l) => `"${esc(l)}"`).join(', ')}` : ''}\n`) +
             (ad.elements?.length ? `Testing: ${ad.elements.join(', ').replace(/_/g, ' ')}\n` : '') +
             `Primary text: ${esc(ad.primary_text)}\n` +
@@ -343,7 +351,8 @@ export async function loadApprovalAdset(adsetId: string): Promise<ApprovalAdset 
               'primary_text', c.primary_text, 'ad_headline', c.ad_headline, 'ad_description', c.ad_description,
               'landing_url', c.landing_url, 'products', c.products, 'compliance', c.compliance, 'compliance_note', c.compliance_note,
               'image_url', c.image_url, 'image_url_916', c.image_url_916, 'relaunch_of', c.relaunch_of,
-              'iterates_concept_id', c.iterates_concept_id
+              'iterates_concept_id', c.iterates_concept_id,
+              'score', c.score, 'score_confidence', c.score_confidence, 'score_reasons', c.score_reasons
             ) ORDER BY c.concept_id) FILTER (WHERE c.id IS NOT NULL), '[]') AS ads
      FROM creative_adsets s
      JOIN clients cl ON cl.id = s.client_id
@@ -364,6 +373,8 @@ export async function postApprovals(clientId: string, adsetIds: string[]): Promi
   const cfg = await getSlackConfig(clientId)
   if (!cfg.teamUrl) return { posted: 0, skipped: 'No team Slack webhook set for this client' }
   let posted = 0
+  // Ads saved before scoring existed (or whose scoring failed) get a score now.
+  await scoreAdsetsSafely(clientId, adsetIds, { onlyUnscored: true })
   for (const id of adsetIds) {
     const a = await loadApprovalAdset(id)
     if (!a || a.client_id !== clientId || a.status !== 'pending_approval') continue
@@ -441,6 +452,7 @@ export async function applyDecision(d: Decision, slackUserId: string): Promise<A
   )
   if (!res.rowCount) return { ok: false, message: 'This ad set was already decided.' }
   await db.query(`UPDATE creative_concepts SET launch_date = $2::date WHERE adset_id = $1`, [a.id, launch])
+  await scoreAdsetsSafely(a.client_id, [a.id], { onlyUnscored: true })
   const home = homeUrl(a.ads[0]?.landing_url ?? '')
   if (d.landing === 'home' && home) await db.query(`UPDATE creative_concepts SET landing_url = $2 WHERE adset_id = $1`, [a.id, home])
   const changes = [

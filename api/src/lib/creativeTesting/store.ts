@@ -13,6 +13,7 @@ import {
 import { checkAgainstLog, checkInsideAdset, closestExisting, ConceptShape, differingDimensions, formatAllowed, Presentation, PRESENTATIONS } from './uniqueness'
 import { judge, linkCtr, median, Decision } from './decisions'
 import { adsetDailyBudget, iterationAdsWanted, MAX_ITERATION_ADS, MIN_ITERATION_ADS, MIN_SLOTS, normalMaxSlots } from './plan'
+import { scoreAdsetsSafely } from './scoringStore'
 import { checkIterations, DEFAULT_ITERATE_MIN_ROAS, IterableWinner, IterationAd, listIterationsDue } from './iterate'
 
 // Creative testing data layer (2026-12-11): settings, plan math, angle bank,
@@ -806,6 +807,8 @@ export async function saveBatch(clientId: string, b: BatchInput, checked: BatchC
       )
     }
   }
+  // Pre-launch score on every new ad (advice only: a failure never stops the batch).
+  await scoreAdsetsSafely(clientId, ids)
   return { adsetIds: ids }
 }
 

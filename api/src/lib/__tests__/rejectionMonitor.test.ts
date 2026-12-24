@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   queries: [] as { sql: string; params: unknown[] }[],
   posts: [] as { url: string; m: { color: string; title?: string; body: string; blocks?: unknown[] } }[],
   slackFails: false,
+  health: new Map<string, string | null>(),
 }))
 
 vi.mock('../../db', () => ({
@@ -20,6 +21,14 @@ vi.mock('../../db', () => ({
       if (sql.includes('DELETE FROM creative_alerts')) {
         h.claimed.delete(String(params[1]))
         return { rows: [], rowCount: 1 }
+      }
+      if (sql.includes('INSERT INTO meta_account_health')) {
+        h.health.set(`${params[0]}|${params[1]}`, sql.includes('error = NULL') ? null : (params[params.length - 1] as string))
+        return { rows: [], rowCount: 1 }
+      }
+      if (sql.includes('SELECT error FROM meta_account_health')) {
+        const k = `${params[0]}|${params[1]}`
+        return { rows: h.health.has(k) ? [{ error: h.health.get(k) }] : [], rowCount: 1 }
       }
       if (sql.includes('SELECT name FROM clients')) return { rows: [{ name: 'Acme Co' }], rowCount: 1 }
       return { rows: [], rowCount: 0 }
@@ -38,7 +47,7 @@ vi.mock('../slackPost', async (orig) => ({
 
 import {
   accountAlertKey, accountPost, accountStatusText, adAlertKey, checkClientRejections, countRecentAds, feedbackReasons, fetchAccount,
-  fetchFlaggedAds, metaTime, noDash, postable, rateAlertKey, ratePost, rateLevel, rejectedAdsPost, rejectionRate, MAX_LISTED, type FlaggedAd, type Graph,
+  fetchFlaggedAds, freshReadOpts, isParamError, readFailedKey, readFailedPost, metaTime, noDash, postable, rateAlertKey, ratePost, rateLevel, rejectedAdsPost, rejectionRate, MAX_LISTED, type FlaggedAd, type Graph,
 } from '../creativeTesting/rejectionMonitor'
 import { MetaError } from '../creativeTesting/metaBuilder'
 import { SLACK_COLORS } from '../slackPost'
@@ -200,6 +209,7 @@ describe('the daily check (fake Meta, fake Slack, fake db)', () => {
     h.queries.length = 0
     h.posts.length = 0
     h.slackFails = false
+    h.health.clear()
   })
 
   const fakeMeta = (o: { status?: number; flagged?: Record<string, unknown>[]; recent?: Record<string, unknown>[] }): Graph =>
@@ -252,5 +262,121 @@ describe('the daily check (fake Meta, fake Slack, fake db)', () => {
     expect(s.errors[0]).toMatch(/Session has expired/)
     expect(h.posts).toEqual([])
     expect(JSON.stringify(h.queries)).not.toContain('fake-token')
+  })
+})
+
+describe('when Meta refuses a field or the filter', () => {
+  const flaggedRow = { id: '1', name: 'A', effective_status: 'DISAPPROVED', ad_review_feedback: { global: { X: 'y' } } }
+  const refusing = (o: { issuesInfo?: boolean; statusFilter?: boolean }, calls: Record<string, unknown>[]): Graph =>
+    async (_m, _p, _t, params = {}) => {
+      calls.push(params)
+      if (o.issuesInfo && String(params.fields).includes('issues_info')) throw new MetaError('(#100) Tried accessing nonexisting field (issues_info)', 100, false)
+      if (o.statusFilter && params.effective_status) throw new MetaError('(#100) Param effective_status must be one of ...', 100, false)
+      return { data: [flaggedRow, { id: '2', effective_status: 'ACTIVE' }] }
+    }
+
+  it('knows a permanent field or parameter error from the rest', () => {
+    expect(isParamError(new MetaError('(#100) Tried accessing nonexisting field (issues_info)', 100, false))).toBe(true)
+    expect(isParamError(new MetaError('Unknown issues_info thing', null, false))).toBe(true)
+    expect(isParamError(new MetaError('(#100) whatever', 100, true))).toBe(false)
+    expect(isParamError(new MetaError('Session has expired', 190, false))).toBe(false)
+    expect(isParamError(new Error('(#100)'))).toBe(false)
+  })
+
+  it('retries once without issues_info, and the rest of the run skips it', async () => {
+    const calls: Record<string, unknown>[] = []
+    const opts = freshReadOpts()
+    const graph = refusing({ issuesInfo: true }, calls)
+    expect((await fetchFlaggedAds(graph, 'act_1', 't', opts)).map((a) => a.id)).toEqual(['1'])
+    expect(calls.length).toBe(2)
+    expect(String(calls[1].fields)).not.toContain('issues_info')
+    expect(opts).toEqual({ noIssuesInfo: true, noStatusFilter: false })
+    calls.length = 0
+    await fetchFlaggedAds(graph, 'act_2', 't', opts)
+    expect(calls.length).toBe(1)
+  })
+
+  it('retries without the effective_status filter and filters here', async () => {
+    const calls: Record<string, unknown>[] = []
+    const opts = freshReadOpts()
+    const ads = await fetchFlaggedAds(refusing({ statusFilter: true }, calls), 'act_1', 't', opts)
+    expect(ads.map((a) => [a.id, a.status])).toEqual([['1', 'DISAPPROVED']])
+    expect(calls.length).toBe(2)
+    expect(calls[1].effective_status).toBeUndefined()
+    expect(String(calls[1].fields)).toContain('issues_info')
+    expect(opts).toEqual({ noIssuesInfo: false, noStatusFilter: true })
+  })
+
+  it('drops both when Meta refuses both, then gives up on a third refusal', async () => {
+    const calls: Record<string, unknown>[] = []
+    const opts = freshReadOpts()
+    expect((await fetchFlaggedAds(refusing({ issuesInfo: true, statusFilter: true }, calls), 'act_1', 't', opts)).length).toBe(1)
+    expect(opts).toEqual({ noIssuesInfo: true, noStatusFilter: true })
+    const always: Graph = async () => {
+      throw new MetaError('(#100) Invalid parameter', 100, false)
+    }
+    await expect(fetchFlaggedAds(always, 'act_1', 't', freshReadOpts())).rejects.toThrow(/Invalid parameter/)
+  })
+
+  it('a token error is not retried', async () => {
+    let n = 0
+    const graph: Graph = async () => {
+      n++
+      throw new MetaError('Error validating access token', 190, false)
+    }
+    await expect(fetchFlaggedAds(graph, 'act_1', 't')).rejects.toThrow()
+    expect(n).toBe(1)
+  })
+})
+
+describe("Meta can't be read 2 days in a row", () => {
+  beforeEach(() => {
+    h.claimed.clear()
+    h.queries.length = 0
+    h.posts.length = 0
+    h.slackFails = false
+    h.health.clear()
+  })
+  const broken: Graph = async () => {
+    throw new MetaError('Error validating access token: Session has expired', 190, false)
+  }
+
+  it('the message', () => {
+    const p = readFailedPost('Acme', 'Session has expired \u2014 log in again')
+    expect(p.color).toBe(SLACK_COLORS.followUp)
+    expect(p.body).toBe("Kado couldn't read rejected ads for Acme for 2 days: Session has expired, log in again. Check the Meta connection in Integrations.")
+    expect(JSON.stringify(p)).not.toMatch(DASH)
+    expect(readFailedKey('2026-12-21')).toBe('meta_read_failed:2026-12-21')
+  })
+
+  it('day 1 stays quiet, day 2 posts once in the team channel, then once a week', async () => {
+    await checkClientRejections('c1', new Date('2026-12-22T11:10:00Z'), broken)
+    expect(h.posts).toEqual([])
+    const s = await checkClientRejections('c1', NOW, broken)
+    expect(s.posted).toEqual(['meta_read_failed:2026-12-21'])
+    expect(h.posts.length).toBe(1)
+    expect(h.posts[0].url).toBe('slack-channel:TEAM')
+    expect(h.posts[0].m.body).toContain("Kado couldn't read rejected ads for Acme Co for 2 days: Error validating access token")
+    expect(JSON.stringify(h.posts)).not.toContain('fake-token')
+    await checkClientRejections('c1', new Date('2026-12-24T11:10:00Z'), broken)
+    expect(h.posts.length).toBe(1)
+  })
+
+  it('a good day in between resets it', async () => {
+    const ok: Graph = async (_m, path) => (path === 'act_1' ? { account_status: 1 } : { data: [] })
+    await checkClientRejections('c1', new Date('2026-12-21T11:10:00Z'), broken)
+    await checkClientRejections('c1', new Date('2026-12-22T11:10:00Z'), ok)
+    await checkClientRejections('c1', NOW, broken)
+    expect(h.posts).toEqual([])
+  })
+
+  it('ads failing while the account reads fine counts too', async () => {
+    const adsBroken: Graph = async (_m, path) => {
+      if (path === 'act_1') return { account_status: 1 }
+      throw new MetaError('Unsupported get request', 100, false)
+    }
+    await checkClientRejections('c1', new Date('2026-12-22T11:10:00Z'), adsBroken)
+    const s = await checkClientRejections('c1', NOW, adsBroken)
+    expect(s.posted).toEqual(['meta_read_failed:2026-12-21'])
   })
 })

@@ -234,6 +234,19 @@ export function ratePost(clientName: string, made: number, rejected: number, lev
   }
 }
 
+/** Meta couldn't be read 2 days running: once a week, so the monitor never goes quiet unnoticed. */
+export function readFailedPost(clientName: string, error: string): SlackPost {
+  const text = `Kado couldn't read rejected ads for ${esc(clean(clientName))} for 2 days: ${esc(clean(error)).slice(0, 500)}. Check the Meta connection in Integrations.`
+  return {
+    color: SLACK_COLORS.followUp,
+    title: noDash(`:warning: *Ad rejection check can't read Meta: ${esc(clean(clientName))}*`),
+    body: noDash(text),
+    blocks: [section(text)],
+  }
+}
+
+export const readFailedKey = (weekOf: string) => `meta_read_failed:${weekOf}`
+
 export function accountPost(clientName: string, status: number, disableReason: number | null): SlackPost {
   const s = accountStatusText(status, disableReason)
   const title = `:rotating_light: *Meta ad account is not active: ${esc(clean(clientName))}*`
@@ -266,13 +279,47 @@ async function pages(graph: Graph, path: string, token: string, params: Record<s
 
 export const FLAGGED_STATUSES = ['DISAPPROVED', 'WITH_ISSUES']
 
-/** Every ad Meta rejected or flagged in the account, with its feedback. */
-export async function fetchFlaggedAds(graph: Graph, account: string, token: string): Promise<FlaggedAd[]> {
-  const rows = await pages(graph, `${account}/ads`, token, {
-    fields: 'id,name,effective_status,ad_review_feedback,issues_info,updated_time,created_time,campaign{name},adset{name}',
-    effective_status: FLAGGED_STATUSES,
-    limit: 200,
-  })
+/**
+ * What this run has learned Meta won't take, so it's dropped for every later
+ * client instead of failing (or retrying) on each one.
+ */
+export interface ReadOpts {
+  noIssuesInfo: boolean
+  noStatusFilter: boolean
+}
+export const freshReadOpts = (): ReadOpts => ({ noIssuesInfo: false, noStatusFilter: false })
+
+/** A permanent "bad field or parameter" answer from Meta (code 100, or one naming a field we send). */
+export function isParamError(e: unknown): boolean {
+  if (!(e instanceof MetaError) || e.transient) return false
+  return Number(e.code) === 100 || /issues_info|effective_status|nonexisting field|invalid parameter/i.test(e.message)
+}
+
+const FLAGGED_FIELDS = 'id,name,effective_status,ad_review_feedback,updated_time,created_time,campaign{name},adset{name}'
+
+/**
+ * Every ad Meta rejected or flagged in the account, with its feedback. If Meta
+ * refuses issues_info, it's dropped; if it then refuses the effective_status
+ * filter, Kado reads the ads without it and filters here.
+ */
+export async function fetchFlaggedAds(graph: Graph, account: string, token: string, opts: ReadOpts = freshReadOpts()): Promise<FlaggedAd[]> {
+  let rows: Record<string, any>[] // eslint-disable-line @typescript-eslint/no-explicit-any
+  for (;;) {
+    try {
+      rows = await pages(graph, `${account}/ads`, token, {
+        fields: opts.noIssuesInfo ? FLAGGED_FIELDS : `${FLAGGED_FIELDS},issues_info`,
+        ...(opts.noStatusFilter ? {} : { effective_status: FLAGGED_STATUSES }),
+        limit: 200,
+      })
+      break
+    } catch (e) {
+      if (!isParamError(e)) throw e
+      const names = (e as Error).message
+      if (!opts.noIssuesInfo && !/effective_status/i.test(names)) opts.noIssuesInfo = true
+      else if (!opts.noStatusFilter) opts.noStatusFilter = true
+      else throw e
+    }
+  }
   return rows
     .filter((r) => FLAGGED_STATUSES.includes(String(r.effective_status)))
     .map((r) => ({
@@ -373,7 +420,7 @@ async function postOnce(clientId: string, url: string, keys: string[], build: (c
   }
 }
 
-export async function checkClientRejections(clientId: string, now: Date = new Date(), graph: Graph = metaGraph): Promise<RejectionSummary> {
+export async function checkClientRejections(clientId: string, now: Date = new Date(), graph: Graph = metaGraph, opts: ReadOpts = freshReadOpts()): Promise<RejectionSummary> {
   const out: RejectionSummary = { clientId, flagged: 0, made30: 0, rejected30: 0, posted: [], errors: [] }
   const m = await metaFor(clientId)
   if (!m) return { ...out, skipped: 'no Meta ad account' }
@@ -387,6 +434,16 @@ export async function checkClientRejections(clientId: string, now: Date = new Da
       [clientId, today, account?.status ?? null, account?.disableReason ?? null, msg.slice(0, 500)]
     )
     out.errors.push(msg.slice(0, 500))
+    // Yesterday failed too: say so once a week in the team channel.
+    const { rows: y } = await db.query<{ error: string | null }>(
+      `SELECT error FROM meta_account_health WHERE client_id = $1 AND date = $2::date`,
+      [clientId, addDays(today, -1)]
+    )
+    if (!y[0]?.error) return
+    const { teamUrl } = await getSlackConfig(clientId)
+    if (!teamUrl) return
+    const { rows: c } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])
+    await postOnce(clientId, teamUrl, [readFailedKey(weekStart(today))], () => readFailedPost(c[0]?.name ?? 'Client', msg), out)
   }
   let account: { status: number | null; disableReason: number | null }
   try {
@@ -399,7 +456,7 @@ export async function checkClientRejections(clientId: string, now: Date = new Da
   let ads: FlaggedAd[] = []
   let counts: { made: number; rejected: number } | null = null
   try {
-    ads = await fetchFlaggedAds(graph, m.account, m.token)
+    ads = await fetchFlaggedAds(graph, m.account, m.token, opts)
     counts = await countRecentAds(graph, m.account, m.token, now)
   } catch (e) {
     // A disabled account can still say so even when its ads can't be read.
@@ -447,9 +504,10 @@ export async function runMetaRejections(now: Date = new Date()): Promise<Rejecti
      WHERE ci.platform = 'facebook_ads' AND NOT COALESCE(c.is_demo, false)`
   )
   const out: RejectionSummary[] = []
+  const opts = freshReadOpts()
   for (const r of rows) {
     try {
-      const s = await checkClientRejections(r.client_id, now)
+      const s = await checkClientRejections(r.client_id, now, metaGraph, opts)
       if (s.errors.length) console.error('[meta rejections]', r.client_id, s.errors.join(' | '))
       out.push(s)
     } catch (e) {

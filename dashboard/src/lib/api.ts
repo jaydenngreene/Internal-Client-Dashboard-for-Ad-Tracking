@@ -2882,6 +2882,34 @@ export function getCreativeTesting(clientId: string): Promise<CreativeTestingDat
   return fetchJson<CreativeTestingData>(`/clients/${clientId}/creative-testing`);
 }
 
+export interface OwnTestCampaigns {
+  picked: { meta_campaign_id: string; name: string | null; added_by: string | null; added_at: string }[];
+  recent: { id: string; name: string | null; spend: number; last: string }[];
+  ads: {
+    id: string;
+    meta_campaign_id: string;
+    meta_ad_id: string;
+    ad_name: string | null;
+    adset_name: string | null;
+    first_spend: string | null;
+    result: "watch" | "winner" | "killed" | "unread" | null;
+    result_reason: string | null;
+    watch_since: string | null;
+    result_at: string | null;
+    turned_off_at: string | null;
+    graduated_at: string | null;
+    graduated_to: string | null;
+  }[];
+}
+
+export function getOwnTestCampaigns(clientId: string): Promise<OwnTestCampaigns> {
+  return fetchJson<OwnTestCampaigns>(`/clients/${clientId}/creative-testing/own-campaigns`);
+}
+
+export function setOwnTestCampaigns(clientId: string, campaignIds: string[]): Promise<{ ok: true }> {
+  return sendJson(`/clients/${clientId}/creative-testing/own-campaigns`, "PUT", { campaign_ids: campaignIds });
+}
+
 export interface CreativeToggleResult {
   enabled: boolean;
   campaigns: { id: string; ok: boolean; error?: string }[];

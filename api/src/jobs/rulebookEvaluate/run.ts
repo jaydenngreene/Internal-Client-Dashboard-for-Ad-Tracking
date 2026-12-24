@@ -1,3 +1,4 @@
+import { ownTestCampaignIds } from '../../lib/creativeTesting/ownTests'
 import { db } from '../../db'
 import { getRuleSettings } from '../../lib/rulebook/settings'
 import { decisionTotalsWithoutTests, getRulebookTarget, getTargetDrift } from '../../lib/rulebook/target'
@@ -155,7 +156,7 @@ export async function loadEvaluationInput(clientId: string, now: Date = new Date
   const today = etToday(now)
   const settings = await getRuleSettings(clientId)
   const checkWindow = settledWindow(settings.trackingCheckDays, now)
-  const [target, check, rows, meta, changes, first, niche] = await Promise.all([
+  const [target, check, rows, meta, changes, first, niche, ownTests] = await Promise.all([
     getRulebookTarget(clientId, { settings, now }),
     decisionTotalsWithoutTests(clientId, checkWindow),
     getDailyAdRows(clientId, addDays(today, -HISTORY_DAYS), addDays(today, -1)),
@@ -163,6 +164,7 @@ export async function loadEvaluationInput(clientId: string, now: Date = new Date
     budgetHistory(clientId, today),
     firstSpendDates(clientId),
     db.query<{ niche: string | null }>(`SELECT niche FROM clients WHERE id = $1`, [clientId]),
+    ownTestCampaignIds(clientId),
   ])
   const choice = chooseSource(check, settings)
   // Per-ad break-even (fix/costs): ads with 5+ attributed orders in 30 settled days. A failure keeps the
@@ -180,6 +182,7 @@ export async function loadEvaluationInput(clientId: string, now: Date = new Date
     meta,
     budgetChanges: changes,
     firstSpend: first,
+    ownTestCampaignIds: ownTests,
     target,
     source: choice.source,
     ecommerce: niche.rows[0]?.niche === 'ecommerce',

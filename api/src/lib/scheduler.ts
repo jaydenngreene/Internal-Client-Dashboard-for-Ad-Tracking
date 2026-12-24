@@ -1,6 +1,7 @@
 import cron from 'node-cron'
 import { runFatigueSync } from '../jobs/adCosts/fatigue'
 import { judgeAllClients } from './creativeTesting/results'
+import { judgeOwnAllClients } from './creativeTesting/ownTests'
 import { runCreativeAlerts } from './creativeTesting/alerts'
 import { buildApproved } from './creativeTesting/metaBuilder'
 import { runShopifyAnalyticsSync } from '../jobs/shopifyAnalytics/run'
@@ -127,6 +128,8 @@ export const ET_JOBS: EtJob[] = [
   { name: 'anomaly_detection', cron: '10 5 * * *', run: detectAnomalies },
   // Judges live test ads on the same synced numbers, before the 6 AM brief.
   { name: 'creative_results', cron: '15 5 * * *', run: judgeAllClients },
+  // Your own test campaigns (ownTests.ts): same rules, buttons only.
+  { name: 'own_test_results', cron: '20 5 * * *', run: judgeOwnAllClients },
   // SOP follow-ups on this morning's verdicts: the 3-days-after-a-cut "Pause
   // or roll back" card, hold cards and re-checks (lib/recFollowups.ts).
   { name: 'rec_followups', cron: '20 5 * * *', run: () => runFollowups() },

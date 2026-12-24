@@ -35,7 +35,7 @@ export const GRAD_PREFIX = 'ctg'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-async function pauseInMeta(ctx: BuildContext | null, id: string | null): Promise<boolean> {
+export async function pauseInMeta(ctx: BuildContext | null, id: string | null): Promise<boolean> {
   if (!ctx || !id) return false
   try {
     await metaGraph('POST', id, ctx.token, { status: 'PAUSED' })
@@ -311,7 +311,7 @@ export function decodeGraduate(actionId: string): string | null {
 export type GraduateResult = { ok: true; summary: string } | { ok: false; message: string }
 
 /** CBO campaign SCALE_COLD_<brand>, made once. */
-async function ensureScaleCampaign(clientId: string, ctx: BuildContext, startBudget: number): Promise<string> {
+export async function ensureScaleCampaign(clientId: string, ctx: BuildContext, startBudget: number): Promise<string> {
   const { rows } = await db.query<{ scale_cold_campaign_id: string | null; brand_code: string | null; name: string; scale_daily_budget: string | null }>(
     `SELECT s.scale_cold_campaign_id, s.brand_code, s.scale_daily_budget, c.name FROM creative_settings s JOIN clients c ON c.id = s.client_id WHERE s.client_id = $1`,
     [clientId]
@@ -359,6 +359,23 @@ export function winnerAdsetParams(ctx: BuildContext, name: string, campaignId: s
   }
 }
 
+/** This week's WIN_ ad set in the SCALE campaign: reuse it, or make it. Returns its Meta id. */
+export async function ensureWinnerAdset(clientId: string, ctx: BuildContext, campaignId: string, adsetName: string, audience: string, today: string): Promise<string> {
+  await db.query(
+    `INSERT INTO creative_adsets (client_id, kind, name, audience, launch_date, status, meta_campaign_id)
+     VALUES ($1, 'winner', $2, $3, $4, 'building', $5) ON CONFLICT (client_id, name) DO NOTHING`,
+    [clientId, adsetName, audience, today, campaignId]
+  )
+  const { rows: ar } = await db.query<{ id: string; meta_adset_id: string | null }>(
+    `SELECT id, meta_adset_id FROM creative_adsets WHERE client_id = $1 AND name = $2`,
+    [clientId, adsetName]
+  )
+  if (ar[0].meta_adset_id) return ar[0].meta_adset_id
+  const made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, winnerAdsetParams(ctx, adsetName, campaignId))
+  await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, status = 'live', built_at = NOW() WHERE id = $1`, [ar[0].id, String(made.id)])
+  return String(made.id)
+}
+
 /** Move a winner into SCALE (same creative and post) and pause the test ad. */
 export async function graduate(conceptUuid: string, slackUserId: string): Promise<GraduateResult> {
   const claim = await db.query<{ client_id: string; concept_id: string; meta_creative_id: string | null; meta_ad_id: string | null; landing_url: string; audience: string; daily_budget: string | null }>(
@@ -401,22 +418,7 @@ export async function graduate(conceptUuid: string, slackUserId: string): Promis
     const campaignId = await ensureScaleCampaign(w.client_id, ctx, Number(w.daily_budget ?? 0) || 20)
     const adsetName = winnerAdsetName(w.audience as never, today)
 
-    // This week's WIN_ ad set: reuse it, or make it.
-    await db.query(
-      `INSERT INTO creative_adsets (client_id, kind, name, audience, launch_date, status, meta_campaign_id)
-       VALUES ($1, 'winner', $2, $3, $4, 'building', $5) ON CONFLICT (client_id, name) DO NOTHING`,
-      [w.client_id, adsetName, w.audience, today, campaignId]
-    )
-    const { rows: ar } = await db.query<{ id: string; meta_adset_id: string | null }>(
-      `SELECT id, meta_adset_id FROM creative_adsets WHERE client_id = $1 AND name = $2`,
-      [w.client_id, adsetName]
-    )
-    let metaAdsetId = ar[0].meta_adset_id
-    if (!metaAdsetId) {
-      const made = await metaGraph('POST', `${ctx.account}/adsets`, ctx.token, winnerAdsetParams(ctx, adsetName, campaignId))
-      metaAdsetId = String(made.id)
-      await db.query(`UPDATE creative_adsets SET meta_adset_id = $2, status = 'live', built_at = NOW() WHERE id = $1`, [ar[0].id, metaAdsetId])
-    }
+    const metaAdsetId = await ensureWinnerAdset(w.client_id, ctx, campaignId, adsetName, w.audience, today)
 
     // Same creative id = same post, so engagement carries over.
     const ad = await metaGraph('POST', `${ctx.account}/ads`, ctx.token, {

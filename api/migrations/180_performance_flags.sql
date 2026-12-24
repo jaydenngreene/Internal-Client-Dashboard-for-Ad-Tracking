@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS performance_flags (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   client_id UUID NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   as_of DATE NOT NULL, -- the last ET day in the window (yesterday when the job ran)
-  metric TEXT NOT NULL, -- cpa | roas | cpm
+  metric TEXT NOT NULL, -- sales | cpa | roas | cpm
   kind TEXT NOT NULL, -- spike | pattern
   window_label TEXT NOT NULL,
   current_value NUMERIC NOT NULL,

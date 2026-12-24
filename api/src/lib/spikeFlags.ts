@@ -29,6 +29,11 @@ import { normPlatform } from './recommendations/performance'
 // because a day with spend and no purchases has no CPA but does have a rate
 // of 0. ROAS and CPM are used as they are.
 //
+// "Sales dropped" covers the day the CPA rule can't judge (under 3
+// purchases): spend of at least 1x the target CPA, the baseline CPA says to
+// expect 3+ purchases at that spend, and under 35% of them came in. When it
+// fires, no CPA line posts for the same window.
+//
 // Each flag names the likely cause by splitting the move into CPM, click rate
 // (link CTR), conversion rate (purchases per link click) and, for ROAS, order
 // value, vs the baseline: the one that moved the metric most. When Kado's and
@@ -57,6 +62,16 @@ export const SPIKE = {
   /** CPM: skip a window with less than this. */
   cpmMinImpressions: 2000,
   cpmMinSpend: 50,
+  /**
+   * Sales dropped: real spend but few or no purchases, which the CPA rule
+   * can't judge (it needs 3 purchases). The window's spend must be at least
+   * this many target CPAs (baseline CPA without a target)...
+   */
+  salesDropMinSpendCpas: 1,
+  /** ...the baseline CPA must say to expect at least this many purchases at that spend... */
+  salesDropMinExpected: 3,
+  /** ...and actual purchases are under this share of what was expected. */
+  salesDropShare: 0.35,
   /** Tracking check: one side has at least this many purchases... */
   trackingMinPurchases: 3,
   /** ...and Kado's share of Meta's purchases moved this many times (either way) vs its own baseline. */
@@ -64,6 +79,8 @@ export const SPIKE = {
 } as const
 
 export type SpikeMetric = 'cpa' | 'roas' | 'cpm'
+/** What a flag is about: a band metric, or 'sales' (sales dropped: few or no purchases on real spend). */
+export type FlagMetric = SpikeMetric | 'sales'
 export type Driver = 'cpm' | 'ctr' | 'cvr' | 'aov'
 export type FlagKind = 'spike' | 'pattern'
 
@@ -117,7 +134,7 @@ export interface TrackingNote {
 }
 
 export interface SpikeFlag {
-  metric: SpikeMetric
+  metric: FlagMetric
   kind: FlagKind
   /** 'yesterday', 'last 3 days', or '4 of the last 7 days'. */
   windowLabel: string
@@ -131,6 +148,8 @@ export interface SpikeFlag {
   hits?: number
   /** Spike only: the 3-day number too, when yesterday and the last 3 days both flagged. */
   alsoSustained?: Judged | null
+  /** Sales dropped only: the window's spend (current = purchases, normal = expected purchases). */
+  spend?: number
 }
 
 // ---------- data shaping ----------
@@ -295,6 +314,14 @@ export function driverSplit(metric: SpikeMetric, w: Sum, base: Sum): DriverResul
   let best: DriverResult | null = null
   let bestPush = -Infinity
   for (const p of parts) {
+    // A rate that fell to 0 (no purchases from real clicks) is the biggest push there is.
+    if (p.now === 0 && !p.worseWhenUp && p.was !== null && p.was > 0) {
+      if (bestPush < Infinity) {
+        bestPush = Infinity
+        best = { driver: p.driver, now: 0, was: p.was }
+      }
+      continue
+    }
     if (p.now === null || p.was === null || p.now <= 0 || p.was <= 0) {
       if (metric === 'cpm') return null
       continue
@@ -357,9 +384,61 @@ export function patternHits(metric: SpikeMetric, days: DayTotals[], yesterday: s
   return { hits, band, baseline }
 }
 
+export interface SalesDrop {
+  purchases: number
+  expected: number
+  spend: number
+}
+
+/**
+ * Pure: sales dropped. Real spend (at least 1x the target CPA, else the
+ * baseline CPA), the baseline CPA says to expect 3+ purchases at that spend,
+ * and actual purchases are under 35% of that. Catches the 0 to 2 purchase
+ * days the CPA rule skips. Null when it doesn't fire or there's no baseline.
+ */
+export function salesDrop(w: Sum, baseline: DayTotals[], targetCpa: number | null): SalesDrop | null {
+  if (baseline.filter((d) => d.spend > 0).length < SPIKE.minBaselineDays) return null
+  const b = sumDays(baseline)
+  if (b.purchases <= 0 || b.spend <= 0) return null
+  const baseCpa = b.spend / b.purchases
+  const bar = targetCpa !== null && targetCpa > 0 ? targetCpa : baseCpa
+  if (w.spend < SPIKE.salesDropMinSpendCpas * bar) return null
+  const expected = w.spend / baseCpa
+  if (expected < SPIKE.salesDropMinExpected) return null
+  if (w.purchases >= SPIKE.salesDropShare * expected) return null
+  return { purchases: w.purchases, expected, spend: w.spend }
+}
+
 /** Pure: every flag for one client, yesterday being the last full ET day. */
 export function evaluateSpikeFlags(days: DayTotals[], yesterday: string, opts: EvalOptions): SpikeFlag[] {
   const out: SpikeFlag[] = []
+  const start3 = addDays(yesterday, -(SPIKE.sustainedDays - 1))
+  const label3 = `last ${SPIKE.sustainedDays} days`
+  // Sales dropped, yesterday first, else the last 3 days.
+  let salesWindow: string | null = null
+  if (opts.purchaseBased) {
+    for (const [label, from] of [['yesterday', yesterday], [label3, start3]] as const) {
+      const base = baselineBefore(days, from)
+      const w = sumDays(daysIn(days, from, yesterday))
+      const d = salesDrop(w, base, opts.targetCpa)
+      if (!d) continue
+      const b = sumDays(base)
+      salesWindow = label
+      out.push({
+        metric: 'sales',
+        kind: 'spike',
+        windowLabel: label,
+        current: d.purchases,
+        normal: d.expected,
+        changePct: d.purchases / d.expected - 1,
+        swingPct: 0,
+        driver: driverSplit('cpa', w, b),
+        tracking: trackingCheck(w, b),
+        spend: d.spend,
+      })
+      break
+    }
+  }
   const metrics = opts.purchaseBased ? METRICS : (['cpm'] as SpikeMetric[])
   for (const metric of metrics) {
     // Yesterday vs the 14 days before it.
@@ -367,12 +446,13 @@ export function evaluateSpikeFlags(days: DayTotals[], yesterday: string, opts: E
     const w1 = sumDays(daysIn(days, yesterday, yesterday))
     const j1 = judge(metric, w1, bandFor(metric, base1), minSpendCpa(opts, base1))
     // The last 3 days vs the 14 days before them.
-    const start3 = addDays(yesterday, -(SPIKE.sustainedDays - 1))
     const base3 = baselineBefore(days, start3)
     const w3 = sumDays(daysIn(days, start3, yesterday))
     const j3 = judge(metric, w3, bandFor(metric, base3), minSpendCpa(opts, base3))
     const tracks = metric !== 'cpm'
-    if (j1?.flagged) {
+    // Sales dropped already covers CPA for its window: no second line for the same move.
+    const cpaCovered = (label: string) => metric === 'cpa' && salesWindow === label
+    if (j1?.flagged && !cpaCovered('yesterday')) {
       const b = sumDays(base1)
       out.push({
         metric,
@@ -384,9 +464,9 @@ export function evaluateSpikeFlags(days: DayTotals[], yesterday: string, opts: E
         swingPct: j1.swingPct,
         driver: driverSplit(metric, w1, b),
         tracking: tracks ? trackingCheck(w1, b) : null,
-        alsoSustained: j3?.flagged ? j3 : null,
+        alsoSustained: j3?.flagged && !cpaCovered(label3) ? j3 : null,
       })
-    } else if (j3?.flagged) {
+    } else if (j3?.flagged && !cpaCovered(label3)) {
       const b = sumDays(base3)
       out.push({
         metric,
@@ -429,7 +509,7 @@ export function evaluateSpikeFlags(days: DayTotals[], yesterday: string, opts: E
 
 // ---------- text ----------
 
-const NAME: Record<SpikeMetric, string> = { cpa: 'CPA', roas: 'ROAS', cpm: 'CPM' }
+const NAME: Record<FlagMetric, string> = { sales: 'Sales', cpa: 'CPA', roas: 'ROAS', cpm: 'CPM' }
 
 export function fmtMetric(metric: SpikeMetric, v: number): string {
   if (metric === 'roas') return `${v.toFixed(2)}x`
@@ -464,30 +544,43 @@ export interface FlagText {
 
 /** Pure: one flag as a short headline and detail line. */
 export function flagText(f: SpikeFlag, source: DecisionSource): FlagText {
-  const name = NAME[f.metric]
+  if (f.metric === 'sales') return salesText(f, source)
+  const metricOf = f.metric
+  const name = NAME[metricOf]
   const dir = f.changePct >= 0 ? 'up' : 'down'
   const headline = f.kind === 'pattern' ? `${name} keeps spiking` : `${name} ${dir} ${pct(f.changePct)}`
-  const vs = `${fmtMetric(f.metric, f.normal)} normal`
+  const vs = `${fmtMetric(metricOf, f.normal)} normal`
   let what: string
   if (f.kind === 'pattern') {
-    what = `outside its normal range on ${f.windowLabel} (${fmtMetric(f.metric, f.current)} on those days vs ${vs}, ${dir} ${pct(f.changePct)}).`
+    what = `outside its normal range on ${f.windowLabel} (${fmtMetric(metricOf, f.current)} on those days vs ${vs}, ${dir} ${pct(f.changePct)}).`
   } else {
-    const also = f.alsoSustained ? `, and ${fmtMetric(f.metric, f.alsoSustained.current)} over the last ${SPIKE.sustainedDays} days` : ''
-    what = `${fmtMetric(f.metric, f.current)} ${f.windowLabel}${also} vs ${vs} (usual daily swing about ${pct(f.swingPct)}).`
+    const also = f.alsoSustained ? `, and ${fmtMetric(metricOf, f.alsoSustained.current)} over the last ${SPIKE.sustainedDays} days` : ''
+    what = `${fmtMetric(metricOf, f.current)} ${f.windowLabel}${also} vs ${vs} (usual daily swing about ${pct(f.swingPct)}).`
   }
-  if (f.tracking) {
-    const t = f.tracking
-    return {
-      headline,
-      detail:
-        `${what} Kado counted ${t.kado} purchases and Meta ${t.meta} (Kado usually sees about ${pct(t.usualShare)} of Meta's), so this may be tracking, not performance. ` +
-        `Check next: the pixel and the Tracking health page before changing any ads.`,
-    }
-  }
+  if (f.tracking) return { headline, detail: `${what} ${trackingText(f.tracking)}` }
   const cause = f.metric === 'cpm' ? CPM_CAUSE : f.driver ? CAUSE[f.driver.driver](f.driver) : null
   const check = f.metric === 'cpm' ? CHECK.cpm : f.driver ? CHECK[f.driver.driver] : 'spend, purchases and tracking for the day'
   const src = f.metric === 'cpm' ? '' : ` On ${SOURCE_SHORT[source]} numbers.`
   return { headline, detail: `${what}${cause ? ` Likely cause: ${cause}.` : ''} Check next: ${check}.${src}` }
+}
+
+const trackingText = (t: TrackingNote) =>
+  `Kado counted ${t.kado} purchases and Meta ${t.meta} (Kado usually sees about ${pct(t.usualShare)} of Meta's), so this may be tracking, not performance. ` +
+  `Check next: the pixel and the Tracking health page before changing any ads.`
+
+const dollars = (v: number) => `$${Math.round(v).toLocaleString('en-US')}`
+
+/** "Sales dropped: 1 purchase on $180 yesterday, when about 5 were normal for that spend." */
+function salesText(f: SpikeFlag, source: DecisionSource): FlagText {
+  const n = Math.round(f.current)
+  const expected = Math.max(1, Math.round(f.normal))
+  const when = f.windowLabel === 'yesterday' ? 'yesterday' : `over the ${f.windowLabel}`
+  const what = `${n} ${n === 1 ? 'purchase' : 'purchases'} on ${dollars(f.spend ?? 0)} ${when}, when about ${expected} ${expected === 1 ? 'was' : 'were'} normal for that spend.`
+  const headline = 'Sales dropped'
+  if (f.tracking) return { headline, detail: `${what} ${trackingText(f.tracking)}` }
+  const cause = f.driver ? CAUSE[f.driver.driver](f.driver) : null
+  const check = f.driver ? CHECK[f.driver.driver] : 'checkout, the site and tracking for the day'
+  return { headline, detail: `${what}${cause ? ` Likely cause: ${cause}.` : ''} Check next: ${check}. On ${SOURCE_SHORT[source]} numbers.` }
 }
 
 /** Pure: the one Slack post for a client and day. */
@@ -506,6 +599,8 @@ export function formatSpikePost(clientName: string, yesterday: string, lines: Fl
  */
 export function postLines(flags: SpikeFlag[], source: DecisionSource): FlagText[] {
   const out: FlagText[] = []
+  const sales = flags.find((f) => f.metric === 'sales')
+  if (sales) out.push(flagText(sales, source))
   for (const metric of METRICS) {
     const spike = flags.find((f) => f.metric === metric && f.kind === 'spike')
     const pattern = flags.find((f) => f.metric === metric && f.kind === 'pattern')

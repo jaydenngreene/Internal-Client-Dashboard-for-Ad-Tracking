@@ -599,7 +599,7 @@ export function getProducts(clientId: string, range?: DateRange): Promise<Produc
 // Performance spike flags (api lib/spikeFlags.ts): CPA up, ROAS down or CPM
 // up far outside the client's own last 14 days. Read only, from stored data.
 export interface PerformanceFlag {
-  metric: "cpa" | "roas" | "cpm";
+  metric: "sales" | "cpa" | "roas" | "cpm";
   kind: "spike" | "pattern";
   windowLabel: string;
   current: number;

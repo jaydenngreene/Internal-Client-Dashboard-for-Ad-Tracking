@@ -1103,7 +1103,7 @@ export async function reportRoutes(app: FastifyInstance) {
       `SELECT as_of::text AS as_of, metric, kind, window_label, current_value, baseline_value, change_pct, driver, tracking_suspect, headline, line
        FROM performance_flags
        WHERE client_id = $1 AND as_of = (SELECT MAX(as_of) FROM performance_flags WHERE client_id = $1 AND as_of >= $2)
-       ORDER BY CASE metric WHEN 'cpa' THEN 0 WHEN 'roas' THEN 1 ELSE 2 END, kind DESC`,
+       ORDER BY CASE metric WHEN 'sales' THEN 0 WHEN 'cpa' THEN 1 WHEN 'roas' THEN 2 ELSE 3 END, kind DESC`,
       [req.params.id, addDays(etToday(), -2)]
     )
     return {

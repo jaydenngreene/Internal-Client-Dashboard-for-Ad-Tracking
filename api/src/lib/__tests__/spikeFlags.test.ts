@@ -17,6 +17,7 @@ import {
   median,
   patternHits,
   postLines,
+  salesDrop,
   sendSpikeFlags,
   SendDeps,
   SPIKE,
@@ -426,5 +427,106 @@ describe('sendSpikeFlags', () => {
     })
     await expect(sendSpikeFlags('c', 'OKO', [cpaFlag], 'kado', Y, TODAY, deps)).rejects.toThrow('slack down')
     expect(claimed.size).toBe(0)
+  })
+})
+
+// ---------- sales dropped ----------
+
+
+describe('sales dropped', () => {
+  const base = history().slice(0, 14) // $50 baseline CPA, about 20 purchases on $1,000
+
+  it('fires when real spend brings under 35% of the expected purchases', () => {
+    expect(salesDrop(sum({ purchases: 1 }), base, 50)).toMatchObject({ purchases: 1, spend: 1000 })
+    expect(salesDrop(sum({ purchases: 0 }), base, 50)!.expected).toBeCloseTo(20, 0)
+    expect(salesDrop(sum({ purchases: 6 }), base, 50)).not.toBeNull() // 30%
+    expect(salesDrop(sum({ purchases: 8 }), base, 50)).toBeNull() // 40%
+  })
+
+  it('needs spend of 1x the target CPA, and 3+ expected purchases', () => {
+    expect(salesDrop(sum({ spend: 40, purchases: 0 }), base, 50)).toBeNull() // under the target CPA
+    expect(salesDrop(sum({ spend: 120, purchases: 0 }), base, 10)).toBeNull() // only 2.4 expected
+    expect(salesDrop(sum({ spend: 160, purchases: 0 }), base, 10)).not.toBeNull() // 3.2 expected
+    expect(salesDrop(sum({ spend: 40, purchases: 0 }), base, null)).toBeNull() // no target: baseline CPA ($50)
+  })
+
+  it('needs a baseline', () => {
+    expect(salesDrop(sum({ purchases: 0 }), base.slice(0, 6), 50)).toBeNull()
+  })
+
+  it('yesterday: the flag, its cause, and no CPA line for the same day', () => {
+    const days = history({ [Y]: { purchases: 6, kadoPurchases: 6, metaPurchases: 8 } })
+    const flags = evaluateSpikeFlags(days, Y, opts)
+    const s = flags.find((f) => f.metric === 'sales')!
+    expect(s.windowLabel).toBe('yesterday')
+    expect(s.driver?.driver).toBe('cvr')
+    expect(s.tracking).toBeNull()
+    expect(flags.filter((f) => f.metric === 'cpa' && f.kind === 'spike')).toEqual([])
+  })
+
+  it('a day with 0 purchases names conversion rate as the cause', () => {
+    const days = history({ [Y]: { purchases: 0, kadoPurchases: 0, metaPurchases: 0 } })
+    const s = evaluateSpikeFlags(days, Y, opts).find((f) => f.metric === 'sales')!
+    expect(s.driver).toMatchObject({ driver: 'cvr', now: 0 })
+    expect(flagText(s, 'kado').detail).toContain('Likely cause: conversion rate (purchases per click) fell to 0.0% from 4.0%.')
+  })
+
+  it('last 3 days: fires there, and the 3-day CPA line is dropped (yesterday CPA stays)', () => {
+    const none = { purchases: 0, kadoPurchases: 0, metaPurchases: 0 }
+    const days = history({ [Y]: { purchases: 8, kadoPurchases: 8, metaPurchases: 10 }, [addDays(Y, -1)]: none, [addDays(Y, -2)]: none })
+    const flags = evaluateSpikeFlags(days, Y, opts)
+    expect(flags.find((f) => f.metric === 'sales')!.windowLabel).toBe('last 3 days')
+    const cpa = flags.filter((f) => f.metric === 'cpa' && f.kind === 'spike')
+    expect(cpa.map((f) => f.windowLabel)).toEqual(['yesterday'])
+    expect(cpa[0].alsoSustained).toBeNull()
+  })
+
+  it('tracking: 0 Kado purchases with normal Meta purchases says it may be tracking', () => {
+    const days = history({ [Y]: { purchases: 0, kadoPurchases: 0, metaPurchases: 24 } })
+    const s = evaluateSpikeFlags(days, Y, opts).find((f) => f.metric === 'sales')!
+    expect(s.tracking).toEqual({ kado: 0, meta: 24, usualShare: 0.8 })
+    const t = flagText(s, 'kado')
+    expect(t.detail).toContain('Kado counted 0 purchases and Meta 24')
+    expect(t.detail).toContain('may be tracking, not performance')
+    expect(t.detail).not.toContain('Likely cause')
+  })
+
+  it('lead clients never get it', () => {
+    const days = history({ [Y]: { purchases: 0 } })
+    expect(evaluateSpikeFlags(days, Y, { targetCpa: 50, purchaseBased: false }).filter((f) => f.metric === 'sales')).toEqual([])
+  })
+
+  const salesFlag: SpikeFlag = {
+    metric: 'sales',
+    kind: 'spike',
+    windowLabel: 'yesterday',
+    current: 1,
+    normal: 5.2,
+    changePct: 1 / 5.2 - 1,
+    swingPct: 0,
+    driver: { driver: 'ctr', now: 0.004, was: 0.011 },
+    tracking: null,
+    spend: 180,
+  }
+
+  it('line text', () => {
+    const t = flagText(salesFlag, 'kado')
+    expect(t.headline).toBe('Sales dropped')
+    expect(t.detail).toBe(
+      '1 purchase on $180 yesterday, when about 5 were normal for that spend. Likely cause: click rate fell to 0.4% from 1.1%. Check next: creative fatigue and frequency, and rotate in fresh ads. On Kado numbers.'
+    )
+    const t3 = flagText({ ...salesFlag, windowLabel: 'last 3 days', current: 0, spend: 1500, normal: 15 }, 'meta')
+    expect(t3.detail.startsWith('0 purchases on $1,500 over the last 3 days, when about 15 were normal for that spend.')).toBe(true)
+    expect(t.headline + t.detail + t3.detail).not.toMatch(DASHES)
+  })
+
+  it('posts first, in the same single post, de-duped per day', async () => {
+    const { deps, posts, claimed } = fakeDeps()
+    expect(await sendSpikeFlags('c', 'OKO', [cpmPattern, salesFlag], 'kado', Y, TODAY, deps)).toBe(1)
+    expect(posts).toHaveLength(1)
+    expect(posts[0].body.startsWith('*Sales dropped*: 1 purchase on $180 yesterday')).toBe(true)
+    expect(claimed.has(`spike:sales@${Y}`)).toBe(true)
+    expect(await sendSpikeFlags('c', 'OKO', [salesFlag], 'kado', Y, TODAY, deps)).toBe(0)
+    expect(posts).toHaveLength(1)
   })
 })

@@ -119,6 +119,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/clients/:id/creative-testing': 'client',
   '/clients/:id/creative-testing/settings': 'client',
   '/clients/:id/creative-testing/preview': 'client',
+  '/clients/:id/creative-testing/ad-health': 'client',
   '/clients/:id/creative-testing/own-campaigns': 'client',
   '/clients/:id/creative-testing/warm-audiences': 'client',
   '/clients/:id/setup': 'client',

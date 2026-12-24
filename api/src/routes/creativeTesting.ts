@@ -12,6 +12,8 @@ import { DEFAULT_ITERATE_MIN_ROAS } from '../lib/creativeTesting/iterate'
 import { costCapStatus, SCALE_BID_STRATEGIES } from '../lib/creativeTesting/scaleBidding'
 import { listOwnTestCampaigns, recentCampaigns, setOwnTestCampaigns } from '../lib/creativeTesting/ownTests'
 import { createWarmAudiences, warmAudienceStatus } from '../lib/creativeTesting/warmAudiences'
+import { adHealthFor } from '../lib/creativeTesting/rejectionMonitor'
+import { atLeast } from '../lib/access'
 
 // Dashboard Creative Testing page (2026-12-11): the plan, every test ad set
 // with its ads and results, the angle bank, design element results, and the
@@ -158,6 +160,15 @@ export async function creativeTestingRoutes(app: FastifyInstance) {
     } catch (e) {
       return reply.code(422).send({ error: (e as Error).message })
     }
+  })
+
+  // Ad account health (rejectionMonitor.ts): what the 6:10 AM ET check stored. No Meta call here.
+  // Media buyers and up, like the other creative-testing actions (access.ts); the GET checks it here.
+  app.get<{ Params: { id: string } }>('/clients/:id/creative-testing/ad-health', async (req, reply) => {
+    if (!atLeast(req.clientRole ?? null, 'media_buyer')) {
+      return reply.code(403).send({ error: 'Only media buyers, account leads and admins can see ad account health.' })
+    }
+    return reply.send(await adHealthFor(req.params.id))
   })
 
   app.patch<{ Params: { id: string }; Body: Record<string, unknown> }>('/clients/:id/creative-testing/settings', async (req, reply) => {

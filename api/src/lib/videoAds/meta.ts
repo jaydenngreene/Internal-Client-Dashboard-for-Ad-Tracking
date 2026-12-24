@@ -2,7 +2,35 @@ import { db } from '../../db'
 import { savedPixelId } from '../metaPixel'
 import { findInstagramId } from '../metaInstagram'
 import { META_EVENT, testingProfile } from '../creativeTesting/businessType'
-import { MetaError, metaGraph } from '../creativeTesting/metaBuilder'
+import { CREATIVE_FEATURES_OFF, MetaError, metaGraph } from '../creativeTesting/metaBuilder'
+
+/**
+ * Advantage+ creative enhancements all off (2026-12-23, Jayden), the same list
+ * creative testing uses: the ad runs exactly as uploaded, no AI edits to the
+ * image, video, text or button.
+ */
+export function enhancementsOff(skip: readonly string[] = []): Record<string, unknown> {
+  return { creative_features_spec: Object.fromEntries(CREATIVE_FEATURES_OFF.filter((f) => !skip.includes(f)).map((f) => [f, { enroll_status: 'OPT_OUT' }])) }
+}
+
+/** Pure: the enhancement names a Meta error says it won't take for this ad (e.g. an image-only one on a video). */
+export function rejectedFeatures(message: string): string[] {
+  return CREATIVE_FEATURES_OFF.filter((f) => new RegExp(`\\b${f}\\b`).test(message))
+}
+
+/**
+ * Make a creative with every enhancement off. If Meta refuses some by name,
+ * try once more without just those; anything else fails as before.
+ */
+export async function createCreativeEnhancementsOff(make: (skip: string[]) => Promise<Record<string, any>>): Promise<Record<string, any>> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  try {
+    return await make([])
+  } catch (e) {
+    const skip = rejectedFeatures((e as Error).message ?? '')
+    if (!skip.length) throw e
+    return make(skip)
+  }
+}
 
 // Meta side of video ads launched from Slack (2026-12-11). Same Meta
 // connection as creative testing (metaBuilder.ts buildContext: the client's
@@ -174,6 +202,8 @@ export interface VideoCreativeInput {
   cta: string
   link: string
   urlTags: string
+  /** Enhancements Meta refused for this ad (left out of the opt-out list). */
+  skipFeatures?: string[]
 }
 
 export function videoCreativeParams(ctx: VideoContext, c: VideoCreativeInput): Record<string, unknown> {
@@ -191,6 +221,8 @@ export function videoCreativeParams(ctx: VideoContext, c: VideoCreativeInput): R
         call_to_action: { type: c.cta, value: { link: c.link } },
       },
     },
+    // Advantage+ creative enhancements off: the video runs exactly as uploaded.
+    degrees_of_freedom_spec: enhancementsOff(c.skipFeatures),
     url_tags: c.urlTags,
   }
 }
@@ -229,6 +261,8 @@ export interface ImageCreativeInput {
   cta: string
   link: string
   urlTags: string
+  /** Enhancements Meta refused for this ad (left out of the opt-out list). */
+  skipFeatures?: string[]
 }
 
 /** A single image ad, like the video one: the copy, the button and the landing page. */
@@ -247,6 +281,8 @@ export function imageCreativeParams(ctx: VideoContext, c: ImageCreativeInput): R
         call_to_action: { type: c.cta, value: { link: c.link } },
       },
     },
+    // Advantage+ creative enhancements off: the image runs exactly as uploaded.
+    degrees_of_freedom_spec: enhancementsOff(c.skipFeatures),
     url_tags: c.urlTags,
   }
 }

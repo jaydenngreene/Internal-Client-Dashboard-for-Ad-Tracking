@@ -98,6 +98,7 @@ const MUTATION_POLICY: Record<string, Need> = {
   '/pause-candidates/:id/confirm': 'media_buyer',
   '/clients/:id/creative-testing/settings': 'media_buyer',
   '/clients/:id/creative-testing/own-campaigns': 'media_buyer',
+  '/clients/:id/creative-testing/warm-audiences': 'media_buyer',
   '/pause-candidates/:id/dismiss': 'media_buyer',
   '/budget-reallocations/:id/confirm': 'media_buyer',
   '/budget-reallocations/:id/dismiss': 'media_buyer',

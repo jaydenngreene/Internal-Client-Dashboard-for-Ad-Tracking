@@ -7,6 +7,9 @@ import {
   getCreativeTesting,
   getCreativePlanPreview,
   getOwnTestCampaigns,
+  getWarmAudiences,
+  createWarmAudiences,
+  WarmAudience,
   setOwnTestCampaigns,
   updateCreativeTestingSettings,
   CreativeTestAd,
@@ -734,6 +737,74 @@ function SettingsTab({ clientId, data }: { clientId: string; data: CreativeTesti
 // Your own test campaigns (2026-12-23): built by hand with your own spend,
 // judged every morning at 5:20 AM ET with the same rules. Results go to the
 // team channel with Graduate and Turn off buttons; Kado changes nothing alone.
+function WarmAudiencesCard({ clientId }: { clientId: string }) {
+  const canEdit = useCanEdit(clientId) === true;
+  const [open, setOpen] = useState(false);
+  const [made, setMade] = useState<WarmAudience[] | null>(null);
+  const { data, isFetching, error, refetch } = useQuery({
+    queryKey: ["warm-audiences", clientId],
+    queryFn: () => getWarmAudiences(clientId),
+    enabled: open,
+  });
+  const create = useMutation({
+    mutationFn: () => createWarmAudiences(clientId),
+    onSuccess: (r) => {
+      setMade(r.audiences);
+      refetch();
+    },
+  });
+  const rows = made ?? data?.audiences ?? [];
+  const missing = (data?.audiences ?? []).filter((a) => !a.metaId && !a.skip).length;
+  return (
+    <SettingsCard
+      title="Warm audiences (for SCALE_WARM)"
+      description="Makes the custom audiences SCALE_WARM needs in this client's Meta ad account, named HOT, WARM or EXCLUDE plus what each one is. Kado only makes the ones that aren't there yet and never edits or deletes an audience. You still build the SCALE_WARM campaign by hand."
+      footer={
+        !open ? (
+          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>Check audiences</Button>
+        ) : canEdit ? (
+          <div className="flex items-center gap-3">
+            <Button size="sm" disabled={isFetching || create.isPending || missing === 0} onClick={() => create.mutate()}>
+              {create.isPending ? "Making audiences" : missing === 0 ? "All made" : `Create ${missing} warm audience${missing === 1 ? "" : "s"}`}
+            </Button>
+            {create.error && <span className="text-xs text-destructive">{(create.error as Error).message}</span>}
+          </div>
+        ) : undefined
+      }
+    >
+      {!open ? (
+        <p className="text-sm text-muted-foreground">Kado reads the ad account&apos;s audiences when you check.</p>
+      ) : isFetching && !rows.length ? (
+        <Skeleton className="h-32 w-full" />
+      ) : error ? (
+        <p className="text-sm text-destructive">{(error as Error).message}</p>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {rows.map((a) => (
+            <li key={a.key} className="flex flex-col gap-1 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="font-medium">{a.name}</span>
+                {a.error ? (
+                  <Badge variant="destructive">Failed</Badge>
+                ) : a.made ? (
+                  <Badge>Made now</Badge>
+                ) : a.metaId ? (
+                  <Badge variant="secondary">In Meta</Badge>
+                ) : a.skip ? (
+                  <Badge variant="outline">Skipped</Badge>
+                ) : (
+                  <Badge variant="outline">Missing</Badge>
+                )}
+              </div>
+              <span className="text-xs text-muted-foreground">{a.error ?? a.skip ?? a.description}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SettingsCard>
+  );
+}
+
 function OwnCampaignsTab({ clientId }: { clientId: string }) {
   const canEdit = useCanEdit(clientId) === true;
   const qc = useQueryClient();
@@ -893,6 +964,7 @@ export function CreativeTestingClient({ clientId }: { clientId: string }) {
       {data && tab === "angles" && <AnglesTab data={data} />}
       {data && tab === "elements" && <ElementsTab data={data} />}
       {data && tab === "settings" && <SettingsTab key={JSON.stringify([data.settings, data.defaults])} clientId={clientId} data={data} />}
+      {tab === "settings" && <WarmAudiencesCard clientId={clientId} />}
     </div>
   );
 }

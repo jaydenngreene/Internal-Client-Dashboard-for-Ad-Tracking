@@ -32,6 +32,7 @@ import { formatCurrency, formatPercent } from "@/lib/format";
 import { SettingsCard, SaveNote } from "@/components/settings-ui";
 import { Power, SlidersHorizontal, Plug } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AdHealthCard } from "./ad-health-card";
 
 // Creative Testing (2026-12-11). The agent writes weekly test batches, the
 // team approves each ad set in Slack, Kado builds it in Meta, judges every ad
@@ -1158,6 +1159,7 @@ export function CreativeTestingClient({ clientId }: { clientId: string }) {
       {data && tab === "angles" && <AnglesTab data={data} />}
       {data && tab === "elements" && <ElementsTab data={data} />}
       {data && tab === "settings" && <SettingsTab key={JSON.stringify([data.settings, data.defaults])} clientId={clientId} data={data} />}
+      {tab === "settings" && <AdHealthCard clientId={clientId} />}
       {tab === "settings" && <WarmAudiencesCard clientId={clientId} />}
     </div>
   );

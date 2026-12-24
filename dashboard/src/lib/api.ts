@@ -596,6 +596,30 @@ export function getProducts(clientId: string, range?: DateRange): Promise<Produc
   return apiRequest(`${API_URL}/clients/${clientId}/products${rangeQuery(range)}`).then((r) => jsonOrThrow(r));
 }
 
+// Performance spike flags (api lib/spikeFlags.ts): CPA up, ROAS down or CPM
+// up far outside the client's own last 14 days. Read only, from stored data.
+export interface PerformanceFlag {
+  metric: "sales" | "cpa" | "roas" | "cpm";
+  kind: "spike" | "pattern";
+  windowLabel: string;
+  current: number;
+  normal: number;
+  changePct: number;
+  driver: "cpm" | "ctr" | "cvr" | "aov" | null;
+  trackingSuspect: boolean;
+  headline: string;
+  line: string;
+}
+
+export interface PerformanceFlagsReport {
+  asOf: string | null;
+  flags: PerformanceFlag[];
+}
+
+export function getPerformanceFlags(clientId: string): Promise<PerformanceFlagsReport> {
+  return fetchJson<PerformanceFlagsReport>(`/clients/${clientId}/reports/performance-flags`);
+}
+
 export interface BudgetPacingReport {
   month: string;
   daysInMonth: number;
@@ -2993,6 +3017,37 @@ export function getWarmAudiences(clientId: string): Promise<{ audiences: WarmAud
 
 export function createWarmAudiences(clientId: string): Promise<{ audiences: WarmAudience[] }> {
   return sendJson(`/clients/${clientId}/creative-testing/warm-audiences`, "POST", {});
+}
+
+// Ad account health (2026-12-23): what the 6:10 AM ET Meta rejection check stored. No Meta call on load.
+export interface AdHealthAd {
+  meta_ad_id: string;
+  ad_name: string | null;
+  campaign_name: string | null;
+  adset_name: string | null;
+  status: string;
+  reasons: string[];
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface AdHealth {
+  checkedOn: string | null;
+  checkedAt: string | null;
+  error: string | null;
+  accountStatus: number | null;
+  accountLabel: string;
+  accountFix: string;
+  adsMade30d: number | null;
+  rejected30d: number | null;
+  rate: number | null;
+  level: "ok" | "warning" | "urgent" | "too_few" | null;
+  levels: { warn: number; urgent: number; minAds: number };
+  ads: AdHealthAd[];
+}
+
+export function getAdHealth(clientId: string): Promise<AdHealth> {
+  return fetchJson<AdHealth>(`/clients/${clientId}/creative-testing/ad-health`);
 }
 
 export interface CreativeToggleResult {

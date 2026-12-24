@@ -1083,6 +1083,46 @@ export async function reportRoutes(app: FastifyInstance) {
     }
   )
 
+  // Performance spike flags (lib/spikeFlags.ts): the latest day's stored
+  // flags, read only, for the Overview card. Only flags from the last 2 ET
+  // days count as active.
+  app.get<{ Params: { id: string } }>('/clients/:id/reports/performance-flags', async (req) => {
+    const { rows } = await db.query<{
+      as_of: string
+      metric: string
+      kind: string
+      window_label: string
+      current_value: string
+      baseline_value: string
+      change_pct: string
+      driver: string | null
+      tracking_suspect: boolean
+      headline: string
+      line: string
+    }>(
+      `SELECT as_of::text AS as_of, metric, kind, window_label, current_value, baseline_value, change_pct, driver, tracking_suspect, headline, line
+       FROM performance_flags
+       WHERE client_id = $1 AND as_of = (SELECT MAX(as_of) FROM performance_flags WHERE client_id = $1 AND as_of >= $2)
+       ORDER BY CASE metric WHEN 'sales' THEN 0 WHEN 'cpa' THEN 1 WHEN 'roas' THEN 2 ELSE 3 END, kind DESC`,
+      [req.params.id, addDays(etToday(), -2)]
+    )
+    return {
+      asOf: rows[0]?.as_of ?? null,
+      flags: rows.map((r) => ({
+        metric: r.metric,
+        kind: r.kind,
+        windowLabel: r.window_label,
+        current: Number(r.current_value),
+        normal: Number(r.baseline_value),
+        changePct: Number(r.change_pct),
+        driver: r.driver,
+        trackingSuspect: r.tracking_suspect,
+        headline: r.headline,
+        line: r.line,
+      })),
+    }
+  })
+
   // Step 43 — budget pacing. Always the CURRENT calendar month (not the report's
   // usual date-range presets) — pacing is inherently "this month so far," a custom
   // range wouldn't mean anything for it. Timezone: uses server-local calendar days

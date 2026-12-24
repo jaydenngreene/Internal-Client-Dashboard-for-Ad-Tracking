@@ -41,8 +41,10 @@ describe('scheduler', () => {
     expect(at('creative_results')).toBe(hm(5, 15))
     expect(at('rec_followups')).toBe(hm(5, 20))
     expect(at('breakouts')).toBe(hm(5, 25))
+    expect(at('meta_rejections')).toBe(hm(6, 10))
     expect(at('funnel_alerts')).toBe(hm(9, 0))
     expect(at('slack_updates')).toBe(hm(8, 0))
+    expect(at('spike_flags')).toBe(hm(7, 45))
     expect(at('audience_sync')).toBe(hm(23, 0))
     expect(at('warehouse_export')).toBe(hm(23, 30))
     expect(at('recommendation_outcomes')).toBe(0)
@@ -69,6 +71,10 @@ describe('scheduler', () => {
     expect(at('breakouts')).toBeGreaterThan(at('rulebook_evaluate'))
     // Cloud tasks: health check 5:30 AM, brief 6:00 AM come after every card job.
     expect(Math.max(...order)).toBeLessThan(hm(5, 30))
+    // Spike flags read this morning's ad costs and the rulebook's target, and post before
+    // the 8 AM Slack updates (the weekly cpm_jump checks them).
+    expect(at('spike_flags')).toBeGreaterThan(at('rulebook_evaluate'))
+    expect(at('spike_flags')).toBeLessThan(at('slack_updates'))
   })
 
   it('rulebook_evaluate is wired at 4:45 AM ET', () => {

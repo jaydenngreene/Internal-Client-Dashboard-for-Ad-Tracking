@@ -47,3 +47,44 @@ describe('ownership resolver table', () => {
     expect(RESOLVERS['/reports/agency-overview']).toBe('skip')
   })
 })
+
+// 2026-12-23: two creative-testing routes shipped with no entry here and
+// answered every dashboard call with a 500. Every route registered in the
+// dashboard group must have a resolver.
+describe('every dashboard route has an ownership resolver', () => {
+  it('no route in the dashboard group is missing from RESOLVERS', { timeout: 60000 }, async () => {
+    const fs = await import('fs')
+    const path = await import('path')
+    const { RESOLVERS } = await import('../ownership')
+    const src = path.resolve(__dirname, '../..')
+    const index = fs.readFileSync(path.join(src, 'index.ts'), 'utf8')
+    const start = index.indexOf("instance.addHook('preHandler', requireOwnership)")
+    expect(start).toBeGreaterThan(0)
+    // The dashboard group ends at the first "  }" + ")" after its requireOwnership hook.
+    const close = /\n {2}\}\r?\n\)/g
+    close.lastIndex = start
+    const end = close.exec(index)?.index ?? index.length
+    const block = index.slice(start, end)
+    const names = [...block.matchAll(/instance\.register\((\w+)\)/g)].map((m) => m[1])
+    expect(names.length).toBeGreaterThan(5)
+    const missing: string[] = []
+    for (const name of names) {
+      const imp = index.match(new RegExp(`import \\{[^}]*\\b${name}\\b[^}]*\\} from '(\\./routes/[^']+)'`))
+      if (!imp) continue
+      const file = path.join(src, `${imp[1]}.ts`)
+      if (!fs.existsSync(file)) continue
+      // Some route files add their own entries when imported.
+      await import(file)
+      const whole = fs.readFileSync(file, 'utf8')
+      // Only the routes inside the plugin registered here (a file can hold several groups).
+      const at = whole.search(new RegExp(`export (async )?(function|const) ${name}\\b`))
+      if (at < 0) continue
+      const next = whole.indexOf('\nexport ', at + 1)
+      const code = whole.slice(at, next > 0 ? next : undefined)
+      for (const m of code.matchAll(/app\.(?:get|post|put|patch|delete)(?:<[^>]*>)?\('([^']+)'/g)) {
+        if (!(m[1] in RESOLVERS)) missing.push(`${m[1]} (${imp[1]})`)
+      }
+    }
+    expect(missing).toEqual([])
+  })
+})

@@ -7,7 +7,7 @@ import { clientForChannel, gate, kadoUserFor } from './gate'
 import { uploadBlob, uploadBytes } from './uploads'
 import { cleanVideo, stripEnabled, stripImageBytes } from './stripMetadata'
 import {
-  adsManagerLink, fetchImage, fixHint, imageCreativeParams, listAdsets, listAudiences, listCampaigns, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
+  adsManagerLink, createCreativeEnhancementsOff, fetchImage, fixHint, imageCreativeParams, listAdsets, listAudiences, listCampaigns, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MetaAdset, pickThumbnail,
   uploadAdImage, uploadVideo, videoAdsetParams, videoContext, VideoContext, videoCreativeParams, videoTiming, waitForVideo,
 } from './meta'
 import {
@@ -411,11 +411,11 @@ export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHo
           const imageHash = await retry(() => uploadAdImage(ctx, bytes))
           o.made.video = imageHash
           step(i, 'creative')
-          const creative = await retry(() =>
+          const creative = await createCreativeEnhancementsOff((skipFeatures) => retry(() =>
             metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, imageCreativeParams(ctx, {
-              name: item.adName, imageHash, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
+              name: item.adName, imageHash, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags, skipFeatures,
             }))
-          )
+          ))
           o.made.creative = String(creative.id)
           await save(i, 'meta_creative_id', o.made.creative)
           step(i, 'ready')
@@ -438,11 +438,11 @@ export async function buildBatch(r: VideoAdRequest, batch: Batch, hooks: BuildHo
         await waitForVideo(ctx, videoId)
         const thumbnailUrl = await pickThumbnail(ctx, videoId)
         step(i, 'creative')
-        const creative = await retry(() =>
+        const creative = await createCreativeEnhancementsOff((skipFeatures) => retry(() =>
           metaGraph('POST', `${ctx.account}/adcreatives`, ctx.token, videoCreativeParams(ctx, {
-            name: item.adName, videoId, thumbnailUrl, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags,
+            name: item.adName, videoId, thumbnailUrl, primaryText: item.primaryText, headline: item.headline, description: item.description, cta: r.cta, link: item.landingUrl, urlTags: r.urlTags, skipFeatures,
           }))
-        )
+        ))
         o.made.creative = String(creative.id)
         await save(i, 'meta_creative_id', o.made.creative)
         step(i, 'ready')

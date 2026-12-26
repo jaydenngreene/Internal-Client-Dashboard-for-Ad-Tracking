@@ -103,10 +103,11 @@ describe('house style', () => {
     expect(linkAgentMentions('@Ava can you, and email ava@x.com', new Map([['ava', AVA]]))).toBe(`<@${AVA}> can you, and email ava@x.com`)
     expect(withMentions('@Jayden OK to schedule? @Marcus', agentIds, JAYDEN)).toBe(`<@${JAYDEN}> OK to schedule? <@${MARCUS}>`)
   })
-  it('the prompt says Jayden wins over notes and rules, drafts only, ET, no dashes', () => {
+  it('the prompt says follow the rules, ask Jayden before an exception, drafts only, ET, no dashes', () => {
     const p = systemPrompt('ava')
-    expect(p).toMatch(/Jayden's word is final/)
-    expect(p).toMatch(/27%/)
+    expect(p).toMatch(/stop and ask him once/)
+    expect(p).toMatch(/Do you want 27% anyway\?/)
+    expect(p).toMatch(/Just this time, or from now on\?/)
     expect(p).toMatch(/Drafts only/)
     expect(p).toMatch(/US Eastern \(ET\)/)
     expect(p).not.toMatch(/[—–]/)

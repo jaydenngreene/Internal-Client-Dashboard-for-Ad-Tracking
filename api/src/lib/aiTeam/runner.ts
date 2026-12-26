@@ -27,7 +27,11 @@ export interface MessagesClient {
 }
 
 let realClient: MessagesClient | null = null
+export const NO_API_KEY =
+  "Kado has no Anthropic API key (ANTHROPIC_API_KEY isn't set in Railway on the Kado API service). Jayden needs to add it, then message me again."
+
 function defaultClient(): MessagesClient {
+  if (!process.env.ANTHROPIC_API_KEY?.trim()) throw new Error(NO_API_KEY)
   realClient ??= new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }) as unknown as MessagesClient
   return realClient
 }

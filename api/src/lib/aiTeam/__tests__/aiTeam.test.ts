@@ -16,7 +16,7 @@ import { cleanReply, splitForSlack, threadTranscript, linkAgentMentions } from '
 import { callCostUsd, dailyCapUsd } from '../cost'
 import { AGENTS, teamConfig, AgentKey } from '../roster'
 import { runTool, toolDefsFor, TOOL_NAMES } from '../tools'
-import { runTurn, MessagesClient } from '../runner'
+import { runTurn, MessagesClient, NO_API_KEY } from '../runner'
 import { systemPrompt, turnPrompt } from '../prompts'
 import { slugMap, playbookPart } from '../clientRules'
 import { withMentions, handleTeamEvent } from '../handle'
@@ -269,5 +269,20 @@ describe('playbook', () => {
     const real = fs.readFileSync(path, 'utf8')
     expect(playbookPart(real)).toContain('16. Client card')
     expect(real).not.toMatch(/[\u2014\u2013]/)
+  })
+})
+
+describe('review chain and missing key', () => {
+  it('a missing API key gives a plain message, not an SDK error', async () => {
+    const old = process.env.ANTHROPIC_API_KEY
+    delete process.env.ANTHROPIC_API_KEY
+    await expect(runTurn('ava', 'x', { agent: 'ava', channel: 'C', threadTs: '1', askedBy: 'Jayden' })).rejects.toThrow(NO_API_KEY)
+    if (old !== undefined) process.env.ANTHROPIC_API_KEY = old
+  })
+  it('Ava sends drafts to Marcus, and Marcus reports to Jayden', async () => {
+    const { AGENTS } = await import('../roster')
+    expect(AGENTS.ava.job.join(' ')).toContain('tag @Marcus')
+    expect(AGENTS.marcus.job.join(' ')).toContain('What Marcus checks')
+    expect(AGENTS.marcus.tools).toContain('get_playbook')
   })
 })

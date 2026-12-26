@@ -2,7 +2,7 @@ import { etToday } from '../metrics/etDate'
 import { dailyCapUsd } from './cost'
 import { decide, IncomingEvent } from './decide'
 import { AGENTS, AgentKey, teamConfig } from './roster'
-import { runTurn, teamModel } from './runner'
+import { NO_API_KEY, runTurn, teamModel } from './runner'
 import { agentUserIds, postAs, react, SlackMessage, threadMessages, userName } from './slack'
 import { claimMessage, listNotes, listTasks, logTurn, spentTodayUsd } from './store'
 import { cleanReply, linkAgentMentions, Speaker, splitForSlack, threadTranscript } from './text'
@@ -103,6 +103,7 @@ export async function handleTeamEvent(agent: AgentKey, event: IncomingEvent): Pr
       toolCalls: [],
       error: msg.slice(0, 500),
     }).catch(() => undefined)
-    await postAs(agent, event.channel, cleanReply(`Something broke on my end, so I couldn't finish this (${msg.slice(0, 200)}).`), d.threadTs)
+    const text = msg === NO_API_KEY ? NO_API_KEY : `Something broke on my end, so I couldn't finish this (${msg.slice(0, 200)}).`
+    await postAs(agent, event.channel, cleanReply(text), d.threadTs)
   }
 }

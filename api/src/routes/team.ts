@@ -44,9 +44,11 @@ export async function teamRoutes(app: FastifyInstance) {
       ),
       atLeast(ctx.role, 'admin')
         ? db.query(
-            `SELECT ti.id, ti.email, ti.first_name, ti.last_name, ti.role, ti.all_clients, ti.client_ids, ti.created_at, ti.expires_at
+            // Expired ones stay listed for 30 days so they can be sent again (2026-12-26).
+            `SELECT ti.id, ti.email, ti.first_name, ti.last_name, ti.role, ti.all_clients, ti.client_ids, ti.created_at, ti.expires_at,
+                    ti.expires_at <= NOW() AS expired
              FROM team_invites ti
-             WHERE ti.owner_user_id = $1 AND ti.accepted_at IS NULL AND ti.revoked_at IS NULL AND ti.expires_at > NOW()
+             WHERE ti.owner_user_id = $1 AND ti.accepted_at IS NULL AND ti.revoked_at IS NULL AND ti.expires_at > NOW() - INTERVAL '30 days'
              ORDER BY ti.created_at DESC`,
             [ctx.ownerUserId]
           )
@@ -123,6 +125,39 @@ export async function teamRoutes(app: FastifyInstance) {
       role,
       allClients,
       clientIds,
+    })
+    return reply.code(201).send({ id: invite.id, link: invite.link, expires_at: invite.expiresAt })
+  })
+
+  // Resend (2026-12-26): a fresh link and email for an open or expired invite,
+  // with the same name, role and clients. The old link stops working.
+  app.post<{ Params: { inviteId: string } }>('/team/invites/:inviteId/resend', async (req, reply) => {
+    const ctx = await adminContext(req, reply)
+    if (!ctx) return
+    const { rows } = await db.query<{ email: string; first_name: string; last_name: string; role: string; all_clients: boolean; client_ids: string[] }>(
+      `SELECT email, first_name, last_name, role, all_clients, client_ids FROM team_invites
+       WHERE id = $1 AND owner_user_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
+      [req.params.inviteId, ctx.ownerUserId]
+    )
+    const inv = rows[0]
+    if (!inv) return reply.code(404).send({ error: 'That invite was accepted or cancelled. Send a new one instead.' })
+    if (!isRole(inv.role)) return reply.code(400).send({ error: 'That invite has a role Kado no longer uses. Send a new one instead.' })
+    const notTeam = await teamEmailError(inv.email)
+    if (notTeam) return reply.code(400).send({ error: notTeam })
+    const { rows: existing } = await db.query(
+      `SELECT 1 FROM users u WHERE u.email = $1 AND (u.id = $2 OR EXISTS (SELECT 1 FROM team_members tm WHERE tm.owner_user_id = $2 AND tm.user_id = u.id))`,
+      [inv.email, ctx.ownerUserId]
+    )
+    if (existing.length > 0) return reply.code(409).send({ error: `${inv.email} is already on the team.` })
+    const invite = await createInvite({
+      ownerUserId: ctx.ownerUserId,
+      invitedBy: req.userId!,
+      email: inv.email,
+      firstName: inv.first_name,
+      lastName: inv.last_name,
+      role: inv.role,
+      allClients: inv.all_clients,
+      clientIds: inv.client_ids ?? [],
     })
     return reply.code(201).send({ id: invite.id, link: invite.link, expires_at: invite.expiresAt })
   })

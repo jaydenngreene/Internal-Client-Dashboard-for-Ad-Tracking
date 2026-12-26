@@ -38,8 +38,10 @@ export interface DecideInput {
 export interface Decision {
   respond: boolean
   reason: string
-  /** Where the reply goes. */
+  /** The conversation this belongs to (thread root, or the message itself). */
   threadTs: string
+  /** Where to post the reply: a thread ts, or undefined to post right in the chat (DMs with dmThreads off). */
+  postTs?: string
   senderKind: 'human' | 'agent' | null
 }
 
@@ -74,7 +76,7 @@ export function lastAgentInThread(thread: SlackMessage[], agentIds: Map<string, 
 export function decide(input: DecideInput): Decision {
   const { self, selfUserId, event, agentIds, team, thread } = input
   const threadTs = event.thread_ts ?? event.ts
-  const no = (reason: string, senderKind: Decision['senderKind'] = null): Decision => ({ respond: false, reason, threadTs, senderKind })
+  const no = (reason: string, senderKind: Decision['senderKind'] = null): Decision => ({ respond: false, reason, threadTs, postTs: threadTs, senderKind })
 
   if (!OK_SUBTYPES.has(event.subtype)) return no(`subtype ${event.subtype}`)
   const sender = event.user
@@ -86,7 +88,8 @@ export function decide(input: DecideInput): Decision {
   const isDm = event.channel_type === 'im'
   if (isDm) {
     if (senderKind !== 'human') return no('agents do not DM each other', senderKind)
-    return { respond: true, reason: 'DM', threadTs, senderKind }
+    const inline = !team.dmThreads && !event.thread_ts
+    return { respond: true, reason: 'DM', threadTs, postTs: inline ? undefined : threadTs, senderKind }
   }
   if (!team.channels.includes(event.channel)) return no('channel not on AI_TEAM_CHANNELS', senderKind)
 
@@ -94,12 +97,12 @@ export function decide(input: DecideInput): Decision {
     return no('agent loop limit: waiting for a person', senderKind)
   }
 
-  if (mentions(event.text, selfUserId)) return { respond: true, reason: 'mentioned', threadTs, senderKind }
+  if (mentions(event.text, selfUserId)) return { respond: true, reason: 'mentioned', threadTs, postTs: threadTs, senderKind }
   const mentionsAnotherAgent = [...agentIds.keys()].some((id) => id !== selfUserId && mentions(event.text, id))
   if (mentionsAnotherAgent) return no('another agent was mentioned', senderKind)
 
   if (senderKind === 'human' && event.thread_ts && lastAgentInThread(thread, agentIds, event.ts) === self) {
-    return { respond: true, reason: 'reply in my thread', threadTs, senderKind }
+    return { respond: true, reason: 'reply in my thread', threadTs, postTs: threadTs, senderKind }
   }
   return no('not for me', senderKind)
 }

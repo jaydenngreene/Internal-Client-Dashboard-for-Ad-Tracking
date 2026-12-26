@@ -104,10 +104,12 @@ export interface TeamConfig {
   humans: string[]
   channels: string[]
   boss: string | null
+  /** DMs: reply in threads (true) or right in the chat (false, the default). AI_TEAM_DM_THREADS=on. */
+  dmThreads: boolean
 }
 
 export function teamConfig(env: NodeJS.ProcessEnv = process.env): TeamConfig {
   const humans = idList(env.AI_TEAM_HUMANS)
   const boss = env.AI_TEAM_BOSS?.trim() || humans[0] || null
-  return { humans: boss && !humans.includes(boss) ? [boss, ...humans] : humans, channels: idList(env.AI_TEAM_CHANNELS), boss }
+  return { humans: boss && !humans.includes(boss) ? [boss, ...humans] : humans, channels: idList(env.AI_TEAM_CHANNELS), boss, dmThreads: /^(on|true|1|yes)$/i.test(env.AI_TEAM_DM_THREADS?.trim() ?? '') }
 }

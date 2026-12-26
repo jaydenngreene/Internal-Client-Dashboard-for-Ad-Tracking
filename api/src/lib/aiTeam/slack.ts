@@ -61,6 +61,14 @@ export async function threadMessages(key: AgentKey, channel: string, threadTs: s
   return r.ok ? (r.messages ?? []) : []
 }
 
+/** Recent top-level messages in a channel or DM, oldest first (for DMs without threads). */
+export async function recentMessages(key: AgentKey, channel: string, limit = 20): Promise<SlackMessage[]> {
+  const token = agentToken(key)
+  if (!token) return []
+  const r = await call<{ messages?: Array<SlackMessage & { thread_ts?: string }> }>(token, 'conversations.history', { channel, limit }, true)
+  return r.ok ? (r.messages ?? []).filter((m) => !m.thread_ts || m.thread_ts === m.ts).reverse() : []
+}
+
 export async function postAs(
   key: AgentKey,
   channel: string,

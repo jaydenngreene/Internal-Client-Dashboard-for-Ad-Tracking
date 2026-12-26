@@ -73,6 +73,7 @@ import { revenueBasisStatus, startRevenueBasisGuard } from './lib/metrics/storeR
 import { costScopeHealth } from './lib/costs/sync'
 import { costRoutes } from './routes/costs'
 import { logAction } from './lib/auditLog'
+import { startAiTeamRecovery } from './lib/aiTeam/recover'
 
 dotenv.config({ path: path.join(__dirname, '../../../.env') })
 
@@ -320,6 +321,8 @@ const start = async () => {
     await app.listen({ port, host: '0.0.0.0' })
     console.log(`API running on port ${port}`)
     await assertDbTimezone()
+    // Re-answer AI team messages a restart cut off (3 minutes in, after the old container stops).
+    startAiTeamRecovery()
     // Net sales only takes effect once every purchase has it (startup + hourly).
     startRevenueBasisGuard()
     // Ad-cost sync, LTV refresh, and audience sync only ever run while this

@@ -174,10 +174,12 @@ describe('tools', () => {
       // Every Klaviyo write outside goLive.ts goes through klaviyoPost's allowlist.
       if (f !== 'klaviyoDrafts.ts' && /klaviyo/i.test(src)) expect(src, `${f} writes to Klaviyo outside klaviyoPost`).not.toMatch(/method:\s*['"`](POST|PUT)/i)
     }
-    // The single write path in klaviyoDrafts.ts is a POST behind isDraftPath.
+    // The two write paths in klaviyoDrafts.ts are POSTs behind isDraftPath: JSON creates, and the image file upload.
     const drafts = read('klaviyoDrafts.ts')
-    expect(drafts.match(/method:\s*'POST'/g)).toHaveLength(1)
+    expect(drafts.match(/method:\s*'POST'/g)).toHaveLength(2)
     expect(drafts).toMatch(/if \(!isDraftPath\(path\)\) throw/)
+    expect(drafts).toMatch(/if \(!isDraftPath\('image-upload'\)\) throw/)
+    expect(drafts).toMatch(/fetch\(`\$\{BASE\}image-upload`/)
   })
 })
 

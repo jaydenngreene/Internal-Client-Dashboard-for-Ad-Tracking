@@ -14,6 +14,7 @@ import {
   hasUnsubscribe,
   isDraftPath,
   klaviyoPost,
+  imageKind,
 } from '../klaviyoDrafts'
 import { announcementText, storeGet, trimProduct, STORE_MAX_BYTES } from '../storeRead'
 
@@ -99,6 +100,8 @@ describe('account check', () => {
     expect(accountMatches(client, { id: 'a', organization_name: null, website_url: 'https://www.acmesocks.com/', default_sender_name: null, default_sender_email: null, timezone: null, test_account: null }).ok).toBe(true)
     expect(accountMatches(client, { id: 'a', organization_name: null, website_url: null, default_sender_name: null, default_sender_email: 'news@mail.acmesocks.com', timezone: null, test_account: null }).ok).toBe(true)
     expect(accountMatches({ ...client, name: 'O.K.O.', hosts: [] }, { id: 'a', organization_name: 'OKO', website_url: null, default_sender_name: null, default_sender_email: null, timezone: null, test_account: null }).ok).toBe(true)
+    expect(accountMatches({ ...client, name: 'oko', hosts: ['okonutrition.com'] }, { id: 'a', organization_name: 'OKO Nutrition', website_url: null, default_sender_name: null, default_sender_email: null, timezone: null, test_account: null }).ok).toBe(true)
+    expect(accountMatches({ ...client, name: 'oko', hosts: ['okonutrition.com'] }, { id: 'a', organization_name: 'Brooko Supply', website_url: null, default_sender_name: null, default_sender_email: null, timezone: null, test_account: null }).ok).toBe(false)
     expect(accountMatches(client, { id: 'a', organization_name: 'Other Brand', website_url: 'https://otherbrand.com', default_sender_name: 'Other', default_sender_email: 'x@otherbrand.com', timezone: null, test_account: null }).ok).toBe(false)
   })
   it('a mismatched account is refused before any write, for every write tool', async () => {
@@ -376,5 +379,58 @@ describe('draft naming (Jayden, Dec 26)', () => {
     expect(draftName('Holiday Drop | 2026-12-28 | draft')).toBe('Holiday Drop | 2026-12-28 - Draft')
     expect(liveName('Holiday Drop | 2026-12-28 - Draft')).toBe('Holiday Drop | 2026-12-28')
     expect(AI_DRAFT_TAG).toBe('Draft')
+  })
+})
+
+describe('image upload from a file', () => {
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)])
+  it('knows image types by their bytes', () => {
+    expect(imageKind(PNG)?.mime).toBe('image/png')
+    expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]))?.ext).toBe('jpg')
+    expect(imageKind(Buffer.from('<svg></svg>'))).toBeNull()
+  })
+  it('sends the file as multipart to image-upload after the account check', async () => {
+    mockClient()
+    let sent: RequestInit | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (u: string | URL, init?: RequestInit) => {
+        const url = String(u)
+        calls.push({ url, method: init?.method ?? 'GET', body: undefined })
+        if (url.endsWith('/api/accounts')) return json(ACCOUNT_OK)
+        if (url.endsWith('/api/image-upload')) {
+          sent = init
+          return json({ data: { id: 'IMG1', attributes: { image_url: 'https://d3k81ch9hvuctc.cloudfront.net/x.png', name: 'oko hero' } } })
+        }
+        throw new Error('unexpected ' + url)
+      })
+    )
+    const r = await runTool('ava', 'klaviyo_upload_image', { client_id: CID, file_base64: 'data:image/png;base64,' + PNG.toString('base64'), name: 'oko hero.png' }, ctx)
+    expect(r.isError).toBeFalsy()
+    expect(JSON.parse(r.content).image_url).toContain('cloudfront')
+    expect(sent?.body).toBeInstanceOf(FormData)
+    const f = (sent!.body as FormData).get('file') as File
+    expect(f.name).toBe('oko hero.png')
+    expect(f.type).toBe('image/png')
+    expect((sent!.headers as Record<string, string>)['content-type']).toBeUndefined()
+  })
+  it('refuses bad input before calling Klaviyo', async () => {
+    mockClient()
+    mockFetch(() => json(ACCOUNT_OK))
+    const bad: Array<[Record<string, unknown>, RegExp]> = [
+      [{ client_id: CID, file_base64: PNG.toString('base64') }, /name is required/],
+      [{ client_id: CID, file_base64: Buffer.from('<svg/>').toString('base64'), name: 'x' }, /not a PNG/],
+      [{ client_id: CID, file_base64: 'not base64!!', name: 'x' }, /not valid base64/],
+      [{ client_id: CID, file_base64: PNG.toString('base64'), name: 'x', url: 'https://a.com/x.png' }, /not both/],
+      [{ client_id: CID }, /Give url/],
+      [{ client_id: CID, file_base64: Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]).toString('base64'), name: 'x' }, /up to 5 MB/],
+    ]
+    for (const [input, msg] of bad) {
+      calls = []
+      const r = await runTool('ava', 'klaviyo_upload_image', input, ctx)
+      expect(r.isError).toBe(true)
+      expect(r.content).toMatch(msg)
+      expect(klaviyoWrites()).toHaveLength(0)
+    }
   })
 })

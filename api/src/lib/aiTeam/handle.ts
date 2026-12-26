@@ -3,7 +3,7 @@ import { dailyCapUsd } from './cost'
 import { decide, IncomingEvent } from './decide'
 import { AGENTS, AgentKey, teamConfig } from './roster'
 import { NO_API_KEY, runTurn, teamModel } from './runner'
-import { agentUserIds, postAs, react, SlackMessage, threadMessages, userName } from './slack'
+import { agentUserIds, postAs, react, recentMessages, SlackMessage, threadMessages, userName } from './slack'
 import { claimMessage, listNotes, listTasks, logTurn, spentTodayUsd } from './store'
 import { cleanReply, linkAgentMentions, Speaker, splitForSlack, threadTranscript } from './text'
 import { turnPrompt } from './prompts'
@@ -35,7 +35,7 @@ export async function handleTeamEvent(agent: AgentKey, event: IncomingEvent): Pr
   const cap = dailyCapUsd()
   if ((await spentTodayUsd()) >= cap) {
     if (d.senderKind === 'human') {
-      await postAs(agent, event.channel, `I've hit today's AI budget ($${cap}). I'll pick this up tomorrow, or raise AI_TEAM_DAILY_USD in Railway.`, d.threadTs)
+      await postAs(agent, event.channel, `I've hit today's AI budget ($${cap}). I'll pick this up tomorrow, or raise AI_TEAM_DAILY_USD in Railway.`, d.postTs)
     }
     return
   }
@@ -48,7 +48,9 @@ export async function handleTeamEvent(agent: AgentKey, event: IncomingEvent): Pr
     speakers.set(id, { name: AGENTS[key].name, kind: key === agent ? 'self' : 'agent' })
     names.set(id, AGENTS[key].name)
   }
-  const messages = thread.length ? thread : [{ ts: event.ts, user: event.user, text: event.text }]
+  // A DM answered right in the chat has no thread, so the recent chat is the context.
+  const history = !thread.length && d.postTs === undefined ? await recentMessages(agent, event.channel) : []
+  const messages = thread.length ? thread : history.length ? history : [{ ts: event.ts, user: event.user, text: event.text }]
   for (const m of messages) {
     if (!m.user || speakers.has(m.user)) continue
     const n = await userName(agent, m.user)
@@ -71,7 +73,7 @@ export async function handleTeamEvent(agent: AgentKey, event: IncomingEvent): Pr
   try {
     const r = await runTurn(agent, prompt, ctx)
     const reply = withMentions(cleanReply(r.text || "I didn't get to an answer on that one. Can you say it another way?"), idToAgent, team.boss)
-    for (const part of splitForSlack(reply)) await postAs(agent, event.channel, part, d.threadTs)
+    for (const part of splitForSlack(reply)) await postAs(agent, event.channel, part, d.postTs)
     await logTurn({
       agent,
       channel: event.channel,
@@ -104,6 +106,6 @@ export async function handleTeamEvent(agent: AgentKey, event: IncomingEvent): Pr
       error: msg.slice(0, 500),
     }).catch(() => undefined)
     const text = msg === NO_API_KEY ? NO_API_KEY : `Something broke on my end, so I couldn't finish this (${msg.slice(0, 200)}).`
-    await postAs(agent, event.channel, cleanReply(text), d.threadTs)
+    await postAs(agent, event.channel, cleanReply(text), d.postTs)
   }
 }

@@ -29,7 +29,7 @@ const agentIds = new Map<string, AgentKey>([
   [MARCUS, 'marcus'],
   [AVA, 'ava'],
 ])
-const team = { humans: [JAYDEN], channels: ['CTEAM'], boss: JAYDEN }
+const team = { humans: [JAYDEN], channels: ['CTEAM'], boss: JAYDEN, dmThreads: false }
 const ev = (e: Partial<IncomingEvent>): IncomingEvent => ({ type: 'message', channel: 'CTEAM', ts: '100.1', user: JAYDEN, text: 'hi', ...e })
 const ava = (e: Partial<IncomingEvent>, thread: { ts: string; user: string; text?: string }[] = []) =>
   decide({ self: 'ava', selfUserId: AVA, event: ev(e), agentIds, team, thread })
@@ -118,7 +118,7 @@ describe('house style', () => {
 
 describe('config and cost', () => {
   it('boss defaults to the first human and is always on the list', () => {
-    expect(teamConfig({ AI_TEAM_HUMANS: 'U1, U2', AI_TEAM_CHANNELS: 'C1' })).toEqual({ humans: ['U1', 'U2'], channels: ['C1'], boss: 'U1' })
+    expect(teamConfig({ AI_TEAM_HUMANS: 'U1, U2', AI_TEAM_CHANNELS: 'C1' })).toEqual({ humans: ['U1', 'U2'], channels: ['C1'], boss: 'U1', dmThreads: false })
     expect(teamConfig({ AI_TEAM_HUMANS: 'U2', AI_TEAM_BOSS: 'U1' }).humans).toEqual(['U1', 'U2'])
   })
   it('prices a call', () => {
@@ -284,5 +284,23 @@ describe('review chain and missing key', () => {
     expect(AGENTS.ava.job.join(' ')).toContain('tag @Marcus')
     expect(AGENTS.marcus.job.join(' ')).toContain('What Marcus checks')
     expect(AGENTS.marcus.tools).toContain('get_playbook')
+  })
+})
+
+describe('DM replies', () => {
+  it('answers a DM right in the chat by default, for both agents', () => {
+    expect(ava({ channel: 'D1', channel_type: 'im' }).postTs).toBeUndefined()
+    const m = decide({ self: 'marcus', selfUserId: MARCUS, event: ev({ channel: 'D2', channel_type: 'im' }), agentIds, team, thread: [] })
+    expect(m.respond).toBe(true)
+    expect(m.postTs).toBeUndefined()
+  })
+  it('stays in a thread if Jayden replied in one, and threads everything with AI_TEAM_DM_THREADS=on', () => {
+    expect(ava({ channel: 'D1', channel_type: 'im', thread_ts: '90.1' }).postTs).toBe('90.1')
+    const threaded = decide({ self: 'ava', selfUserId: AVA, event: ev({ channel: 'D1', channel_type: 'im' }), agentIds, team: { ...team, dmThreads: true }, thread: [] })
+    expect(threaded.postTs).toBe('100.1')
+    expect(teamConfig({ AI_TEAM_DM_THREADS: 'on' }).dmThreads).toBe(true)
+  })
+  it('channel replies still go in threads', () => {
+    expect(ava({ text: `<@${AVA}> hi` }).postTs).toBe('100.1')
   })
 })

@@ -18,7 +18,7 @@ import { AGENTS, teamConfig, AgentKey } from '../roster'
 import { runTool, toolDefsFor, TOOL_NAMES } from '../tools'
 import { runTurn, MessagesClient } from '../runner'
 import { systemPrompt, turnPrompt } from '../prompts'
-import { slugMap } from '../clientRules'
+import { slugMap, playbookPart } from '../clientRules'
 import { withMentions, handleTeamEvent } from '../handle'
 import { aiTeamSlackRoutes, aiTeamAgentRoutes } from '../../../routes/aiTeam'
 
@@ -245,5 +245,29 @@ describe('routes', () => {
     expect(bad.statusCode).toBe(400)
     const notHers = await app.inject({ method: 'POST', url: '/team/tool', payload: { agent: 'marcus', tool: 'klaviyo_flows', input: {} } })
     expect(notHers.statusCode).toBe(400)
+  })
+})
+
+describe('playbook', () => {
+  const text = '# Book\n\nIntro line.\n\n## 1. Rules\n\nRule one.\n\n## 2. The job\n\nStep one.\n'
+  it('gives the contents with no section', () => {
+    const out = playbookPart(text)
+    expect(out).toContain('Intro line.')
+    expect(out).toContain('1. Rules')
+    expect(out).toContain('2. The job')
+    expect(out).not.toContain('Rule one.')
+  })
+  it('gives one section by number', () => {
+    expect(playbookPart(text, 2)).toBe('## 2. The job\n\nStep one.')
+    expect(playbookPart(text, 1)).not.toContain('Step one.')
+    expect(playbookPart(text, 9)).toContain('No section 9')
+  })
+  it('the real klaviyo playbook has 16 sections and no dashes', async () => {
+    const fs = await import('node:fs')
+    const path = 'C:/Users/socia/Projects/gcg-agents/playbooks/klaviyo.md'
+    if (!fs.existsSync(path)) return
+    const real = fs.readFileSync(path, 'utf8')
+    expect(playbookPart(real)).toContain('16. Client card')
+    expect(real).not.toMatch(/[\u2014\u2013]/)
   })
 })

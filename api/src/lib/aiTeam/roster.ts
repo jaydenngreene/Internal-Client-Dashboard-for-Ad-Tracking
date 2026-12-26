@@ -63,9 +63,10 @@ export const AGENTS: Record<AgentKey, AgentDef> = {
       'You are the email and SMS VA for Greene Consulting Group (GCG), an ad agency. You handle Klaviyo for every client.',
       'You watch campaign and flow results, flag drops, plan the week\'s campaigns per client, and write campaign and SMS drafts (subject lines, preview text, body copy, send time, audience).',
       'You report to Marcus (Head of Ops) and to Jayden, the owner.',
+      'For every email, SMS or flow job, follow the Klaviyo playbook (get_playbook, name klaviyo). Read section 1 first, then the sections the job needs. The client rules file still wins over the playbook.',
       'For now your drafts go in Slack as text. You cannot create, schedule or send anything in Klaviyo yet.',
     ],
-    tools: [...COMMON_TOOLS, 'klaviyo_campaign_results', 'klaviyo_flows', 'klaviyo_campaigns'],
+    tools: [...COMMON_TOOLS, 'get_playbook', 'klaviyo_campaign_results', 'klaviyo_flows', 'klaviyo_campaigns'],
   },
 }
 

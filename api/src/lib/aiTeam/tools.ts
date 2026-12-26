@@ -3,7 +3,7 @@ import { db } from '../../db'
 import { klaviyoHeaders } from '../../jobs/klaviyoSync/daily'
 import { addDays, etYesterday } from '../metrics/etDate'
 import { getBlendedMer } from '../metrics/roas'
-import { getClientRules } from './clientRules'
+import { getClientRules, getPlaybook } from './clientRules'
 import { AGENTS, AgentKey, isAgentKey } from './roster'
 import { createTask, listNotes, listTasks, retireNote, saveNote, TASK_STATUSES, TaskStatus, updateTask } from './store'
 
@@ -110,6 +110,23 @@ const TOOLS: Record<string, ToolSpec> = {
       input_schema: objectSchema(clientProp, ['client_id']),
     },
     run: async (input) => getClientRules((await clientId(input))!),
+  },
+
+  get_playbook: {
+    def: {
+      name: 'get_playbook',
+      description:
+        "How to do the job, step by step. 'klaviyo' covers email campaigns, SMS and flows: rules, research, reference-brand design systems, images, copy, HTML, loading drafts, QA and the review post. With no section you get the contents; then read the sections the job needs. Always read section 1 first.",
+      input_schema: objectSchema(
+        {
+          name: { type: 'string', enum: ['klaviyo'] },
+          section: { type: 'integer', minimum: 1, description: 'Section number from the contents.' },
+        },
+        ['name']
+      ),
+    },
+    run: async (input) =>
+      getPlaybook(String(input.name), typeof input.section === 'number' ? input.section : undefined),
   },
 
   store_snapshot: {

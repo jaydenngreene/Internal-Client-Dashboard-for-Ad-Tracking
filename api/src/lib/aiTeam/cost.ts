@@ -1,3 +1,4 @@
+import { etToday } from '../metrics/etDate'
 // Pure: dollars for one Claude API call (per 1M tokens). Cache writes are
 // 1.25x input (5-minute cache), cache reads as listed.
 
@@ -34,8 +35,13 @@ export function callCostUsd(model: string, u: UsageLike): number {
   return Math.round(cost * 10000) / 10000
 }
 
+/** One-day raises Jayden asked for, by ET date. Each ends on its own at midnight ET. */
+export const ONE_DAY_CAPS: Record<string, number> = { '2026-12-26': 6 }
+
 /** AI_TEAM_DAILY_USD: the team's spending cap per ET day. Default $3.30, so $100 of API credits lasts a month. */
-export function dailyCapUsd(env: NodeJS.ProcessEnv = process.env): number {
+export function dailyCapUsd(env: NodeJS.ProcessEnv = process.env, today: string = etToday()): number {
+  const raise = ONE_DAY_CAPS[today]
+  if (raise) return raise
   const n = Number(env.AI_TEAM_DAILY_USD)
   return Number.isFinite(n) && n > 0 ? n : 3.3
 }

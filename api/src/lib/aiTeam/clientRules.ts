@@ -81,19 +81,33 @@ const playbookCache = new Map<string, Cache<string>>()
 export const PLAYBOOKS = ['klaviyo'] as const
 
 /** Pure: the table of contents, or one numbered section, of a playbook. */
-export function playbookPart(text: string, section?: number): string {
+export function playbookPart(text: string, section?: number, part?: string): string {
   const heads = [...text.matchAll(/^## (\d+)\. (.+)$/gm)]
   if (section === undefined) {
     const intro = text.slice(0, heads[0]?.index ?? text.length).trim()
-    const toc = heads.map((h) => `${h[1]}. ${h[2]}`).join('\n')
-    return `${intro}\n\nSections (ask for one by number):\n${toc}`
+    const toc = heads
+      .map((h, i) => {
+        const body = text.slice(h.index, heads[i + 1]?.index ?? text.length)
+        const subs = [...body.matchAll(/^### (.+)$/gm)].map((m) => `   - ${m[1].trim()}`)
+        return [`${h[1]}. ${h[2]}`, ...subs].join('\n')
+      })
+      .join('\n')
+    return `${intro}\n\nSections (ask for a section by number, or one part of it by section and part name):\n${toc}`
   }
   const i = heads.findIndex((h) => Number(h[1]) === section)
   if (i < 0) return `No section ${section}. Sections are 1 to ${heads.length}.`
-  return text.slice(heads[i].index, heads[i + 1]?.index ?? text.length).trim()
+  const body = text.slice(heads[i].index, heads[i + 1]?.index ?? text.length).trim()
+  if (!part?.trim()) return body
+  const subs = [...body.matchAll(/^### (.+)$/gm)]
+  const want = part.trim().toLowerCase()
+  const j = subs.findIndex((m) => m[1].trim().toLowerCase().startsWith(want)) >= 0
+    ? subs.findIndex((m) => m[1].trim().toLowerCase().startsWith(want))
+    : subs.findIndex((m) => m[1].toLowerCase().includes(want))
+  if (j < 0) return `No part "${part}" in section ${section}. Parts: ${subs.map((m) => m[1].trim()).join('; ') || 'none'}.`
+  return body.slice(subs[j].index, subs[j + 1]?.index ?? body.length).trim()
 }
 
-export async function getPlaybook(name: string, section?: number): Promise<string> {
+export async function getPlaybook(name: string, section?: number, part?: string): Promise<string> {
   if (!process.env.GCG_AGENTS_GITHUB_TOKEN?.trim()) return NO_RULES_TOKEN
   if (!(PLAYBOOKS as readonly string[]).includes(name)) return `No playbook called ${name}. Playbooks: ${PLAYBOOKS.join(', ')}.`
   const hit = playbookCache.get(name)
@@ -104,5 +118,5 @@ export async function getPlaybook(name: string, section?: number): Promise<strin
     text = await res.text()
     playbookCache.set(name, { at: Date.now(), value: text })
   }
-  return playbookPart(text, section)
+  return playbookPart(text, section, part)
 }

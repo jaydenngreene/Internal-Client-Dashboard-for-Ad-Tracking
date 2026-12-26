@@ -16,7 +16,7 @@ import { cleanReply, splitForSlack, threadTranscript, linkAgentMentions } from '
 import { callCostUsd, dailyCapUsd } from '../cost'
 import { AGENTS, teamConfig, AgentKey } from '../roster'
 import { runTool, toolDefsFor, TOOL_NAMES } from '../tools'
-import { runTurn, MessagesClient, NO_API_KEY } from '../runner'
+import { runTurn, MessagesClient, NO_API_KEY, withRollingCache } from '../runner'
 import { systemPrompt, turnPrompt } from '../prompts'
 import { slugMap, playbookPart } from '../clientRules'
 import { withMentions, handleTeamEvent } from '../handle'
@@ -278,6 +278,15 @@ describe('playbook', () => {
     expect(playbookPart(text, 1)).not.toContain('Step one.')
     expect(playbookPart(text, 9)).toContain('No section 9')
   })
+  it('lists parts in the contents and gives one part by name', () => {
+    const t = '# B\n\n## 1. Rules\n\nR.\n\n## 12. Flows\n\nTop.\n\n### Overview\n\nO.\n\n### How to decide the flow design\n\nDecide.\n\n### Rebuilding all of a client\'s flows\n\nRebuild.\n'
+    expect(playbookPart(t)).toContain('   - How to decide the flow design')
+    expect(playbookPart(t, 12, 'how to decide')).toBe('### How to decide the flow design\n\nDecide.')
+    expect(playbookPart(t, 12, 'rebuilding')).toBe("### Rebuilding all of a client's flows\n\nRebuild.")
+    expect(playbookPart(t, 12, 'flow design')).toContain('Decide.')
+    expect(playbookPart(t, 12, 'nope')).toContain('No part "nope"')
+    expect(playbookPart(t, 12)).toContain('Rebuild.')
+  })
   it('the real klaviyo playbook has 16 sections and no dashes', async () => {
     const fs = await import('node:fs')
     const path = 'C:/Users/socia/Projects/gcg-agents/playbooks/klaviyo.md'
@@ -318,5 +327,22 @@ describe('DM replies', () => {
   })
   it('channel replies still go in threads', () => {
     expect(ava({ text: `<@${AVA}> hi` }).postTs).toBe('100.1')
+  })
+})
+
+describe('rolling prompt cache', () => {
+  it('puts one breakpoint on the last block only, without changing the original', () => {
+    const msgs = [
+      { role: 'user' as const, content: 'hi' },
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 't1', name: 'x', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: 'a' }, { type: 'tool_result' as const, tool_use_id: 't2', content: 'b' }] },
+    ]
+    const out = withRollingCache(msgs)
+    expect(JSON.stringify(out).match(/cache_control/g)).toHaveLength(1)
+    expect((out[2].content as Array<{ cache_control?: unknown }>)[1].cache_control).toEqual({ type: 'ephemeral' })
+    expect(JSON.stringify(msgs)).not.toContain('cache_control')
+  })
+  it('turns a plain first prompt into a cached text block', () => {
+    expect(withRollingCache([{ role: 'user', content: 'hello' }])[0].content).toEqual([{ type: 'text', text: 'hello', cache_control: { type: 'ephemeral' } }])
   })
 })

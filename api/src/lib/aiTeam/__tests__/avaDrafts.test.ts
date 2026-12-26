@@ -176,7 +176,7 @@ describe('templates', () => {
     expect(hasUnsubscribe('{{ unsubscribe_link }}')).toBe(true)
     expect(hasUnsubscribe('<a href="/unsubscribe">x</a>')).toBe(false)
   })
-  it('creates a CODE template after the account check, and warns on a loose name', async () => {
+  it('creates a CODE template after the account check, named with " - Draft"', async () => {
     mockClient()
     mockFetch((url, method) => {
       if (url.endsWith('/api/accounts')) return json(ACCOUNT_OK)
@@ -185,9 +185,9 @@ describe('templates', () => {
     const r = await runTool('ava', 'klaviyo_create_template', { client_id: CID, name: 'sale email', html: '<p>Hi</p>{% unsubscribe %}' }, ctx)
     const out = JSON.parse(r.content)
     expect(out).toMatchObject({ created: true, kind: 'template', id: 'TPL1', status: 'draft' })
-    expect(out.warnings.join(' ')).toMatch(/CLIENT \| Email/)
+    expect(out.name).toBe('sale email - Draft')
     const post = klaviyoWrites()[0]
-    expect(post.body).toEqual({ data: { type: 'template', attributes: { name: 'sale email', editor_type: 'CODE', html: '<p>Hi</p>{% unsubscribe %}' } } })
+    expect(post.body).toEqual({ data: { type: 'template', attributes: { name: 'sale email - Draft', editor_type: 'CODE', html: '<p>Hi</p>{% unsubscribe %}' } } })
     expect(calls.findIndex((c) => c.url.endsWith('/api/accounts'))).toBeLessThan(calls.indexOf(post))
   })
 })
@@ -230,7 +230,7 @@ describe('campaign drafts', () => {
     )
     expect(r.isError).toBe(false)
     const out = JSON.parse(r.content)
-    expect(out).toMatchObject({ created: true, id: 'CMP1', message_id: 'MSG1', template: 'attached TPL1', tag: 'tagged "AI draft"', link: 'https://www.klaviyo.com/campaign/CMP1/wizard' })
+    expect(out).toMatchObject({ created: true, id: 'CMP1', message_id: 'MSG1', template: 'attached TPL1', tag: 'tagged "Draft"', link: 'https://www.klaviyo.com/campaign/CMP1/wizard' })
     const writes = klaviyoWrites()
     expect(writes.map((w) => w.url.replace('https://a.klaviyo.com/api/', ''))).toEqual(['campaigns', 'campaign-message-assign-template', 'tags', 'tags/TAG1/relationships/campaigns'])
     expect(writes.every((w) => w.method === 'POST')).toBe(true)
@@ -365,5 +365,16 @@ describe('store_read', () => {
     const html = '<div class="announcement-bar"><p>Free shipping over $50 &amp; <a href="/sale">20% off</a></p><script>x()</script></div><main>hi</main>'
     expect(announcementText(html)).toEqual(['Free shipping over $50 & 20% off'])
     expect(announcementText('<main>none</main>')).toEqual([])
+  })
+})
+
+describe('draft naming (Jayden, Dec 26)', () => {
+  it('adds " - Draft" once and strips it for live', async () => {
+    const { draftName, liveName, AI_DRAFT_TAG } = await import('../klaviyoDrafts')
+    expect(draftName('Welcome Series')).toBe('Welcome Series - Draft')
+    expect(draftName('Welcome Series - Draft')).toBe('Welcome Series - Draft')
+    expect(draftName('Holiday Drop | 2026-12-28 | draft')).toBe('Holiday Drop | 2026-12-28 - Draft')
+    expect(liveName('Holiday Drop | 2026-12-28 - Draft')).toBe('Holiday Drop | 2026-12-28')
+    expect(AI_DRAFT_TAG).toBe('Draft')
   })
 })

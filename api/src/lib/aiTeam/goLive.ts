@@ -157,10 +157,12 @@ async function estimate(key: string, campaignId: string): Promise<number | null>
   return typeof n === 'number' ? n : null
 }
 
-const campaignSendStrategy = (id: string, strategy: Json) => ({
+// Going live also drops " - Draft" from the campaign name (Klaviyo can't rename flows by API).
+const liveCampaignName = (name: string) => name.trim().replace(/\s*[-|]\s*draft$/i, '').trim()
+const campaignSendStrategy = (id: string, strategy: Json, name?: string) => ({
   method: 'PATCH' as const,
   path: `campaigns/${id}`,
-  body: { data: { type: 'campaign', id, attributes: { send_strategy: strategy } } },
+  body: { data: { type: 'campaign', id, attributes: { send_strategy: strategy, ...(name && liveCampaignName(name) !== name ? { name: liveCampaignName(name) } : {}) } } },
 })
 const campaignSendJob = (id: string) => ({ method: 'POST' as const, path: 'campaign-send-jobs', body: { data: { type: 'campaign-send-job', id } } })
 const flowStatus = (id: string, status: 'live') => ({ method: 'PATCH' as const, path: `flows/${id}`, body: { data: { type: 'flow', id, attributes: { status } } } })
@@ -266,8 +268,8 @@ export async function planAction(req: GoLiveRequest, now = new Date()): Promise<
       ],
       calls:
         kind === 'campaign_schedule'
-          ? [campaignSendStrategy(id, { method: 'static', datetime: sendAt!.toISOString(), options: { is_local: false } }), campaignSendJob(id)]
-          : [campaignSendStrategy(id, { method: 'immediate' }), campaignSendJob(id)],
+          ? [campaignSendStrategy(id, { method: 'static', datetime: sendAt!.toISOString(), options: { is_local: false } }, campaignName), campaignSendJob(id)]
+          : [campaignSendStrategy(id, { method: 'immediate' }, campaignName), campaignSendJob(id)],
     },
   }
 }
@@ -344,7 +346,10 @@ export function decidedCard(row: ActionRow, whoName: string): { text: string; bl
 }
 
 function resultLine(row: ActionRow): string {
-  if (row.kind === 'flow_set_live') return 'The flow is live in Klaviyo.'
+  if (row.kind === 'flow_set_live') {
+    const note = (row.result as { note?: string } | null)?.note
+    return `The flow is live in Klaviyo.${note ? ` ${note}` : ''}`
+  }
   const job = row.result as { send_job_status?: string } | null
   const status = job?.send_job_status ? ` (Klaviyo send job: ${job.send_job_status})` : ''
   return row.kind === 'campaign_schedule'
@@ -530,7 +535,13 @@ async function executeAction(row: ActionRow): Promise<Json> {
   }
   let last: Json = {}
   for (const call of row.details.calls) last = await klaviyoWrite(key, call)
-  if (row.kind === 'flow_set_live') return { flow_status: String(attrs(last).status ?? 'live') }
+  if (row.kind === 'flow_set_live') {
+    const name = row.details.target_name ?? ''
+    return {
+      flow_status: String(attrs(last).status ?? 'live'),
+      ...(/\s*[-|]\s*draft$/i.test(name) ? { note: `Rename the flow in Klaviyo to remove " - Draft" (Klaviyo doesn't let apps rename flows).` } : {}),
+    }
+  }
   const job = last.data as { id?: string; attributes?: { status?: string } } | undefined
   return { send_job_id: job?.id ?? id, send_job_status: job?.attributes?.status ?? 'queued' }
 }

@@ -16,7 +16,17 @@ import { ClientRecord, DraftToolError, Input, Spec, clientProp, clientRecord, no
 // lives in goLive.ts (Jayden's Yes card), not here.
 
 const BASE = 'https://a.klaviyo.com/api/'
-export const AI_DRAFT_TAG = 'AI draft'
+export const AI_DRAFT_TAG = 'Draft'
+
+/** Every name Ava creates ends in " - Draft" (Jayden, Dec 26), e.g. "Welcome Series - Draft". */
+export function draftName(name: string): string {
+  const base = name.trim().replace(/\s*[-|]\s*draft$/i, '').trim()
+  return `${base} - Draft`
+}
+/** The live name: " - Draft" removed. */
+export function liveName(name: string): string {
+  return name.trim().replace(/\s*[-|]\s*draft$/i, '').trim()
+}
 export const MAX_TEMPLATE_BYTES = 100_000
 
 /** The only Klaviyo paths these tools may POST to. All create drafts or read. */
@@ -161,7 +171,7 @@ export const links = {
   templates: () => 'https://www.klaviyo.com/email-templates',
 }
 
-/** Finds or creates the "AI draft" tag and puts it on a campaign or flow. Best effort. */
+/** Finds or creates the "Draft" tag and puts it on a campaign or flow. Best effort. */
 export async function tagAiDraft(key: string, kind: 'campaign' | 'flow', id: string): Promise<string> {
   try {
     const found = await klaviyoRead(key, `tags?filter=${encodeURIComponent(`equals(name,"${AI_DRAFT_TAG}")`)}&fields[tag]=name`)
@@ -196,11 +206,10 @@ function klaviyoId(input: Input, k: string, required = true): string | null {
   return v
 }
 
-/** Loose check of "CLIENT | Email | Name | YYYY-MM-DD". Warns, never blocks. */
+/** Loose check of the naming rule (playbook section 10). Warns, never blocks. Flows: "Welcome Series - Draft". Campaigns and templates: "Name | YYYY-MM-DD - Draft". */
 export function nameWarning(name: string, channel: 'Email' | 'SMS' | 'Flow'): string | null {
-  const re = channel === 'Flow' ? /^[^|]+ \| Flow \| [^|]+$/ : new RegExp(`^[^|]+ \\| ${channel} \\| [^|]+ \\| \\d{4}-\\d{2}-\\d{2}$`)
-  if (re.test(name)) return null
-  return channel === 'Flow' ? 'Name should look like "CLIENT | Flow | Flow name" (playbook section 10).' : `Name should look like "CLIENT | ${channel} | Name | YYYY-MM-DD" (playbook section 10).`
+  if (channel === 'Flow') return null
+  return /\d{4}-\d{2}-\d{2}/.test(name) ? null : 'Campaign and template names should include the date, like "Holiday Drop | 2026-12-28 - Draft" (playbook section 10).'
 }
 
 const DASHES = new RegExp('[\\u2013\\u2014]')
@@ -514,14 +523,14 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
       ),
     },
     run: async (input) => {
-      const name = text(input, 'name', { max: 300 })!
+      const name = draftName(text(input, 'name', { max: 300 })!)
       const html = typeof input.html === 'string' ? input.html : ''
       if (!html.trim()) throw new DraftToolError('html is required')
       const bytes = Buffer.byteLength(html, 'utf8')
       if (bytes > MAX_TEMPLATE_BYTES) throw new DraftToolError(`The HTML is ${Math.round(bytes / 1000)} KB. Keep it under ${MAX_TEMPLATE_BYTES / 1000} KB (Gmail clips big emails).`)
       if (!hasUnsubscribe(html)) throw new DraftToolError("The HTML has no Klaviyo unsubscribe tag. Add {% unsubscribe %} (or {% unsubscribe_link %}) to the footer. It's the law (CAN-SPAM).")
       const plain = text(input, 'text', { required: false, max: 100_000 })
-      const warnings = [nameWarning(name, 'Email'), DASHES.test(html) || DASHES.test(plain ?? '') ? 'The HTML has an em or en dash. Replace it.' : null, /src=["']images\//i.test(html) ? 'The HTML still has images/... paths. Upload them and use the Klaviyo links.' : null].filter(Boolean)
+      const warnings = [DASHES.test(html) || DASHES.test(plain ?? '') ? 'The HTML has an em or en dash. Replace it.' : null, /src=["']images\//i.test(html) ? 'The HTML still has images/... paths. Upload them and use the Klaviyo links.' : null].filter(Boolean)
       const { key, account } = await verifiedAccount(input)
       const body = await klaviyoPost(key, 'templates', { data: { type: 'template', attributes: { name, editor_type: 'CODE', html, ...(plain ? { text: plain } : {}) } } })
       const t = body.data as Row | undefined
@@ -538,7 +547,7 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
         {
           ...clientProp,
           channel: { type: 'string', enum: ['email', 'sms'] },
-          name: { type: 'string', description: '"CLIENT | Email | Campaign name | YYYY-MM-DD" or "CLIENT | SMS | ..."' },
+          name: { type: 'string', description: '"Campaign name | YYYY-MM-DD", e.g. "Holiday Drop | 2026-12-28". Kado adds " - Draft".' },
           ...audienceProps,
           subject: { type: 'string', description: 'Email only' },
           preview_text: { type: 'string', description: 'Email only' },
@@ -555,7 +564,7 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
     run: async (input) => {
       const channel = input.channel
       if (channel !== 'email' && channel !== 'sms') throw new DraftToolError('channel must be email or sms')
-      const name = text(input, 'name', { max: 300 })!
+      const name = draftName(text(input, 'name', { max: 300 })!)
       const included = idList(input, 'included', true)
       const excluded = idList(input, 'excluded', false)
       const args: CampaignDraftArgs = { name, channel, included, excluded, smartSending: input.smart_sending !== false }
@@ -622,7 +631,7 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
       input_schema: objectSchema(
         {
           ...clientProp,
-          name: { type: 'string', description: '"CLIENT | Flow | Flow name"' },
+          name: { type: 'string', description: 'Plain flow name, e.g. "Welcome Series". Kado adds " - Draft".' },
           trigger: {
             type: 'object',
             properties: { type: { type: 'string', enum: ['list', 'segment', 'metric'] }, id: { type: 'string' } },
@@ -653,7 +662,7 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
       ),
     },
     run: async (input) => {
-      const name = text(input, 'name', { max: 300 })!
+      const name = draftName(text(input, 'name', { max: 300 })!)
       const tr = (input.trigger ?? {}) as Input
       if (tr.type !== 'list' && tr.type !== 'segment' && tr.type !== 'metric') throw new DraftToolError('trigger.type must be list, segment or metric')
       const trigger: { type: 'list' | 'segment' | 'metric'; id: string } = { type: tr.type, id: klaviyoId(tr, 'id')! }
@@ -661,7 +670,7 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
       const payload = flowDraftPayload(name, trigger, steps)
       if (!allMessagesDraft(payload.data.attributes.definition)) throw new Error('Refusing: a flow message was not Draft.')
       const copy = steps.map((s) => (s.type === 'email' ? `${s.subject} ${s.preview_text ?? ''}` : s.type === 'sms' ? s.body : '')).join(' ')
-      const warnings = [nameWarning(name, 'Flow'), DASHES.test(copy) ? 'The copy has an em or en dash. Replace it.' : null].filter(Boolean)
+      const warnings = [DASHES.test(copy) ? 'The copy has an em or en dash. Replace it.' : null].filter(Boolean)
 
       const { key, account } = await verifiedAccount(input)
       const body = await klaviyoPost(key, 'flows', payload)

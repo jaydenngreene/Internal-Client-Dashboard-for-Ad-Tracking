@@ -50,9 +50,9 @@ describe('cloud jobs: config', () => {
     expect(routineConfig('marcus_review', ENV)).toEqual({ id: 'trig_01DEF', token: 'test-token-not-real-2' })
   })
   it('the daily max defaults to 10', () => {
-    expect(dailyMax({})).toBe(10)
+    expect(dailyMax({})).toBe(15)
     expect(dailyMax({ AI_TEAM_ROUTINE_DAILY_MAX: '3' })).toBe(3)
-    expect(dailyMax({ AI_TEAM_ROUTINE_DAILY_MAX: 'lots' })).toBe(10)
+    expect(dailyMax({ AI_TEAM_ROUTINE_DAILY_MAX: 'lots' })).toBe(15)
   })
   it('through the tool, with nothing in Railway, the agent gets the plain message', async () => {
     const old = { id: process.env.AI_TEAM_ROUTINE_AVA_ID, token: process.env.AI_TEAM_ROUTINE_AVA_TOKEN }

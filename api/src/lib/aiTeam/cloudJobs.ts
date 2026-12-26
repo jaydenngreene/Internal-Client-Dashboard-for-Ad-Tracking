@@ -17,7 +17,7 @@ import { AgentKey } from './roster'
 // Env (Railway, never in code or chat):
 //   AI_TEAM_ROUTINE_AVA_ID, AI_TEAM_ROUTINE_AVA_TOKEN         ava_build routine
 //   AI_TEAM_ROUTINE_MARCUS_ID, AI_TEAM_ROUTINE_MARCUS_TOKEN   marcus_review routine
-//   AI_TEAM_ROUTINE_DAILY_MAX  fires per ET day for the whole team (default 10)
+//   AI_TEAM_ROUTINE_DAILY_MAX  fires per ET day for the whole team (default 15)
 //
 // Every fire is a row in ai_team_tasks (migration 182): title "Cloud job: ...",
 // status in_progress, details = the payload. That row is also the daily count.
@@ -51,7 +51,7 @@ export function routineConfig(job: CloudJob, env: NodeJS.ProcessEnv = process.en
 
 export function dailyMax(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.AI_TEAM_ROUTINE_DAILY_MAX)
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 10
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 15
 }
 
 export interface JobPayload {

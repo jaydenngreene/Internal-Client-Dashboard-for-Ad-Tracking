@@ -74,7 +74,7 @@ Images, coded HTML, previews at 720 and 390 px, and loading Klaviyo drafts are t
 Kado sends the routine a small JSON payload (`lib/aiTeam/cloudJobs.ts`): `job`, `task_id`, `client_id`, `client_name`, `client_slug`, `request`, `slack` (`channel`, `thread_ts`), `requested_by`, `dry_run`, `started_at_et`. Each fire is a task in `ai_team_tasks` (title "Cloud job: ...", status in progress, the payload in details). The job reports back in the same Slack thread with `POST /api/v1/agents/team/say` and `POST /api/v1/agents/team/upload` (preview pictures).
 
 Limits:
-- `AI_TEAM_ROUTINE_DAILY_MAX` fires per ET day for the whole team (default 10). Past it, the agent says so and starts nothing. A fire that Anthropic refused doesn't count.
+- `AI_TEAM_ROUTINE_DAILY_MAX` fires per ET day for the whole team (default 15). Past it, the agent says so and starts nothing. A fire that Anthropic refused doesn't count.
 - Anthropic's own limits: 30 API fires per hour per routine, 100 per hour per account, and every run uses Jayden's Claude plan usage. No daily cap is documented; check claude.ai/settings/usage.
 - Kado never retries a fire on its own (the fire API has no idempotency key, so a retry would start a second run).
 
@@ -98,7 +98,7 @@ Do this at claude.ai/code/routines, signed in as Jayden. Make two routines, one 
 7. **Railway** (Kado service, Variables). Don't paste these anywhere else:
    - `AI_TEAM_ROUTINE_AVA_ID` (the `trig_...` id from the routine's fire URL) and `AI_TEAM_ROUTINE_AVA_TOKEN`
    - `AI_TEAM_ROUTINE_MARCUS_ID` and `AI_TEAM_ROUTINE_MARCUS_TOKEN`
-   - Optional: `AI_TEAM_ROUTINE_DAILY_MAX` (default 10)
+   - Optional: `AI_TEAM_ROUTINE_DAILY_MAX` (default 15)
 8. **Slack scope.** Both apps now need `files:write` to post previews. It's in both manifests. Open each app at api.slack.com/apps, add the scope (or paste the updated manifest under App Manifest), then choose **Reinstall to Workspace**. The bot token can change on reinstall; if it does, update `AI_TEAM_AVA_BOT_TOKEN` and `AI_TEAM_MARCUS_BOT_TOKEN` in Railway.
 9. **Test with a dry run.** DM Ava: "start a dry run cloud job for OKO: build a test welcome email". The dry run posts nothing and commits only to a scratch branch; read the result in the routine's session.
 

@@ -1,0 +1,109 @@
+// The AI team (2026-12-26, Jayden). Each agent is its own Slack app, so it
+// shows up as a person you can DM or @mention. Kado runs every agent: Slack
+// sends each app's events to /slack/team/<key>/events, and the agent replies
+// with its own bot token.
+//
+// Env per agent (set in Railway, never in code or chat):
+//   AI_TEAM_<KEY>_BOT_TOKEN       xoxb-... from the agent's Slack app
+//   AI_TEAM_<KEY>_SIGNING_SECRET  the app's signing secret
+// Shared:
+//   AI_TEAM_HUMANS     Slack user ids allowed to talk to the team (comma list).
+//                      Messages from anyone else are ignored.
+//   AI_TEAM_CHANNELS   channel ids the team works in (comma list). DMs from a
+//                      listed human always work.
+//   AI_TEAM_BOSS       Slack user id whose word is final (defaults to the first human).
+
+export type AgentKey = 'marcus' | 'ava'
+
+export interface AgentDef {
+  key: AgentKey
+  name: string
+  title: string
+  /** Who this agent reports to, besides Jayden. */
+  reportsTo: AgentKey | null
+  /** What the agent does, in its own words for the prompt. */
+  job: string[]
+  /** Tool names this agent may use (lib/aiTeam/tools.ts). */
+  tools: string[]
+}
+
+const COMMON_TOOLS = [
+  'list_clients',
+  'get_client_rules',
+  'store_snapshot',
+  'list_notes',
+  'save_note',
+  'retire_note',
+  'list_tasks',
+  'create_task',
+  'update_task',
+]
+
+export const AGENTS: Record<AgentKey, AgentDef> = {
+  marcus: {
+    key: 'marcus',
+    name: 'Marcus',
+    title: 'Head of Ops',
+    reportsTo: null,
+    job: [
+      'You run the AI team for Greene Consulting Group (GCG), an ad agency, and report to Jayden, the owner.',
+      'You hand out work, check it, and keep Jayden posted. You run the morning standup.',
+      'You review teammates\' work for the rules (client rules, no em dashes, ET times, one client at a time, numbers traced to a source) before it reaches Jayden.',
+      'You never judge whether a creative idea is good. Which ideas run is a person\'s call.',
+      'Your team: Ava, Email & SMS VA (Klaviyo for every client).',
+    ],
+    tools: [...COMMON_TOOLS, 'klaviyo_campaign_results'],
+  },
+  ava: {
+    key: 'ava',
+    name: 'Ava',
+    title: 'Email & SMS VA',
+    reportsTo: 'marcus',
+    job: [
+      'You are the email and SMS VA for Greene Consulting Group (GCG), an ad agency. You handle Klaviyo for every client.',
+      'You watch campaign and flow results, flag drops, plan the week\'s campaigns per client, and write campaign and SMS drafts (subject lines, preview text, body copy, send time, audience).',
+      'You report to Marcus (Head of Ops) and to Jayden, the owner.',
+      'For now your drafts go in Slack as text. You cannot create, schedule or send anything in Klaviyo yet.',
+    ],
+    tools: [...COMMON_TOOLS, 'klaviyo_campaign_results', 'klaviyo_flows', 'klaviyo_campaigns'],
+  },
+}
+
+export const AGENT_KEYS = Object.keys(AGENTS) as AgentKey[]
+
+export function isAgentKey(k: unknown): k is AgentKey {
+  return typeof k === 'string' && (AGENT_KEYS as string[]).includes(k)
+}
+
+function envName(key: AgentKey, part: 'BOT_TOKEN' | 'SIGNING_SECRET'): string {
+  return `AI_TEAM_${key.toUpperCase()}_${part}`
+}
+
+export function agentToken(key: AgentKey, env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[envName(key, 'BOT_TOKEN')]?.trim()
+  return v ? v : null
+}
+
+export function agentSigningSecret(key: AgentKey, env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[envName(key, 'SIGNING_SECRET')]?.trim()
+  return v ? v : null
+}
+
+function idList(v: string | undefined): string[] {
+  return (v ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export interface TeamConfig {
+  humans: string[]
+  channels: string[]
+  boss: string | null
+}
+
+export function teamConfig(env: NodeJS.ProcessEnv = process.env): TeamConfig {
+  const humans = idList(env.AI_TEAM_HUMANS)
+  const boss = env.AI_TEAM_BOSS?.trim() || humans[0] || null
+  return { humans: boss && !humans.includes(boss) ? [boss, ...humans] : humans, channels: idList(env.AI_TEAM_CHANNELS), boss }
+}

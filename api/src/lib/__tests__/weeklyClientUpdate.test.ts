@@ -47,7 +47,8 @@ vi.mock('../metrics/roas', async (orig) => ({
 
 const totals = (revenue: number) => ({ revenue, profit: 100, spend: 668, orders: 21, newCustomers: 18, returningCustomers: 3 })
 const paceFrom: string[] = []
-vi.mock('../pace', () => ({
+vi.mock('../pace', async (orig) => ({
+  ...(await orig<typeof import('../pace')>()),
   getPaceReport: vi.fn(async (_c: string, from: string) => {
     paceFrom.push(from)
     return {

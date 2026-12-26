@@ -824,7 +824,10 @@ function ReportsSection({ clientId, client }: { clientId: string; client: Client
 
 function TrackingSection({ clientId, client }: { clientId: string; client: Client }) {
   const apiUrl = API_URL;
-  const [platform, setPlatform] = useState<"shopify" | "website">("shopify");
+  // Lead and service clients put the pixel on their site or funnel, not Shopify (2026-12-26).
+  const [platform, setPlatform] = useState<"shopify" | "website">(
+    !client.niche || client.niche === "ecommerce" || client.niche === "other" ? "shopify" : "website"
+  );
   // One-time historical backfill. Reuses the webhook's recordPurchase path, so
   // orders already recorded are skipped, never double-counted.
   const shopifyImportMutation = useMutation({ mutationFn: (file: File) => importShopifyOrders(clientId, file) });

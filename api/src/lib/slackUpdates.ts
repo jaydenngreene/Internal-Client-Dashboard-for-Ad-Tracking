@@ -2,7 +2,7 @@ import { db } from '../db'
 import { ROAS_LABEL } from './metrics/roas'
 import { getStorefrontStats, type StorefrontStats } from './storefrontStats'
 import { computeTrueProfit, MarginConfig } from './margin'
-import { getPaceReport, PacePeriod } from './pace'
+import { getPaceReport, isLeadBusiness, leadKey, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, revenueOf, salesOf, roasOf, todayIn } from './recommendations/performance'
 import { chartImage, COLORS, dayLabel, shortLabel, SlackImage } from './slackCharts'
 import { postColored, postSlack, SLACK_COLORS, slackUrls } from './slackPost'
@@ -103,6 +103,31 @@ interface AdLine {
   roas: number | null
 }
 
+// Lead businesses (2026-12-26): ads by cost per lead (Meta's lead count), and
+// ads spending with no leads.
+interface AdLeadLine {
+  name: string
+  spend: number
+  leads: number
+  cpl: number | null
+}
+async function adLeadLines(clientId: string, from: string, to: string): Promise<{ top: AdLeadLine[]; noLeads: AdLeadLine[] }> {
+  const { rows } = await db.query<{ name: string; spend: string; leads: string }>(
+    `SELECT COALESCE(MAX(ad_name), ad_id, '(unnamed ad)') AS name, SUM(spend) AS spend, SUM(COALESCE(platform_leads, 0)) AS leads
+     FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 AND ad_id IS NOT NULL
+     GROUP BY ad_id HAVING SUM(spend) > 0`,
+    [clientId, from, to]
+  )
+  const ads = rows.map((r) => {
+    const spend = Number(r.spend), leads = Number(r.leads)
+    return { name: r.name, spend, leads, cpl: leads > 0 ? spend / leads : null }
+  })
+  return {
+    top: ads.filter((a) => a.leads > 0).sort((a, b) => a.cpl! - b.cpl! || b.leads - a.leads).slice(0, 3),
+    noLeads: ads.filter((a) => a.leads === 0 && a.spend >= 50).sort((a, b) => b.spend - a.spend).slice(0, 3),
+  }
+}
+
 async function adLines(clientId: string, from: string, to: string, margin: MarginConfig): Promise<{ top: AdLine[]; losing: AdLine[] }> {
   const perf = await getWindowPerformance(clientId, from, to)
   const ads: AdLine[] = [...perf.ads.values()].map((e) => {
@@ -137,14 +162,15 @@ export interface WeeklyUpdate {
 }
 
 export async function buildWeeklyUpdate(clientId: string, todayOverride?: string): Promise<WeeklyUpdate> {
-  const { rows } = await db.query<MarginConfig & { name: string }>(
-    `SELECT name, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+  const { rows } = await db.query<MarginConfig & { name: string; niche: string | null }>(
+    `SELECT name, niche, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = rows[0]
   if (!client) throw new Error('Client not found')
   const margin: MarginConfig = client
   const today = todayOverride ?? todayIn()
+  if (isLeadBusiness(client.niche)) return buildLeadWeeklyUpdate(clientId, client.name, today)
   const to = addDays(today, -1)
   const from = addDays(to, -6)
   const prevFrom = addDays(from, -7)
@@ -360,6 +386,137 @@ export async function buildWeeklyUpdate(clientId: string, todayOverride?: string
   }
 }
 
+// ---- Lead, call, SaaS and info product clients (2026-12-26) ----
+// Same week and same Slack shape as the store update, but on leads, cost per
+// lead and booked calls. Orders, AOV, carts and new vs returning customers are
+// store numbers and never show here. Sales and revenue only show when the
+// client's CRM or payments sent some.
+async function buildLeadWeeklyUpdate(clientId: string, name: string, today: string): Promise<WeeklyUpdate> {
+  const to = addDays(today, -1)
+  const from = addDays(to, -6)
+  const prevFrom = addDays(from, -7)
+  const prevTo = addDays(from, -1)
+  const monthStart = `${today.slice(0, 7)}-01`
+  const [week, month, cart, prevCart, ads, tracking] = await Promise.all([
+    getPaceReport(clientId, from, to, 'days'),
+    today === monthStart ? Promise.resolve(null) : getPaceReport(clientId, monthStart, today, 'months'),
+    getCartStats(clientId, from, to),
+    getCartStats(clientId, prevFrom, prevTo),
+    adLeadLines(clientId, from, to),
+    db.query<{ message: string; severity: string }>(
+      `SELECT message, severity FROM tracking_health_signals
+       WHERE client_id = $1 AND status = 'active' AND created_at > NOW() - INTERVAL '7 days'
+       ORDER BY severity, created_at`,
+      [clientId]
+    ),
+  ])
+  const w = week.current
+  const pw = week.previous
+  const lk = leadKey(week.periods)
+  const leadWord = lk === 'metaLeads' ? 'Leads (Meta)' : 'Leads'
+  const cpl = (p: PacePeriod) => (p.totals[lk] > 0 ? p.totals.spend / p.totals[lk] : null)
+  const cplText = (v: number | null) => (v === null ? 'n/a' : money(v))
+  const anySales = week.periods.some((p) => p.totals.orders > 0)
+  const anyCalls = w.totals.calls > 0 || pw.totals.calls > 0
+  const range = `${shortDate(from)} to ${shortDate(to)}`
+  const dashboard = process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}/clients/${clientId}` : null
+
+  const t: string[] = []
+  t.push('*Last 7 days vs the 7 days before*')
+  t.push(`• ${leadWord}: *${count(w.totals[lk])}*${delta(week.change[lk])}  ·  Cost per lead: *${cplText(cpl(w))}* (was ${cplText(cpl(pw))})`)
+  t.push(`• Booked calls (Meta): ${count(w.totals.bookedCalls)}${delta(week.change.bookedCalls)}${anyCalls ? `  ·  Phone calls: ${count(w.totals.calls)}${delta(week.change.calls)}` : ''}`)
+  t.push(`• Ad spend: ${money(w.totals.spend)}${delta(week.change.spend)}`)
+  if (anySales) t.push(`• Sales closed: ${count(w.totals.orders)}${delta(week.change.orders)}  ·  Revenue: ${money(w.totals.revenue)}${delta(week.change.revenue)}`)
+  if (cart.people.people > 0 || prevCart.people.people > 0) {
+    t.push(`• People who visited: ${count(cart.people.people)}${delta(pctChange(cart.people.people, prevCart.people.people))}  ·  New: ${count(cart.people.newPeople)}  ·  Returning: ${count(cart.people.returningPeople)}`)
+  }
+  const tr = week.trend
+  const trendWord = (v: number | null) => {
+    if (v === null) return 'n/a'
+    const r = Math.round(v)
+    return `${Math.abs(v) < 5 ? 'flat' : v > 0 ? 'up' : 'down'} ${r > 0 ? '+' : ''}${r === 0 ? 0 : r}%/wk`
+  }
+  t.push(`• 4-week trend: leads ${trendWord(tr[lk])}, booked calls ${trendWord(tr.bookedCalls)}, ad spend ${trendWord(tr.spend)}`)
+
+  if (month && month.current.projected) {
+    const m = month.current
+    const mp = month.current.projected
+    const mk = leadKey(month.periods)
+    t.push('')
+    t.push(`*${monthName(monthStart)} so far* (${m.completeDays} of ${m.days} days)`)
+    t.push(`• ${mk === 'metaLeads' ? 'Leads (Meta)' : 'Leads'} ${count(m.totals[mk])} so far, on pace for *${count(mp[mk])}*  ·  per day vs last month${delta(month.change[mk])}`)
+    t.push(`• Ad spend on pace for ${money(mp.spend)}  ·  cost per lead so far ${cplText(m.totals[mk] > 0 ? m.totals.spend / m.totals[mk] : null)}`)
+  }
+
+  if (ads.top.length > 0 || ads.noLeads.length > 0) {
+    t.push('')
+    if (ads.top.length > 0) {
+      t.push('*Best ads (last 7 days, by cost per lead, Meta leads)*')
+      for (const a of ads.top) t.push(`• ${a.name}: ${count(a.leads)} lead${a.leads === 1 ? '' : 's'} at ${money(a.cpl!)} each on ${money(a.spend)} spend`)
+    }
+    if (ads.noLeads.length > 0) {
+      t.push('*Spending with no leads*')
+      for (const a of ads.noLeads) t.push(`• ${a.name}: ${money(a.spend)} spend, 0 leads`)
+    }
+  }
+  if (tracking.rows.length > 0) {
+    t.push('')
+    t.push('*Tracking problems*')
+    for (const s of tracking.rows.slice(0, 3)) t.push(`• ${s.severity === 'critical' ? '🔴' : '🟡'} ${s.message}`)
+  }
+  if (dashboard) t.push('', `<${dashboard}/overview|Open in Kado>`)
+
+  const c: string[] = []
+  c.push(`• Leads: *${count(w.totals[lk])}*${words(pctChange(w.totals[lk], pw.totals[lk]), 'the week before')}`)
+  c.push(`• Cost per lead: *${cplText(cpl(w))}*${cpl(pw) !== null ? ` (the week before: ${cplText(cpl(pw))})` : ''}`)
+  if (w.totals.bookedCalls > 0 || pw.totals.bookedCalls > 0) c.push(`• Booked calls: *${count(w.totals.bookedCalls)}*${words(pctChange(w.totals.bookedCalls, pw.totals.bookedCalls), 'the week before')}`)
+  if (anyCalls) c.push(`• Phone calls: *${count(w.totals.calls)}*${words(pctChange(w.totals.calls, pw.totals.calls), 'the week before')}`)
+  if (anySales) c.push(`• Sales closed: *${count(w.totals.orders)}*  ·  Revenue: *${money(w.totals.revenue)}*`)
+  c.push(`• Ad spend: ${money(w.totals.spend)}`)
+  if (cart.people.people > 0) c.push(`• People who visited the site: *${count(cart.people.people)}*${words(pctChange(cart.people.people, prevCart.people.people), 'the week before')}`)
+  c.push('')
+  c.push(`_Leads = people who sent their details from the ads${lk === 'metaLeads' ? ' (as Meta reports them)' : ''}. Cost per lead = ad spend ÷ leads._`)
+
+  const weeks = week.periods
+  const weekLabels = weeks.map((p) => shortLabel(p.from))
+  const days = week.daily.filter((d) => d.date >= from && d.date <= to)
+  const teamImages = [
+    chartImage(
+      { k: 'bars', t: 'Leads, last 4 weeks', s: 'Week starting', l: weekLabels, series: [
+        { n: 'Leads', c: COLORS.revenue, v: weeks.map((p) => p.totals[lk]) },
+        { n: 'Booked calls', c: COLORS.profit, v: weeks.map((p) => p.totals.bookedCalls) },
+      ] },
+      `${name}: leads and booked calls for the last 4 weeks`
+    ),
+    days.length > 0
+      ? chartImage(
+          { k: 'bars', t: `Leads by day (${range})`, l: days.map((d) => dayLabel(d.date)), series: [{ n: 'Leads', c: COLORS.revenue, v: days.map((d) => d[lk]) }] },
+          `${name}: leads by day`
+        )
+      : null,
+    ads.top.length > 0
+      ? chartImage(
+          { k: 'hbars', t: 'Ads by leads (last 7 days)', s: 'Meta leads', c: COLORS.profit, nc: COLORS.loss,
+            rows: ads.top.map((a) => ({ n: a.name, v: a.leads, sub: `${money(a.spend)} spend · ${money(a.cpl!)} per lead` })) },
+          `${name}: top ads by leads`
+        )
+      : null,
+  ].filter((i): i is SlackImage => i !== null)
+  const clientImages = [
+    chartImage(
+      { k: 'bars', t: 'Leads, last 4 weeks', s: 'Week starting', l: weekLabels, series: [{ n: 'Leads', c: COLORS.revenue, v: weeks.map((p) => p.totals[lk]) }] },
+      `${name}: leads for the last 4 weeks`
+    ),
+  ].filter((i): i is SlackImage => i !== null)
+  return {
+    team: { title: `*${name}: weekly update, ${range}*  _(team only)_`, body: t.join('\n') },
+    client: { title: `*${name}: weekly update, ${range}*`, body: c.join('\n') },
+    teamImages,
+    clientImages,
+    week: { from, to },
+  }
+}
+
 export interface MonthlyRecap {
   team: SlackSection
   client: SlackSection
@@ -368,10 +525,11 @@ export interface MonthlyRecap {
 
 /** The previous calendar month vs the month before it (e.g. on Mar 1: Feb 1-28 vs January). */
 export async function buildMonthlyRecap(clientId: string, todayOverride?: string): Promise<MonthlyRecap> {
-  const { rows } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [clientId])
+  const { rows } = await db.query<{ name: string; niche: string | null }>(`SELECT name, niche FROM clients WHERE id = $1`, [clientId])
   const client = rows[0]
   if (!client) throw new Error('Client not found')
   const today = todayOverride ?? todayIn()
+  if (isLeadBusiness(client.niche)) return buildLeadMonthlyRecap(clientId, client.name, today)
   const to = addDays(`${today.slice(0, 7)}-01`, -1)
   const from = `${to.slice(0, 7)}-01`
   const prevTo = addDays(from, -1)
@@ -396,6 +554,39 @@ export async function buildMonthlyRecap(clientId: string, todayOverride?: string
       title: `*${client.name}: ${monthName(from)} recap* (${shortDate(from)} to ${shortDate(to)})`,
       body: clientBlock(r, monthName(rp.from).split(' ')[0], mer, prevMer),
     },
+    month: { from, to },
+  }
+}
+
+/** The monthly recap for lead, call, SaaS and info product clients (2026-12-26). */
+async function buildLeadMonthlyRecap(clientId: string, name: string, today: string): Promise<MonthlyRecap> {
+  const to = addDays(`${today.slice(0, 7)}-01`, -1)
+  const from = `${to.slice(0, 7)}-01`
+  const recap = await getPaceReport(clientId, from, to, 'months')
+  const dashboard = process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}/clients/${clientId}` : null
+  const r = recap.current
+  const rp = recap.previous
+  const lk = leadKey([r, rp])
+  const cpl = (p: PacePeriod) => (p.totals[lk] > 0 ? money(p.totals.spend / p.totals[lk]) : 'n/a')
+  const sales = r.totals.orders > 0 || rp.totals.orders > 0
+  const rt: string[] = []
+  rt.push(`_${shortDate(from)} to ${shortDate(to)} vs ${monthName(rp.from)}, per day_`)
+  rt.push(`• ${lk === 'metaLeads' ? 'Leads (Meta)' : 'Leads'} *${count(r.totals[lk])}*${delta(recap.change[lk])}  ·  Cost per lead *${cpl(r)}* (was ${cpl(rp)})`)
+  rt.push(`• Booked calls (Meta) ${count(r.totals.bookedCalls)}${delta(recap.change.bookedCalls)}${r.totals.calls > 0 ? `  ·  Phone calls ${count(r.totals.calls)}` : ''}`)
+  rt.push(`• Spend ${money(r.totals.spend)}${delta(recap.change.spend)}`)
+  if (sales) rt.push(`• Sales closed ${count(r.totals.orders)}  ·  Revenue ${money(r.totals.revenue)}`)
+  if (dashboard) rt.push('', `<${dashboard}/overview|Open in Kado>`)
+  const prevLabel = monthName(rp.from).split(' ')[0]
+  const c = [
+    `• Leads: *${count(r.totals[lk])}*${words(pctChange(r.totals[lk], rp.totals[lk]), prevLabel)}`,
+    `• Cost per lead: *${cpl(r)}* (${prevLabel}: ${cpl(rp)})`,
+    ...(r.totals.bookedCalls > 0 || rp.totals.bookedCalls > 0 ? [`• Booked calls: *${count(r.totals.bookedCalls)}*${words(pctChange(r.totals.bookedCalls, rp.totals.bookedCalls), prevLabel)}`] : []),
+    ...(sales ? [`• Sales closed: *${count(r.totals.orders)}*  ·  Revenue: *${money(r.totals.revenue)}*`] : []),
+    `• Ad spend: ${money(r.totals.spend)}`,
+  ]
+  return {
+    team: { title: `*${name}: ${monthName(from)} recap*  _(team only)_`, body: rt.join('\n') },
+    client: { title: `*${name}: ${monthName(from)} recap* (${shortDate(from)} to ${shortDate(to)})`, body: c.join('\n') },
     month: { from, to },
   }
 }
@@ -433,7 +624,8 @@ const WEEKLY_TEST_PREVIEW = '🧪 *TEST* (only posted here)  👇 _Client update
 
 /** The client's weekly update text: the client section, plus the one-time net sales line if it's due. */
 async function clientWeeklyText(clientId: string, u: WeeklyUpdate): Promise<{ text: string; notes: string[] }> {
-  const netNote = await needsNetSalesNote(clientId)
+  // The net sales note is about store sales: never on a lead client's update.
+  const netNote = u.client.body.includes('_Sales = ') && (await needsNetSalesNote(clientId))
   const body = netNote ? u.client.body.replace(/\n\n(_Sales = )/, `\n\n_${NET_SALES_NOTE}_\n\n$1`) : u.client.body
   return { text: `${u.client.title}\n\n${body}`, notes: netNote ? [NET_SALES_NOTE_KEY] : [] }
 }
@@ -489,7 +681,7 @@ export async function sendMonthlyRecap(clientId: string, opts: { test?: boolean 
   const ping = opts.test ? '' : '<!channel> '
   await postColored(cfg.teamUrl, { color: SLACK_COLORS.monthly, title: testTag + ping + u.team.title, body: u.team.body })
   // The net sales switch line, on whichever summary reaches the client first.
-  const netNote = await needsNetSalesNote(clientId)
+  const netNote = u.client.body.startsWith('• Sales:') && (await needsNetSalesNote(clientId))
   const text = joinSection(u.client) + (netNote ? `\n\n_${NET_SALES_NOTE}_` : '')
   if (opts.test) {
     await postSlack(cfg.teamUrl, `${TEST_PREVIEW}\n\n${text}`)

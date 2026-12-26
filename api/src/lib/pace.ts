@@ -18,7 +18,14 @@ import { addDays, todayIn } from './recommendations/performance'
 
 export type PaceMode = 'days' | 'months'
 // returningCustomers = orders from customers who had already ordered before.
-export const METRICS = ['revenue', 'profit', 'orders', 'newCustomers', 'returningCustomers', 'spend'] as const
+// Lead and service businesses (2026-12-26): leads = form fills Kado tracked
+// (leads table), metaLeads = leads Meta reports (instant forms included),
+// bookedCalls = Meta-reported schedules, calls = tracked phone calls.
+export const METRICS = ['revenue', 'profit', 'orders', 'newCustomers', 'returningCustomers', 'spend', 'leads', 'metaLeads', 'bookedCalls', 'calls'] as const
+// Every metric that is summed per day (profit is worked out from these).
+const SUMMED = ['revenue', 'orders', 'newCustomers', 'returningCustomers', 'spend', 'leads', 'metaLeads', 'bookedCalls', 'calls'] as const
+type Summed = Record<(typeof SUMMED)[number], number>
+const zero = (): Summed => Object.fromEntries(SUMMED.map((k) => [k, 0])) as Summed
 export type PaceMetric = (typeof METRICS)[number]
 type Values = Record<PaceMetric, number>
 
@@ -64,6 +71,9 @@ export interface PaceDay {
   revenue: number
   spend: number
   orders: number
+  leads: number
+  metaLeads: number
+  bookedCalls: number
   profit: number
 }
 
@@ -115,7 +125,7 @@ function slopePct(ys: (number | null)[]): number | null {
   return (slope / Math.abs(my)) * 100
 }
 
-function profitOf(margin: MarginConfig, v: Omit<Values, 'profit'>): number {
+function profitOf(margin: MarginConfig, v: Summed): number {
   return computeTrueProfit(margin, v.revenue, v.spend, v.orders).trueProfit
 }
 
@@ -136,7 +146,10 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
   const start = spans[0].from
   const end = spans[spans.length - 1].to
 
-  const { rows } = await db.query<{ date: string; spend: string; revenue: string; orders: string; new_customers: string; returning_customers: string }>(
+  const { rows } = await db.query<{
+    date: string; spend: string; revenue: string; orders: string; new_customers: string; returning_customers: string
+    leads: string; meta_leads: string; booked_calls: string; calls: string
+  }>(
     `WITH days AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS date),
      spend AS (
        SELECT date, SUM(spend) s FROM (
@@ -149,6 +162,16 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
        SELECT COALESCE(NULLIF(email, ''), phone) AS ckey, MIN(purchased_at) AS first_at
        FROM purchases WHERE client_id = $1 AND NOT refunded AND COALESCE(NULLIF(email, ''), phone) IS NOT NULL GROUP BY 1
      ),
+     meta AS (
+       SELECT date, SUM(COALESCE(platform_leads, 0)) ml, SUM(COALESCE(platform_schedules, 0)) bc
+       FROM ad_costs WHERE client_id = $1 AND date BETWEEN $2 AND $3 GROUP BY date
+     ),
+     lead_days AS (
+       SELECT created_at::date AS d, COUNT(*) n FROM leads WHERE client_id = $1 AND created_at::date BETWEEN $2 AND $3 GROUP BY 1
+     ),
+     call_days AS (
+       SELECT started_at::date AS d, COUNT(*) n FROM calls WHERE client_id = $1 AND started_at::date BETWEEN $2 AND $3 GROUP BY 1
+     ),
      store AS (
        SELECT p.purchased_at::date AS d, SUM(${revenueSql('p')}) rev, COUNT(*) o,
               COUNT(*) FILTER (WHERE f.first_at = p.purchased_at) nc,
@@ -158,55 +181,51 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
        GROUP BY 1
      )
      SELECT days.date::text AS date, COALESCE(spend.s, 0) spend, COALESCE(store.rev, 0) revenue,
-            COALESCE(store.o, 0) orders, COALESCE(store.nc, 0) new_customers, COALESCE(store.rc, 0) returning_customers
+            COALESCE(store.o, 0) orders, COALESCE(store.nc, 0) new_customers, COALESCE(store.rc, 0) returning_customers,
+            COALESCE(lead_days.n, 0) leads, COALESCE(meta.ml, 0) meta_leads, COALESCE(meta.bc, 0) booked_calls, COALESCE(call_days.n, 0) calls
      FROM days LEFT JOIN spend ON spend.date = days.date LEFT JOIN store ON store.d = days.date
+       LEFT JOIN meta ON meta.date = days.date LEFT JOIN lead_days ON lead_days.d = days.date LEFT JOIN call_days ON call_days.d = days.date
      ORDER BY days.date`,
     [clientId, start, end]
   )
+  const valuesOf = (r: (typeof rows)[number] | undefined): Summed => ({
+    revenue: Number(r?.revenue ?? 0),
+    orders: Number(r?.orders ?? 0),
+    newCustomers: Number(r?.new_customers ?? 0),
+    returningCustomers: Number(r?.returning_customers ?? 0),
+    spend: Number(r?.spend ?? 0),
+    leads: Number(r?.leads ?? 0),
+    metaLeads: Number(r?.meta_leads ?? 0),
+    bookedCalls: Number(r?.booked_calls ?? 0),
+    calls: Number(r?.calls ?? 0),
+  })
   const byDate = new Map(rows.map((r) => [r.date, r]))
   const daily: PaceDay[] = rows.map((r) => {
-    const v = {
-      revenue: Number(r.revenue),
-      orders: Number(r.orders),
-      newCustomers: Number(r.new_customers),
-      returningCustomers: Number(r.returning_customers),
-      spend: Number(r.spend),
-    }
-    return { date: r.date, revenue: v.revenue, spend: v.spend, orders: v.orders, profit: profitOf(margin, v) }
+    const v = valuesOf(r)
+    return { date: r.date, revenue: v.revenue, spend: v.spend, orders: v.orders, leads: v.leads, metaLeads: v.metaLeads, bookedCalls: v.bookedCalls, profit: profitOf(margin, v) }
   })
 
   const periods: PacePeriod[] = spans.map((s) => {
     const days = daysBetween(s.from, s.end)
-    const all = { revenue: 0, orders: 0, newCustomers: 0, returningCustomers: 0, spend: 0 }
-    const complete = { revenue: 0, orders: 0, newCustomers: 0, returningCustomers: 0, spend: 0 }
+    const all = zero()
+    const complete = zero()
     let completeDays = 0
     for (let d = s.from; d <= s.to; d = addDays(d, 1)) {
-      const r = byDate.get(d)
-      const v = {
-        revenue: Number(r?.revenue ?? 0),
-        orders: Number(r?.orders ?? 0),
-        newCustomers: Number(r?.new_customers ?? 0),
-        returningCustomers: Number(r?.returning_customers ?? 0),
-        spend: Number(r?.spend ?? 0),
-      }
-      for (const k of Object.keys(all) as (keyof typeof all)[]) all[k] += v[k]
+      const v = valuesOf(byDate.get(d))
+      for (const k of SUMMED) all[k] += v[k]
       if (d < today) {
         completeDays++
-        for (const k of Object.keys(complete) as (keyof typeof complete)[]) complete[k] += v[k]
+        for (const k of SUMMED) complete[k] += v[k]
       }
     }
     const partial = s.to >= today || s.to < s.end
     const totals: Values = { ...all, profit: profitOf(margin, all) }
     const perDay: Values | null =
       completeDays > 0
-        ? {
-            revenue: complete.revenue / completeDays,
-            orders: complete.orders / completeDays,
-            newCustomers: complete.newCustomers / completeDays,
-            returningCustomers: complete.returningCustomers / completeDays,
-            spend: complete.spend / completeDays,
+        ? ({
+            ...Object.fromEntries(SUMMED.map((k) => [k, complete[k] / completeDays])),
             profit: profitOf(margin, complete) / completeDays,
-          }
+          } as Values)
         : null
     const projected: Values | null =
       partial && perDay
@@ -266,6 +285,18 @@ export async function getPaceReport(clientId: string, from: string, to: string, 
   }
 
   return { mode, today, periods, current, previous, change, trend, goal, daily }
+}
+
+/** Lead, call, SaaS and info product clients: judged on leads and booked calls, not orders (2026-12-26). */
+export const LEAD_BUSINESS_NICHES = ['lead_gen', 'call', 'saas', 'info_product']
+export function isLeadBusiness(niche: string | null | undefined): boolean {
+  return LEAD_BUSINESS_NICHES.includes(niche ?? '')
+}
+
+/** Which lead count to report: Kado's own form fills when the pixel saw any, else what Meta reports (instant forms). */
+export function leadKey(periods: PacePeriod[]): 'leads' | 'metaLeads' {
+  const sum = (k: 'leads' | 'metaLeads') => periods.reduce((s, p) => s + p.totals[k], 0)
+  return sum('leads') > 0 || sum('metaLeads') === 0 ? 'leads' : 'metaLeads'
 }
 
 // Plain-English lines shared by the export README and report emails.

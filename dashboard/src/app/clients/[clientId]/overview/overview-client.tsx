@@ -761,7 +761,7 @@ export function OverviewClient({ clientId }: { clientId: string }) {
         <>
           <HeroKpiRow data={data} goal={goal} clientId={clientId} />
 
-          <RevenueTrendCard clientId={clientId} range={range} preset={preset} />
+          <RevenueTrendCard clientId={clientId} range={range} preset={preset} leadBusiness={!isEcomLike(niche)} />
 
           <div className="flex flex-col gap-3">
             <p className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -808,7 +808,7 @@ export function OverviewClient({ clientId }: { clientId: string }) {
         <>
           <HeroKpiRow data={data} goal={goal} clientId={clientId} />
 
-          <RevenueTrendCard clientId={clientId} range={range} preset={preset} />
+          <RevenueTrendCard clientId={clientId} range={range} preset={preset} leadBusiness={!isEcomLike(niche)} />
 
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <div className="lg:col-span-2">

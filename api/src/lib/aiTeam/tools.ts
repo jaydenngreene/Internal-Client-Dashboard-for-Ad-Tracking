@@ -3,7 +3,8 @@ import { db } from '../../db'
 import { klaviyoHeaders } from '../../jobs/klaviyoSync/daily'
 import { addDays, etYesterday } from '../metrics/etDate'
 import { getBlendedMer } from '../metrics/roas'
-import { getClientRules, getPlaybook } from './clientRules'
+import { clientSlug, getClientRules, getPlaybook } from './clientRules'
+import { MAX_REQUEST_CHARS, startCloudJob } from './cloudJobs'
 import { KLAVIYO_DRAFT_TOOLS } from './klaviyoDrafts'
 import { requestGoLiveTool } from './goLive'
 import { AGENTS, AgentKey, isAgentKey } from './roster'
@@ -252,6 +253,42 @@ const TOOLS: Record<string, ToolSpec> = {
       const body = await klaviyoGet(cid, `campaigns?filter=${filter}&fields[campaign]=name,status,send_time,scheduled_at,updated_at&sort=-updated_at`)
       const data = (body.data as Array<{ id: string; attributes: Record<string, unknown> }> | undefined) ?? []
       return data.slice(0, 40).map((c) => ({ id: c.id, ...c.attributes, times_note: 'Klaviyo times are UTC. Convert to ET before you tell anyone.' }))
+    },
+  },
+
+  start_cloud_job: {
+    def: {
+      name: 'start_cloud_job',
+      description:
+        "Start a cloud job on Jayden's Claude plan for heavy work you can't do in Slack. Ava: a full build (images, coded HTML, previews at 720 and 390 px, QA, Klaviyo drafts) for an email, flow or SMS, after the brief is approved. Marcus: a full review pass of Ava's drafts. It reports back in this thread. Limited per ET day, so start one job per piece of work, never to retry a question.",
+      input_schema: objectSchema(
+        {
+          ...clientProp,
+          request: {
+            type: 'string',
+            description: 'Everything the job needs: what to build or review, the approved brief, Jayden\'s exact words and decisions, links and draft ids. The job only sees this and the client files.',
+          },
+          dry_run: { type: 'boolean', description: 'True for a test run that posts nothing and writes only to a scratch branch.' },
+        },
+        ['client_id', 'request']
+      ),
+    },
+    run: async (input, ctx) => {
+      const cid = (await clientId(input))!
+      const request = str(input, 'request')!
+      if (request.length > MAX_REQUEST_CHARS) throw new ToolInputError(`Keep the request under ${MAX_REQUEST_CHARS} characters.`)
+      const { rows } = await db.query<{ name: string }>(`SELECT name FROM clients WHERE id = $1`, [cid])
+      return startCloudJob({
+        agent: ctx.agent,
+        clientId: cid,
+        clientName: rows[0]?.name ?? 'client',
+        clientSlug: await clientSlug(cid),
+        request,
+        channel: ctx.channel,
+        threadTs: ctx.threadTs,
+        requestedBy: ctx.askedBy,
+        dryRun: input.dry_run === true,
+      })
     },
   },
 

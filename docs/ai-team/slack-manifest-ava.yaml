@@ -20,6 +20,7 @@ oauth_config:
       - channels:read
       - groups:history
       - chat:write
+      - files:write
       - im:history
       - im:read
       - im:write

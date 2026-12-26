@@ -136,3 +136,9 @@ export async function spentTodayUsd(): Promise<number> {
   )
   return Number(rows[0]?.total ?? 0)
 }
+
+/** Has this agent already answered in this channel (a DM a listed person opened with it)? */
+export async function agentHasTalkedIn(agent: AgentKey, channel: string): Promise<boolean> {
+  const { rows } = await db.query(`SELECT 1 FROM ai_team_turns WHERE agent = $1 AND channel = $2 AND error IS NULL LIMIT 1`, [agent, channel])
+  return rows.length > 0
+}

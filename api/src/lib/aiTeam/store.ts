@@ -9,6 +9,24 @@ export async function claimMessage(agent: AgentKey, channel: string, ts: string)
   return (r.rowCount ?? 0) > 0
 }
 
+/** Claims made in [from, to) that never got a turn logged: a reply cut off by a restart. */
+export async function orphanedClaims(from: Date, to: Date): Promise<Array<{ agent: string; channel: string; ts: string }>> {
+  const { rows } = await db.query<{ agent: string; channel: string; ts: string }>(
+    `SELECT s.agent, s.channel, s.ts FROM ai_team_seen s
+     WHERE s.created_at >= $1 AND s.created_at < $2
+       AND NOT EXISTS (SELECT 1 FROM ai_team_turns t WHERE t.agent = s.agent AND t.channel = s.channel AND t.trigger_ts = s.ts)
+     ORDER BY s.created_at`,
+    [from, to]
+  )
+  return rows
+}
+
+/** Frees a claim so the message can be handled again. True only for the one caller that freed it. */
+export async function releaseClaim(agent: AgentKey, channel: string, ts: string): Promise<boolean> {
+  const r = await db.query(`DELETE FROM ai_team_seen WHERE agent = $1 AND channel = $2 AND ts = $3`, [agent, channel, ts])
+  return (r.rowCount ?? 0) > 0
+}
+
 export interface Note {
   id: number
   agent: string | null

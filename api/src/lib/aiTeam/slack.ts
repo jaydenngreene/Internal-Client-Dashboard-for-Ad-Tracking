@@ -69,6 +69,17 @@ export async function recentMessages(key: AgentKey, channel: string, limit = 20)
   return r.ok ? (r.messages ?? []).filter((m) => !m.thread_ts || m.thread_ts === m.ts).reverse() : []
 }
 
+/** One message by its ts: top level first, then as a thread reply. Null if Slack can't find it. */
+export async function messageAt(key: AgentKey, channel: string, ts: string): Promise<SlackMessage | null> {
+  const token = agentToken(key)
+  if (!token) return null
+  const h = await call<{ messages?: SlackMessage[] }>(token, 'conversations.history', { channel, latest: ts, oldest: ts, inclusive: true, limit: 1 }, true)
+  const top = h.ok ? (h.messages ?? []).find((m) => m.ts === ts) : undefined
+  if (top) return top
+  const r = await call<{ messages?: SlackMessage[] }>(token, 'conversations.replies', { channel, ts, latest: ts, oldest: ts, inclusive: true, limit: 1 }, true)
+  return r.ok ? ((r.messages ?? []).find((m) => m.ts === ts) ?? null) : null
+}
+
 export async function postAs(
   key: AgentKey,
   channel: string,

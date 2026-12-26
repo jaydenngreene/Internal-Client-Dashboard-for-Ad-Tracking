@@ -64,3 +64,35 @@ export async function getClientRules(clientId: string): Promise<string> {
   rulesCache.set(clientId, { at: Date.now(), value: text })
   return text
 }
+
+// Playbooks live in gcg-agents playbooks/<name>.md (one copy, shared with the
+// overnight agents). Sections are "## N. Title" headings.
+const playbookCache = new Map<string, Cache<string>>()
+export const PLAYBOOKS = ['klaviyo'] as const
+
+/** Pure: the table of contents, or one numbered section, of a playbook. */
+export function playbookPart(text: string, section?: number): string {
+  const heads = [...text.matchAll(/^## (\d+)\. (.+)$/gm)]
+  if (section === undefined) {
+    const intro = text.slice(0, heads[0]?.index ?? text.length).trim()
+    const toc = heads.map((h) => `${h[1]}. ${h[2]}`).join('\n')
+    return `${intro}\n\nSections (ask for one by number):\n${toc}`
+  }
+  const i = heads.findIndex((h) => Number(h[1]) === section)
+  if (i < 0) return `No section ${section}. Sections are 1 to ${heads.length}.`
+  return text.slice(heads[i].index, heads[i + 1]?.index ?? text.length).trim()
+}
+
+export async function getPlaybook(name: string, section?: number): Promise<string> {
+  if (!process.env.GCG_AGENTS_GITHUB_TOKEN?.trim()) return NO_RULES_TOKEN
+  if (!(PLAYBOOKS as readonly string[]).includes(name)) return `No playbook called ${name}. Playbooks: ${PLAYBOOKS.join(', ')}.`
+  const hit = playbookCache.get(name)
+  let text = hit && Date.now() - hit.at < TTL_MS ? hit.value : null
+  if (!text) {
+    const res = await gh(`playbooks/${name}.md`, true)
+    if (!res.ok) throw new Error(`GitHub said ${res.status} reading playbooks/${name}.md`)
+    text = await res.text()
+    playbookCache.set(name, { at: Date.now(), value: text })
+  }
+  return playbookPart(text, section)
+}

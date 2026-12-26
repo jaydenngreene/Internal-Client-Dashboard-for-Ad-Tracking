@@ -38,7 +38,7 @@ They follow each client's rules. If Jayden asks for something that breaks a rule
 3. **Add the shared values in Railway.**
    - `AI_TEAM_HUMANS`: your Slack member id. In Slack, open your profile, choose the three dots, then Copy member ID. Separate more people with commas.
    - `AI_TEAM_CHANNELS`: the channel id of the team channel, for example #gcg-team. Open the channel and click its name; the id is at the bottom.
-   - Optional: `AI_TEAM_DAILY_USD` (default 5), `AI_TEAM_MODEL` (default claude-opus-5-5), `AI_TEAM_EFFORT` (default medium), `AI_TEAM_DM_THREADS` (`on` to answer DMs in threads; off by default, so they reply right in the chat).
+   - Optional: `AI_TEAM_DAILY_USD` (default 3.30, so $100 of API credits lasts a month), `AI_TEAM_MODEL` (default claude-opus-5-5), `AI_TEAM_EFFORT` (default medium), `AI_TEAM_DM_THREADS` (`on` to answer DMs in threads; off by default, so they reply right in the chat).
    - Optional, but needed before Ava writes customer copy: `GCG_AGENTS_GITHUB_TOKEN`. This is a GitHub fine-grained token with read-only Contents access to jaydenngreene/gcg-agents, so the agents can read each client's `rules.md`.
 4. **Turn on the events.** After Railway redeploys, open each app's Event Subscriptions page. Choose Retry (or re-save) so Slack verifies the request URL.
 5. **Add both agents to the team channel.** In the channel, type `/invite @Ava @Marcus`.

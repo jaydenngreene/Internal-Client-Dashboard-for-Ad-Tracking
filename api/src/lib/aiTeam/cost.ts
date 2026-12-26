@@ -34,8 +34,8 @@ export function callCostUsd(model: string, u: UsageLike): number {
   return Math.round(cost * 10000) / 10000
 }
 
-/** AI_TEAM_DAILY_USD: the team's spending cap per ET day. Default $5. */
+/** AI_TEAM_DAILY_USD: the team's spending cap per ET day. Default $3.30, so $100 of API credits lasts a month. */
 export function dailyCapUsd(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.AI_TEAM_DAILY_USD)
-  return Number.isFinite(n) && n > 0 ? n : 5
+  return Number.isFinite(n) && n > 0 ? n : 3.3
 }

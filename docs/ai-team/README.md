@@ -7,7 +7,7 @@ Two AI teammates who work in Slack (2026-12-26):
 
 **Drafts only for now.** Neither agent can send, schedule or publish anything, write to Klaviyo or Meta, or post in a client channel.
 
-Jayden's word beats their saved notes and client rules. When something he asks conflicts with a note or rule, the agent says so in one line, does it anyway, and asks whether to save it as the new rule. The two exceptions are Klaviyo's platform limits and the law on texting.
+They follow each client's rules. If Jayden asks for something that breaks a rule, they stop and ask him once. When he confirms, they do it his way, then ask whether to save it as the new rule. Nobody can override Klaviyo's sending rules or the law on texting.
 
 ## How it works
 

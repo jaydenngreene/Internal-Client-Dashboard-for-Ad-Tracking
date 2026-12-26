@@ -311,6 +311,12 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
     onSuccess: refresh,
   });
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // Removing someone needs YES typed in capitals (2026-12-26), like typing the name to delete a client.
+  const [removeText, setRemoveText] = useState("");
+  const closeRemove = () => {
+    setConfirmRemove(false);
+    setRemoveText("");
+  };
 
   const access =
     member.role === "admin" || member.all_clients
@@ -340,16 +346,7 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
                 {editing ? "Close" : "Client access"}
               </Button>
             )}
-            {confirmRemove ? (
-              <>
-                <Button size="xs" variant="destructive" disabled={removeMutation.isPending} onClick={() => removeMutation.mutate()}>
-                  Confirm remove
-                </Button>
-                <Button size="xs" variant="ghost" onClick={() => setConfirmRemove(false)}>
-                  Cancel
-                </Button>
-              </>
-            ) : (
+            {!confirmRemove && (
               <Button size="xs" variant="ghost" className="text-status-critical" onClick={() => setConfirmRemove(true)}>
                 Remove
               </Button>
@@ -359,6 +356,36 @@ function MemberRow({ member, team }: { member: TeamMember; team: TeamData }) {
           <Badge variant="secondary">{ROLE_LABEL[member.role]}</Badge>
         )}
       </div>
+      {team.can_manage && confirmRemove && (
+        <div className="flex flex-col gap-2 rounded-lg border border-status-critical/40 bg-status-critical/5 p-3">
+          <p className="text-sm font-medium">Are you sure you want to remove {member.name} from Kado?</p>
+          <p className="text-xs text-muted-foreground">
+            They lose access to Kado and every client right away. To add them back you&apos;d send a new invite. Type{" "}
+            <span className="font-medium text-foreground">YES</span> in capitals to confirm.
+          </p>
+          <Input
+            className="w-40"
+            value={removeText}
+            onChange={(e) => setRemoveText(e.target.value)}
+            placeholder="YES"
+            autoFocus
+            aria-label={`Type YES to remove ${member.name}`}
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={removeText !== "YES" || removeMutation.isPending}
+              onClick={() => removeMutation.mutate()}
+            >
+              {removeMutation.isPending ? "Removing" : `Yes, remove ${member.name}`}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={closeRemove}>
+              No, keep them
+            </Button>
+          </div>
+        </div>
+      )}
       {editing && (
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:ml-12">
           <AccessFields

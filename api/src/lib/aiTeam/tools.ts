@@ -122,17 +122,18 @@ const TOOLS: Record<string, ToolSpec> = {
     def: {
       name: 'get_playbook',
       description:
-        "How to do the job, step by step. 'klaviyo' covers email campaigns, SMS and flows: rules, research, reference-brand design systems, images, copy, HTML, loading drafts, QA and the review post. With no section you get the contents; then read the sections the job needs. Always read section 1 first.",
+        "How to do the job, step by step. 'klaviyo' covers email campaigns, SMS and flows: rules, research, reference-brand design systems, images, copy, HTML, loading drafts, QA and the review post. With no section you get the contents, including each section's parts. Read only what this reply needs, ideally one part at a time (section plus part name), and never the same part twice in a turn: every read costs money. Read section 1 once per conversation. Whole sections are for cloud jobs, not Slack replies.",
       input_schema: objectSchema(
         {
           name: { type: 'string', enum: ['klaviyo'] },
           section: { type: 'integer', minimum: 1, description: 'Section number from the contents.' },
+          part: { type: 'string', description: 'Optional: the part of that section to read, by its name in the contents (the start of the name is enough), e.g. "How to decide the flow design".' },
         },
         ['name']
       ),
     },
     run: async (input) =>
-      getPlaybook(String(input.name), typeof input.section === 'number' ? input.section : undefined),
+      getPlaybook(String(input.name), typeof input.section === 'number' ? input.section : undefined, typeof input.part === 'string' ? input.part : undefined),
   },
 
   store_snapshot: {

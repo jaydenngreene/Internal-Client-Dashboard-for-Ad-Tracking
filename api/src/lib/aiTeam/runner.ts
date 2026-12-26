@@ -46,6 +46,24 @@ export function teamModel(): string {
   return process.env.AI_TEAM_MODEL?.trim() || 'claude-opus-5-5'
 }
 
+/**
+ * A copy of the conversation with one cache breakpoint on its last block, so each
+ * loop step reads everything before it from the prompt cache (0.05x the input
+ * price) instead of paying full price for every tool result again. With the
+ * system prompt's breakpoint that's 2 of the 4 allowed.
+ */
+export function withRollingCache(messages: Anthropic.Beta.BetaMessageParam[]): Anthropic.Beta.BetaMessageParam[] {
+  if (!messages.length) return messages
+  const out = messages.slice()
+  const last = out[out.length - 1]
+  const blocks = typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : last.content.slice()
+  if (!blocks.length) return messages
+  const end = blocks[blocks.length - 1] as Anthropic.Beta.BetaContentBlockParam
+  blocks[blocks.length - 1] = { ...end, cache_control: { type: 'ephemeral' } } as Anthropic.Beta.BetaContentBlockParam
+  out[out.length - 1] = { ...last, content: blocks }
+  return out
+}
+
 export async function runTurn(agent: AgentKey, userPrompt: string, ctx: ToolContext, client: MessagesClient = defaultClient()): Promise<TurnResult> {
   const model = teamModel()
   const tools = toolDefsFor(agent)
@@ -66,7 +84,7 @@ export async function runTurn(agent: AgentKey, userPrompt: string, ctx: ToolCont
       output_config: { effort: effort() },
       system: [{ type: 'text', text: systemPrompt(agent), cache_control: { type: 'ephemeral' } }],
       tools,
-      messages,
+      messages: withRollingCache(messages),
     })
     servedBy = res.model || model
     const u = res.usage

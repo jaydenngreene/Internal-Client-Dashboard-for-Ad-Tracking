@@ -27,13 +27,28 @@ export function paceModeFor(preset: RangePreset): PaceMode {
 }
 
 type TileMetric = Exclude<PaceMetric, "spend">;
-const TILES: { key: TileMetric; label: string; money: boolean }[] = [
+type Tile = { key: TileMetric; label: string; money: boolean };
+const TILES: Tile[] = [
   { key: "revenue", label: "Revenue", money: true },
   { key: "profit", label: "Profit", money: true },
   { key: "orders", label: "Orders", money: false },
   { key: "newCustomers", label: "New customers", money: false },
   { key: "returningCustomers", label: "Returning customers", money: false },
 ];
+
+// Lead and service businesses (2026-12-26): leads, booked calls, phone calls
+// and closed sales instead of orders and new vs returning customers.
+function leadTiles(report: PaceReport | undefined): Tile[] {
+  const sum = (k: PaceMetric) => (report ? report.periods.reduce((s, p) => s + p.totals[k], 0) : 0);
+  // Kado's own form fills when the pixel sees any; otherwise what Meta reports (instant forms).
+  const leads: Tile = sum("leads") > 0 || sum("metaLeads") === 0
+    ? { key: "leads", label: "Leads", money: false }
+    : { key: "metaLeads", label: "Leads (Meta)", money: false };
+  const tiles: Tile[] = [leads, { key: "bookedCalls", label: "Booked calls (Meta)", money: false }];
+  if (sum("calls") > 0) tiles.push({ key: "calls", label: "Phone calls", money: false });
+  tiles.push({ key: "orders", label: "Sales", money: false }, { key: "revenue", label: "Revenue", money: true });
+  return tiles;
+}
 
 const config = {
   actual: { label: "Actual", color: "var(--color-chart-1)" },
@@ -73,17 +88,22 @@ export function RevenueTrendCard({
   clientId,
   range,
   preset,
+  leadBusiness = false,
 }: {
   clientId: string;
   range: DateRange;
   preset: RangePreset;
+  /** Lead, call, SaaS and info clients: lead tiles instead of store tiles. */
+  leadBusiness?: boolean;
 }) {
   const mode = paceModeFor(preset);
-  const [metric, setMetric] = useState<TileMetric>("revenue");
+  const [picked, setMetric] = useState<TileMetric | null>(null);
   const { data, isLoading, isError } = useQuery({
     queryKey: ["pace", clientId, range.from, range.to, mode],
     queryFn: () => getPace(clientId, range, mode),
   });
+  const tiles = leadBusiness ? leadTiles(data) : TILES;
+  const metric = picked && tiles.some((t) => t.key === picked) ? picked : tiles[0].key;
 
   const unit = mode === "months" ? "month" : "period";
 
@@ -92,7 +112,7 @@ export function RevenueTrendCard({
       <CardHeader className="px-0">
         <div className="flex items-center gap-1.5">
           <CardTitle>Trend &amp; pace</CardTitle>
-          <InfoTooltip text="The selected date range next to earlier periods of the same length (or the last 6 calendar months for This month / Last month). Changes compare values per complete day, so a period still in progress or a shorter month isn't counted as a drop; within ±5% counts as flat. 'On pace for' = average per complete day so far × the period's full length. Profit is after ad spend and margins. ROAS is blended: store revenue ÷ ad spend." />
+          <InfoTooltip text={leadBusiness ? "The selected date range next to earlier periods of the same length (or the last 6 calendar months for This month / Last month). Changes compare values per complete day, so a period still in progress isn't counted as a drop; within ±5% counts as flat. 'On pace for' = average per complete day so far × the period's full length. Leads are form fills the Kado pixel tracked (or Meta's count when the pixel has none). Booked calls are what Meta reports. Sales and revenue come from the client's CRM or payments." : "The selected date range next to earlier periods of the same length (or the last 6 calendar months for This month / Last month). Changes compare values per complete day, so a period still in progress or a shorter month isn't counted as a drop; within ±5% counts as flat. 'On pace for' = average per complete day so far × the period's full length. Profit is after ad spend and margins. ROAS is blended: store revenue ÷ ad spend."} />
         </div>
         {data && (
           <p className="text-xs text-muted-foreground">
@@ -109,7 +129,7 @@ export function RevenueTrendCard({
             {data.goal && <GoalPanel report={data} unit={unit} />}
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-              {TILES.map((t) => (
+              {tiles.map((t) => (
                 <MetricTile
                   key={t.key}
                   report={data}
@@ -123,6 +143,18 @@ export function RevenueTrendCard({
               ))}
             </div>
 
+            {leadBusiness ? (
+              <p className="text-xs text-muted-foreground">
+                Cost per lead:{" "}
+                <span className="font-medium tabular-nums text-foreground">
+                  {data.current.totals[tiles[0].key] > 0 ? formatCurrency(data.current.totals.spend / data.current.totals[tiles[0].key]) : "n/a"}
+                </span>
+                {data.previous.totals[tiles[0].key] > 0 && (
+                  <> · previous {unit} {formatCurrency(data.previous.totals.spend / data.previous.totals[tiles[0].key])}</>
+                )}
+                {" "}· Ad spend {formatCurrency(data.current.totals.spend)}
+              </p>
+            ) : (
             <p className="text-xs text-muted-foreground">
               Blended ROAS:{" "}
               <span className="font-medium tabular-nums text-foreground">
@@ -135,8 +167,9 @@ export function RevenueTrendCard({
                 <> · previous {unit} {data.previous.blendedRoas.toFixed(2)}x</>
               )}
             </p>
+            )}
 
-            <PaceChart report={data} metric={metric} money={TILES.find((t) => t.key === metric)!.money} />
+            <PaceChart report={data} metric={metric} money={tiles.find((t) => t.key === metric)!.money} />
           </>
         )}
       </CardContent>

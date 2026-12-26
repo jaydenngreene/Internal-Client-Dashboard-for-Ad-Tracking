@@ -2,7 +2,7 @@ import { db } from '../db'
 import { getMetaTimezone } from './metrics/metaTimezone'
 import { ROAS_LABEL } from './metrics/roas'
 import { computeTrueProfit, MarginConfig } from './margin'
-import { getPaceReport, PacePeriod } from './pace'
+import { getPaceReport, isLeadBusiness, leadKey, PacePeriod } from './pace'
 import { addDays, getWindowPerformance, normPlatform, revenueOf, roasOf, salesOf, todayIn } from './recommendations/performance'
 import { closeResolved, getLiveMeta } from './liveAds'
 import { chartImage, COLORS, dayLabel, SlackImage } from './slackCharts'
@@ -194,8 +194,8 @@ export async function buildDailyBrief(
   input: BriefInput,
   opts: { persist: boolean } = { persist: false }
 ): Promise<BuiltBrief | null> {
-  const { rows } = await db.query<MarginConfig & { name: string }>(
-    `SELECT name, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
+  const { rows } = await db.query<MarginConfig & { name: string; niche: string | null }>(
+    `SELECT name, niche, cogs_percent, payment_fee_percent, fulfillment_cost_flat FROM clients WHERE id = $1`,
     [clientId]
   )
   const client = rows[0]
@@ -254,7 +254,8 @@ export async function buildDailyBrief(
   }
   // Real costs (fix/costs): which break-even was used, units with a Shopify
   // cost, top products with no cost (5 at most, "+N more"), missing scopes.
-  const costLines = (await getCostReport(clientId, evaluation?.target ?? null).catch((err) => {
+  const leadBiz = isLeadBusiness(client.niche)
+  const costLines = leadBiz ? [] : (await getCostReport(clientId, evaluation?.target ?? null).catch((err) => {
     console.error('[brief] cost report failed', err)
     return null
   }))?.lines ?? []
@@ -267,7 +268,21 @@ export async function buildDailyBrief(
   const hasCosts = [client.cogs_percent, client.payment_fee_percent, client.fulfillment_cost_flat].some((v) => Number(v) > 0)
   const profitLabel = hasCosts ? 'Profit' : 'Sales minus ad spend'
   const orders = (n: number) => `${count(n)} order${Math.round(n) === 1 ? '' : 's'}`
-  blocks.push({
+  // Lead, call, SaaS and info clients (2026-12-26): leads, cost per lead and booked calls, not store sales.
+  const lk = leadKey(weekPace.periods)
+  const cplOf = (p: PacePeriod) => (p.totals[lk] > 0 ? money(p.totals.spend / p.totals[lk]) : 'n/a')
+  const leadsText = (p: PacePeriod) => `${count(p.totals[lk])} lead${Math.round(p.totals[lk]) === 1 ? '' : 's'}${lk === 'metaLeads' ? ' (Meta)' : ''}`
+  if (leadBiz) blocks.push({
+    type: 'section',
+    text: { type: 'mrkdwn', text: `*Yesterday* vs the day before` },
+    fields: [
+      field('Leads', leadsText(y), arrow(dayPace.change[lk])),
+      field('Cost per lead', cplOf(y), yb.totals[lk] > 0 ? `was ${cplOf(yb)}` : ''),
+      field('Booked calls (Meta)', count(y.totals.bookedCalls), arrow(dayPace.change.bookedCalls)),
+      field('Ad spend', money(y.totals.spend), arrow(dayPace.change.spend)),
+    ],
+  })
+  else blocks.push({
     type: 'section',
     text: { type: 'mrkdwn', text: `*Yesterday* vs the day before` },
     fields: [
@@ -277,16 +292,21 @@ export async function buildDailyBrief(
       field(profitLabel, money(y.totals.profit), arrow(dayPace.change.profit)),
     ],
   })
-  const weekText = `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${ROAS_LABEL.mer} ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`
+  const weekText = leadBiz
+    ? `${leadsText(w)} ${arrow(weekPace.change[lk])} · ${cplOf(w)} per lead (was ${cplOf(wb)}) · ${count(w.totals.bookedCalls)} booked calls · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)}`
+    : `${money(w.totals.revenue)} sales ${arrow(weekPace.change.revenue)} · ${money(w.totals.spend)} spend ${arrow(weekPace.change.spend)} · ${ROAS_LABEL.mer} ${roasX(w.blendedRoas)} (was ${roasX(wb.blendedRoas)})`
   const g = monthPace.goal
-  const monthText =
-    `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${ROAS_LABEL.mer} ${roasX(m.blendedRoas)}` +
+  const monthText = leadBiz
+    ? `${leadsText(m)} · ${cplOf(m)} per lead · ${count(m.totals.bookedCalls)} booked calls · ${money(m.totals.spend)} spend`
+    : `${money(m.totals.revenue)} sales · ${money(m.totals.spend)} spend · ${ROAS_LABEL.mer} ${roasX(m.blendedRoas)}` +
     (g ? ` · ${Math.round(g.pctOfGoal)}% of the ${money(g.monthly)} goal, ${g.status.replace('_', ' ')}` : '')
   // Monthly ad budget pacing (2026-12-14, SOP 7b, lib/budgetAware.ts).
   const pacing = await getHeadroom(clientId).then(pacingNote).catch(() => null)
   blocks.push(section(`*Last 7 days:* ${weekText}\n*Month so far:* ${monthText}${pacing ? `\n${esc(pacing)}` : ''}`))
   text.push(
-    `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${ROAS_LABEL.mer} ${roasX(y.blendedRoas)}, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
+    leadBiz
+      ? `Yesterday (${shortDate(day)}): ${leadsText(y)}, ${cplOf(y)} per lead, ${count(y.totals.bookedCalls)} booked calls, ${money(y.totals.spend)} ad spend`
+      : `Yesterday (${shortDate(day)}): ${money(y.totals.revenue)} sales, ${orders(y.totals.orders)}, ${money(y.totals.spend)} ad spend, ${ROAS_LABEL.mer} ${roasX(y.blendedRoas)}, ${profitLabel.toLowerCase()} ${money(y.totals.profit)}`,
     `Last 7 days: ${weekText}`,
     `Month so far: ${monthText}`,
     ...(pacing ? [pacing] : []),

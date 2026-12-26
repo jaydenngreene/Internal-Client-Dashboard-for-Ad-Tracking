@@ -34,11 +34,16 @@ export interface SetupItemDef {
   ownerOnly?: boolean
   /** Only for these business types (clients.niche); every type when unset. */
   types?: BusinessType[]
+  /** A different fix for some business types (2026-12-26: the pixel goes on a site or funnel, not Shopify, for lead clients). */
+  fixByType?: Partial<Record<BusinessType, string>>
 }
 
 /** Shopify stores (and "other", which is treated as a store) vs. lead and call businesses. */
 export const STORE_TYPES: BusinessType[] = ['ecommerce', 'other']
 export const SERVICE_TYPES: BusinessType[] = ['info_product', 'call', 'lead_gen', 'saas']
+
+const PIXEL_SITE_FIX =
+  'Copy the Kado pixel script from Kado Settings, Tracking, Kado pixel, Other website, into the header of every landing page, funnel step and thank-you page (GoHighLevel, WordPress, Webflow, ClickFunnels...), so Kado sees visits and form fills.'
 
 export const SETUP_ITEMS: SetupItemDef[] = [
   // Kickoff
@@ -64,7 +69,7 @@ export const SETUP_ITEMS: SetupItemDef[] = [
   { key: 'shopify_app', group: 'Kado', label: 'Kado Shopify app installed (read orders + read reports)', kind: 'auto', health: true, fix: 'Install the Kado app on the store with read_orders and read_reports, release the new version, and approve it on the store.', owner: 'Jayden or the store owner', types: STORE_TYPES },
   // Real costs per product (fix/costs). Not a health alert: Kado works without it, on the COGS %.
   { key: 'shopify_cost_scopes', group: 'Kado', label: 'Kado Shopify app can read product costs (read_products, read_inventory, read_all_orders)', kind: 'auto', fix: 'Add read_products, read_inventory and read_all_orders to the Kado app, release the new version, and approve it on the store. Until then the COGS % is used and only about 60 days of orders can be backfilled.', owner: 'Jayden or the store owner', types: STORE_TYPES },
-  { key: 'kado_pixel', group: 'Kado', label: 'Kado pixel seeing visits', kind: 'auto', health: true, fix: 'Add the Kado pixel (Shopify Customer Events snippet) from Kado Settings.' },
+  { key: 'kado_pixel', group: 'Kado', label: 'Kado pixel seeing visits', kind: 'auto', health: true, fix: 'Add the Kado pixel (Shopify Customer Events snippet) from Kado Settings.', fixByType: Object.fromEntries(SERVICE_TYPES.map((t) => [t, PIXEL_SITE_FIX])) },
   { key: 'klaviyo_connected', group: 'Kado', label: 'Klaviyo connected to Kado', kind: 'auto', fix: 'Add the Klaviyo private API key in Kado Settings.' },
   { key: 'slack_team', group: 'Kado', label: 'Team Slack channel hooked up (gcg-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
   { key: 'slack_client', group: 'Kado', label: 'Client Slack channel hooked up (client-)', kind: 'auto', fix: 'Click Build or check channels in Kado Settings, People & sharing.' },
@@ -89,8 +94,8 @@ export interface CheckResult {
 export async function runChecks(clientId: string): Promise<Record<string, CheckResult>> {
   const [{ rows: integ }, { rows: cl }, { rows: fresh }, slack] = await Promise.all([
     db.query<{ platform: string; config: Record<string, string> }>(`SELECT platform, config FROM client_integrations WHERE client_id = $1`, [clientId]),
-    db.query<{ gcg_start_date: string | null; target_roas: string | null; target_cpa: string | null; pre_launch?: boolean }>(
-      `SELECT gcg_start_date::text, target_roas, target_cpa, pre_launch FROM clients WHERE id = $1`, [clientId]),
+    db.query<{ gcg_start_date: string | null; target_roas: string | null; target_cpa: string | null; pre_launch?: boolean; niche?: string | null }>(
+      `SELECT gcg_start_date::text, target_roas, target_cpa, pre_launch, niche FROM clients WHERE id = $1`, [clientId]),
     db.query<{ last_spend: string | null; any_spend: boolean; spend_7d?: boolean; last_order: Date | null; any_order: boolean; last_visit: Date | null }>(
       `SELECT (SELECT MAX(date)::text FROM ad_costs WHERE client_id = $1 AND platform = 'facebook_ads' AND spend > 0) AS last_spend,
               EXISTS (SELECT 1 FROM ad_costs WHERE client_id = $1 AND spend > 0 AND date >= CURRENT_DATE - 30) AS any_spend,
@@ -122,7 +127,7 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
   {
     const h = hoursSince(f.last_order)
     set('shopify_connected', h <= 72, f.last_order ? `Last order ${Math.round(h)}h ago` : 'No orders in Kado yet', live && !!cfg.get('shopify'))
-    if (!cfg.get('shopify')) set('shopify_connected', false, 'Shopify not connected in Kado')
+    if (!cfg.get('shopify')) set('shopify_connected', false, 'Shopify not connected in Kado', live)
   }
   {
     let ok = false, detail = 'No Kado Shopify app (no app credentials in Kado)'
@@ -161,7 +166,19 @@ export async function runChecks(clientId: string): Promise<Record<string, CheckR
   set('slack_client', !!slack.clientUrl, slack.clientUrl ? 'Connected' : 'No client channel (webhook or Kado channel)')
   set('start_date', !!c.gcg_start_date, c.gcg_start_date ? `Started ${c.gcg_start_date}` : 'Not set')
   set('targets', !!(c.target_roas || c.target_cpa), c.target_roas ? `Target ROAS ${Number(c.target_roas)}x` : c.target_cpa ? `Target CPA $${Number(c.target_cpa)}` : 'No target set')
+  // Checks for another business type never apply (2026-12-26): a lead gen
+  // client with no Shopify got "Shopify orders reaching Kado is broken".
+  const type = testingProfile(c.niche).type
+  for (const key of Object.keys(out)) {
+    const d = BY_KEY.get(key)
+    if (d?.types && !d.types.includes(type)) out[key] = { ...out[key], applies: false, detail: `Not used for ${testingProfile(c.niche).label} clients` }
+  }
   return out
+}
+
+/** The fix to show for this business type. */
+export function fixFor(d: SetupItemDef, niche: string | null | undefined): string {
+  return d.fixByType?.[testingProfile(niche).type] ?? d.fix
 }
 
 /** Run the checks and store them. Returns what changed (for health alerts). */
@@ -199,13 +216,13 @@ export async function refreshChecks(clientId: string): Promise<{ results: Record
 }
 
 /** Slack text for health changes, for the client's internal team channel. */
-export function healthMessage(clientName: string, broke: string[], fixed: string[], results: Record<string, CheckResult>): string {
+export function healthMessage(clientName: string, broke: string[], fixed: string[], results: Record<string, CheckResult>, niche?: string | null): string {
   const lines: string[] = []
   for (const k of broke) {
     const d = BY_KEY.get(k)!
     lines.push(
       `:rotating_light: *${clientName}: ${d.label} is broken.* ${results[k].detail}.`,
-      `   How to fix: ${d.fix}${d.owner ? ` (needs ${d.owner})` : ''}`
+      `   How to fix: ${fixFor(d, niche)}${d.owner ? ` (needs ${d.owner})` : ''}`
     )
   }
   for (const k of fixed) lines.push(`:white_check_mark: *${clientName}: ${BY_KEY.get(k)!.label} is working again.* ${results[k].detail}.`)
@@ -214,7 +231,7 @@ export function healthMessage(clientName: string, broke: string[], fixed: string
 
 /** Daily: every client's checks; post breaks and fixes to that client's team channel. */
 export async function runHealthChecks(): Promise<{ clients: number; alerts: number }> {
-  const { rows: clients } = await db.query<{ id: string; name: string }>(`SELECT id, name FROM clients WHERE NOT is_demo ORDER BY name`)
+  const { rows: clients } = await db.query<{ id: string; name: string; niche: string | null }>(`SELECT id, name, niche FROM clients WHERE NOT is_demo ORDER BY name`)
   let alerts = 0
   for (const cl of clients) {
     try {
@@ -222,7 +239,7 @@ export async function runHealthChecks(): Promise<{ clients: number; alerts: numb
       if (!broke.length && !fixed.length) continue
       const { teamUrl } = await getSlackConfig(cl.id)
       if (!teamUrl) continue // nowhere internal to post; it still shows in the Kado checklist
-      await postSlack(teamUrl, healthMessage(cl.name, broke, fixed, results))
+      await postSlack(teamUrl, healthMessage(cl.name, broke, fixed, results, cl.niche))
       alerts++
     } catch (err) {
       console.error(`[client-health] ${cl.name} failed`, err)
@@ -269,7 +286,8 @@ export async function getSetup(clientId: string): Promise<{ items: SetupItemView
   const h = new Map(health.map((r) => [r.check_key, r]))
   const niche = cl[0]?.niche ?? null
   const icaSubmitted = cl[0]?.ica_submitted ?? null
-  const items: SetupItemView[] = itemsFor(niche).map((d) => {
+  const items: SetupItemView[] = itemsFor(niche).map((def) => {
+    const d = { ...def, fix: fixFor(def, niche) }
     if (d.kind === 'manual') {
       const r = m.get(d.key)
       // The ICA ticks itself once the form is submitted.

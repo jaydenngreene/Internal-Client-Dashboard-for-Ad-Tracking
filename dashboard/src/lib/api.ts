@@ -274,9 +274,10 @@ export interface Client {
 }
 
 // Which funnel-stage metrics matter depends on what the client is actually selling.
-// A call/lead_gen/saas business is optimizing for cost per lead; ecommerce/
-// info_product/other are optimizing for cost per purchase and order value.
-const LEAD_GOAL_NICHES: Niche[] = ["call", "lead_gen", "saas"];
+// A call/lead_gen/saas/info_product business is optimizing for cost per lead
+// (info products: leads who book a call, then buy; moved here 2026-12-26);
+// ecommerce/other are optimizing for cost per purchase and order value.
+const LEAD_GOAL_NICHES: Niche[] = ["call", "lead_gen", "saas", "info_product"];
 
 export function campaignGoalForNiche(niche: Niche): "leads" | "sales" {
   return LEAD_GOAL_NICHES.includes(niche) ? "leads" : "sales";
@@ -2703,7 +2704,10 @@ export async function downloadClientExport(clientId: string, range: DateRange, m
 // 2026-12-08 — Pace: the range next to earlier same-length periods (or calendar
 // months), per-day change, trend and "on pace for" projections. ROAS is blended.
 export type PaceMode = "days" | "months";
-export type PaceMetric = "revenue" | "profit" | "orders" | "newCustomers" | "returningCustomers" | "spend";
+// leads = form fills Kado tracked, metaLeads = leads Meta reports, bookedCalls = Meta-reported schedules, calls = tracked phone calls.
+export type PaceMetric =
+  | "revenue" | "profit" | "orders" | "newCustomers" | "returningCustomers" | "spend"
+  | "leads" | "metaLeads" | "bookedCalls" | "calls";
 export type PaceValues = Record<PaceMetric, number>;
 
 export interface PacePeriod {

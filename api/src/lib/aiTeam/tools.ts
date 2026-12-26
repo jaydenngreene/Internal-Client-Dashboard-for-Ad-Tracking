@@ -4,12 +4,16 @@ import { klaviyoHeaders } from '../../jobs/klaviyoSync/daily'
 import { addDays, etYesterday } from '../metrics/etDate'
 import { getBlendedMer } from '../metrics/roas'
 import { getClientRules, getPlaybook } from './clientRules'
+import { KLAVIYO_DRAFT_TOOLS } from './klaviyoDrafts'
 import { AGENTS, AgentKey, isAgentKey } from './roster'
 import { createTask, listNotes, listTasks, retireNote, saveNote, TASK_STATUSES, TaskStatus, updateTask } from './store'
+import { STORE_TOOLS } from './storeRead'
 
 // The AI team's tools. Everything here reads, except notes and tasks (the
-// team's own tables). Nothing sends, schedules or publishes anywhere, and
-// nothing writes to Klaviyo, Meta or a client's Slack channel.
+// team's own tables) and Ava's Klaviyo drafts (klaviyoDrafts.ts: images,
+// templates, Draft campaigns and Draft flows, after an account check).
+// Nothing sends, schedules or publishes anywhere, and nothing writes to Meta
+// or a client's Slack channel.
 
 export interface ToolContext {
   agent: AgentKey
@@ -355,6 +359,9 @@ const TOOLS: Record<string, ToolSpec> = {
       return { updated: await updateTask(num(input, 'id', 0, 0, Number.MAX_SAFE_INTEGER), { status: status as TaskStatus | undefined, result: str(input, 'result', false) }) }
     },
   },
+
+  ...STORE_TOOLS,
+  ...KLAVIYO_DRAFT_TOOLS,
 }
 
 export const TOOL_NAMES = Object.keys(TOOLS)

@@ -150,16 +150,32 @@ describe('tools', () => {
     expect(JSON.parse(r.content)).toEqual({ saved: true, id: 7 })
     expect(query.mock.calls[0][1]).toEqual(['ava', null, 'BlackB4U: 27% off is OK from now on', 'Jayden, Dec 26'])
   })
-  it('the AI team code never sends, schedules or writes to Klaviyo, and never posts to a client channel', () => {
+  it('the AI team code only makes Klaviyo drafts: no send, schedule, live, edit, delete, consent or forms; never a client channel', () => {
     const dir = resolve(__dirname, '..')
-    const src = readdirSync(dir)
-      .filter((f) => f.endsWith('.ts'))
-      .map((f) => readFileSync(resolve(dir, f), 'utf8'))
-      .join('\n')
-    expect(src).not.toMatch(/campaign-send-job|send-strategy|method:\s*'(POST|PATCH|DELETE)'[^)]*klaviyo/i)
-    expect(src).not.toMatch(/klaviyo\.com\/api\/[^'"`]*['"`],\s*\{\s*method/i)
-    expect(src).not.toMatch(/slack_client|clientUrl|slackUrls/)
-    expect(src).not.toMatch(/[—–]/)
+    const files = readdirSync(dir).filter((f) => f.endsWith('.ts'))
+    const read = (f: string) => readFileSync(resolve(dir, f), 'utf8')
+    // Never, in any file, goLive.ts included.
+    const never: RegExp[] = [
+      /method:\s*['"`]DELETE/i,
+      /profile-(subscription|suppression)|subscription-bulk|suppression-bulk|-subscriptions\b|suppress/i,
+      /['"`/]forms\b|form-versions|publish_form/i,
+      /slack_client|clientUrl|slackUrls/,
+      /[—–]/,
+    ]
+    // Only goLive.ts (Jayden's Yes card, part B) may send, schedule, set live or edit.
+    const goLiveOnly: RegExp[] = [/campaign-send-job/i, /send[-_]strategy/i, /status['"]?\s*:\s*['"`](live|manual)['"`]/i, /method:\s*['"`]PATCH/i]
+    for (const f of files) {
+      const src = read(f)
+      for (const re of never) expect(src, `${f} matches ${re}`).not.toMatch(re)
+      if (f === 'goLive.ts') continue
+      for (const re of goLiveOnly) expect(src, `${f} matches ${re}`).not.toMatch(re)
+      // Every Klaviyo write outside goLive.ts goes through klaviyoPost's allowlist.
+      if (f !== 'klaviyoDrafts.ts' && /klaviyo/i.test(src)) expect(src, `${f} writes to Klaviyo outside klaviyoPost`).not.toMatch(/method:\s*['"`](POST|PUT)/i)
+    }
+    // The single write path in klaviyoDrafts.ts is a POST behind isDraftPath.
+    const drafts = read('klaviyoDrafts.ts')
+    expect(drafts.match(/method:\s*'POST'/g)).toHaveLength(1)
+    expect(drafts).toMatch(/if \(!isDraftPath\(path\)\) throw/)
   })
 })
 

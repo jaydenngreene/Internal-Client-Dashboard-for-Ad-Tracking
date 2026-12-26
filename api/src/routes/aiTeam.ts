@@ -85,7 +85,7 @@ export async function aiTeamAgentRoutes(app: FastifyInstance) {
   })
 
   // The same tools the agent uses in Slack (read data, notes, tasks), for the scheduled job.
-  app.post<{ Body: { agent?: string; tool?: string; input?: Record<string, unknown> } }>('/team/tool', async (req, reply) => {
+  app.post<{ Body: { agent?: string; tool?: string; input?: Record<string, unknown> } }>('/team/tool', { bodyLimit: UPLOAD_BODY_LIMIT }, async (req, reply) => {
     const { agent, tool, input } = req.body ?? {}
     if (!isAgentKey(agent)) return reply.code(400).send({ error: `agent must be one of ${AGENT_KEYS.join(', ')}` })
     if (typeof tool !== 'string') return reply.code(400).send({ error: 'tool is required' })

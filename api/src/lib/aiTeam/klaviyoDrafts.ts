@@ -32,6 +32,7 @@ export const MAX_TEMPLATE_BYTES = 100_000
 /** The only Klaviyo paths these tools may POST to. All create drafts or read. */
 export const DRAFT_WRITE_PATHS: RegExp[] = [
   /^images$/,
+  /^image-upload$/,
   /^templates$/,
   /^template-render$/,
   /^campaigns$/,
@@ -95,6 +96,34 @@ export async function klaviyoPost(key: string, path: string, payload: unknown): 
   return body
 }
 
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+/** The image types Klaviyo takes, sniffed from the first bytes (not the name). */
+export function imageKind(bytes: Buffer): { mime: string; ext: string } | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', ext: 'png' }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg' }
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return { mime: 'image/gif', ext: 'gif' }
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return { mime: 'image/webp', ext: 'webp' }
+  return null
+}
+
+/** POST /api/image-upload: the file itself, as multipart form data. */
+export async function klaviyoUploadFile(key: string, bytes: Buffer, name: string): Promise<Record<string, unknown>> {
+  const kind = imageKind(bytes)
+  if (!kind) throw new DraftToolError('That file is not a PNG, JPG, GIF or WebP image.')
+  if (!isDraftPath('image-upload')) throw new DraftToolError("Kado won't call Klaviyo image-upload from the AI team.")
+  const form = new FormData()
+  const base = name.replace(/\.[a-z0-9]+$/i, '').replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 150) || 'image'
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: kind.mime }), `${base}.${kind.ext}`)
+  form.append('name', base)
+  form.append('hidden', 'false')
+  const { ['content-type']: _ct, ...headers } = klaviyoHeaders(key)
+  const res = await fetch(`${BASE}image-upload`, { method: 'POST', headers, body: form })
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (!res.ok) throw klaviyoError(res.status, body)
+  return body
+}
+
 // ------------------------------------------------------------------ account check
 
 export interface KlaviyoAccount {
@@ -137,7 +166,7 @@ export function accountMatches(client: ClientRecord, acct: KlaviyoAccount): { ok
   const c = squash(client.name)
   for (const n of [acct.organization_name, acct.default_sender_name]) {
     const k = squash(n)
-    if (c.length >= 3 && k.length >= 3 && (k === c || (Math.min(c.length, k.length) >= 4 && (k.includes(c) || c.includes(k))))) {
+    if (c.length >= 3 && k.length >= 3 && (k === c || k.startsWith(c) || (Math.min(c.length, k.length) >= 4 && (k.includes(c) || c.includes(k))))) {
       return { ok: true, why: `Klaviyo account name "${n}" matches the client name` }
     }
   }
@@ -488,13 +517,34 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
     def: {
       name: 'klaviyo_upload_image',
       description:
-        "Do, then report. Upload one image to the client's Klaviyo image library from a public https link, after checking the account is the client's. Returns the Klaviyo image link to use in the HTML. Klaviyo allows 100 uploads a day.",
+        "Do, then report. Upload one image to the client's Klaviyo image library, after checking the account is the client's. Give either url (a public https link) or file_base64 (the image file itself, PNG, JPG, GIF or WebP, up to 5 MB) with a name. Use file_base64 for images made in a cloud job or kept in the client repo, like oko's before launch. Returns the Klaviyo image link to use in the HTML. Klaviyo allows 100 uploads a day.",
       input_schema: objectSchema(
-        { ...clientProp, url: { type: 'string', description: 'Public https link to the image' }, name: { type: 'string', description: 'Optional image name' } },
-        ['client_id', 'url']
+        {
+          ...clientProp,
+          url: { type: 'string', description: 'Public https link to the image' },
+          file_base64: { type: 'string', description: 'The image file, base64 encoded (no data: prefix needed). Use instead of url.' },
+          name: { type: 'string', description: 'Image name. Required with file_base64, e.g. "oko welcome 1 hero".' },
+        },
+        ['client_id']
       ),
     },
     run: async (input) => {
+      const name = text(input, 'name', { required: false, max: 200 })
+      const b64 = typeof input.file_base64 === 'string' ? input.file_base64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '') : ''
+      const hasUrl = typeof input.url === 'string' && input.url.trim() !== ''
+      if (b64 && hasUrl) throw new DraftToolError('Give url or file_base64, not both.')
+      if (b64) {
+        if (!name) throw new DraftToolError('name is required with file_base64')
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new DraftToolError('file_base64 is not valid base64')
+        const bytes = Buffer.from(b64, 'base64')
+        if (bytes.length > MAX_IMAGE_BYTES) throw new DraftToolError(`The image is ${(bytes.length / 1024 / 1024).toFixed(1)} MB. Klaviyo takes up to 5 MB; export it smaller (the playbook says under about 250 KB for a hero).`)
+        if (!imageKind(bytes)) throw new DraftToolError('That file is not a PNG, JPG, GIF or WebP image.')
+        const { key } = await verifiedAccount(input)
+        const body = await klaviyoUploadFile(key, bytes, name)
+        const img = body.data as Row | undefined
+        return created('image', { id: img?.id ?? null, image_url: img?.attributes?.image_url ?? null, name: img?.attributes?.name ?? name })
+      }
+      if (!hasUrl) throw new DraftToolError('Give url (a public https link) or file_base64 (the image file).')
       const raw = text(input, 'url', { max: 2000 })!
       let u: URL
       try {
@@ -504,7 +554,6 @@ export const KLAVIYO_DRAFT_TOOLS: Record<string, Spec> = {
       }
       const h = normHost(u.hostname)
       if (u.protocol !== 'https:' || !h || /^\d+(\.\d+){3}$/.test(h) || h === 'localhost') throw new DraftToolError('url must be a public https link')
-      const name = text(input, 'name', { required: false, max: 200 })
       const { key } = await verifiedAccount(input)
       const body = await klaviyoPost(key, 'images', { data: { type: 'image', attributes: { import_from_url: u.toString(), ...(name ? { name } : {}), hidden: false } } })
       const img = body.data as Row | undefined

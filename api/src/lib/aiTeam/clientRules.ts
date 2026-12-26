@@ -51,6 +51,16 @@ async function slugs(): Promise<Map<string, string>> {
   return slugCache.value
 }
 
+/** The client's folder name in gcg-agents (and gcg-clients), or null if it can't be read. */
+export async function clientSlug(clientId: string): Promise<string | null> {
+  if (!process.env.GCG_AGENTS_GITHUB_TOKEN?.trim()) return null
+  try {
+    return (await slugs()).get(clientId) ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function getClientRules(clientId: string): Promise<string> {
   if (!process.env.GCG_AGENTS_GITHUB_TOKEN?.trim()) return NO_RULES_TOKEN
   const hit = rulesCache.get(clientId)

@@ -111,3 +111,40 @@ export async function userName(key: AgentKey, userId: string): Promise<string> {
   names.set(userId, n)
   return n
 }
+
+async function callForm<T>(token: string, method: string, body: Record<string, string>): Promise<T & { ok: boolean; error?: string }> {
+  const res = await fetch(`https://slack.com/api/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Bearer ${token}` },
+    body: new URLSearchParams(body).toString(),
+  })
+  return (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as T & { ok: boolean; error?: string }
+}
+
+/**
+ * Upload one file into a channel or thread as the agent (needs the files:write
+ * bot scope): files.getUploadURLExternal, send the bytes, files.completeUploadExternal.
+ */
+export async function uploadAs(
+  key: AgentKey,
+  channel: string,
+  file: { filename: string; bytes: Buffer; title?: string },
+  opts: { threadTs?: string; comment?: string } = {}
+): Promise<{ ok: boolean; fileId?: string; error?: string }> {
+  const token = agentToken(key)
+  if (!token) return { ok: false, error: `AI_TEAM_${key.toUpperCase()}_BOT_TOKEN not set` }
+  const start = await callForm<{ upload_url?: string; file_id?: string }>(token, 'files.getUploadURLExternal', {
+    filename: file.filename,
+    length: String(file.bytes.length),
+  })
+  if (!start.ok || !start.upload_url || !start.file_id) return { ok: false, error: start.error ?? 'no upload url' }
+  const put = await fetch(start.upload_url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.bytes })
+  if (!put.ok) return { ok: false, error: `upload HTTP ${put.status}` }
+  const done = await callForm(token, 'files.completeUploadExternal', {
+    files: JSON.stringify([{ id: start.file_id, title: file.title ?? file.filename }]),
+    channel_id: channel,
+    ...(opts.threadTs ? { thread_ts: opts.threadTs } : {}),
+    ...(opts.comment ? { initial_comment: opts.comment } : {}),
+  })
+  return done.ok ? { ok: true, fileId: start.file_id } : { ok: false, error: done.error }
+}

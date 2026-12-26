@@ -5,6 +5,7 @@ import { addDays, etYesterday } from '../metrics/etDate'
 import { getBlendedMer } from '../metrics/roas'
 import { getClientRules, getPlaybook } from './clientRules'
 import { KLAVIYO_DRAFT_TOOLS } from './klaviyoDrafts'
+import { requestGoLiveTool } from './goLive'
 import { AGENTS, AgentKey, isAgentKey } from './roster'
 import { createTask, listNotes, listTasks, retireNote, saveNote, TASK_STATUSES, TaskStatus, updateTask } from './store'
 import { STORE_TOOLS } from './storeRead'
@@ -362,6 +363,8 @@ const TOOLS: Record<string, ToolSpec> = {
 
   ...STORE_TOOLS,
   ...KLAVIYO_DRAFT_TOOLS,
+  // Posts a Yes/No card for Jayden; runs nothing (lib/aiTeam/goLive.ts).
+  request_go_live: requestGoLiveTool,
 }
 
 export const TOOL_NAMES = Object.keys(TOOLS)

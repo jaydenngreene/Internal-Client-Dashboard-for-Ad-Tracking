@@ -26,6 +26,9 @@ oauth_config:
       - reactions:write
       - users:read
 settings:
+  interactivity:
+    is_enabled: true
+    request_url: https://internal-client-dashboard-for-ad-tracking-production.up.railway.app/slack/team/marcus/interactions
   event_subscriptions:
     request_url: https://internal-client-dashboard-for-ad-tracking-production.up.railway.app/slack/team/marcus/events
     bot_events:

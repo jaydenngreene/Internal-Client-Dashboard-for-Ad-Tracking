@@ -8,6 +8,7 @@ import { cleanReply } from '../lib/aiTeam/text'
 import { dailyCapUsd } from '../lib/aiTeam/cost'
 import { runTool } from '../lib/aiTeam/tools'
 import { verifySlackSignature } from './slackInteractions'
+import { handleGoLivePayload, isGoLivePayload } from '../lib/aiTeam/goLive'
 
 // AI team (lib/aiTeam). Each agent's Slack app sends its events to
 // /slack/team/<agent>/events, checked with that app's own signing secret.
@@ -35,6 +36,28 @@ export async function aiTeamSlackRoutes(app: FastifyInstance) {
       setImmediate(() => handleTeamEvent(agent, ev).catch((e) => console.error(`[ai-team] ${agent} event failed`, e)))
     }
     return reply.send({ ok: true })
+  })
+
+  // Button presses on the agent's cards (go-live Yes / No, lib/aiTeam/goLive.ts).
+  // Slack sends them form-encoded (payload=...), checked with the same
+  // signing secret. Answer at once; the work runs afterwards.
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body))
+  app.post<{ Params: { agent: string } }>('/slack/team/:agent/interactions', async (req, reply) => {
+    const agent = req.params.agent
+    if (!isAgentKey(agent)) return reply.code(404).send({ error: 'No such agent' })
+    const secret = agentSigningSecret(agent)
+    const raw = typeof req.body === 'string' ? req.body : ''
+    const ts = String(req.headers['x-slack-request-timestamp'] ?? '')
+    const sig = String(req.headers['x-slack-signature'] ?? '')
+    if (!secret || !verifySlackSignature(secret, ts, raw, sig)) return reply.code(401).send({ error: 'Bad signature' })
+    let payload: Parameters<typeof handleGoLivePayload>[0]
+    try {
+      payload = JSON.parse(new URLSearchParams(raw).get('payload') ?? '{}')
+    } catch {
+      return reply.code(400).send({ error: 'Bad payload' })
+    }
+    if (isGoLivePayload(payload)) handleGoLivePayload(payload)
+    return reply.code(200).send()
   })
 }
 

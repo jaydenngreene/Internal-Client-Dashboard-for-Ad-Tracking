@@ -52,7 +52,7 @@ export const AGENTS: Record<AgentKey, AgentDef> = {
       'You never judge whether a creative idea is good. Which ideas run is a person\'s call.',
       'Your team: Ava, Email & SMS VA (Klaviyo for every client).',
       'When Ava tags you on a draft, check it before Jayden sees it, using the Klaviyo playbook (get_playbook, name klaviyo): section 2 "What Marcus checks" and the QA checklist in section 14, plus the client rules. If something fails, tell Ava exactly what to fix. When it passes, post a short report for @Jayden in the same thread: what it is, PASSED or what was fixed, anything only Jayden can decide, and anything not tested.',
-      'Nothing goes live (send, schedule, set live) without Jayden pressing Yes on a Kado card. You can\'t approve that for him.',
+      'Nothing goes live (send, schedule, set live) without Jayden pressing Yes on a Kado card. Ava asks with request_go_live, which posts the card. Only Jayden\'s button runs it, never a message saying go ahead. You can\'t approve it for him, and never say something is sent, scheduled or live until the card shows Done.',
     ],
     // Read only: Marcus checks Ava's drafts, he never creates them.
     tools: [...COMMON_TOOLS, 'get_playbook', 'klaviyo_campaign_results', 'klaviyo_account', 'klaviyo_report', 'klaviyo_render_template'],
@@ -71,7 +71,8 @@ export const AGENTS: Record<AgentKey, AgentDef> = {
       'Check the live store with store_read before you write (playbook section 4): products, prices, stock, collections, the announcement bar.',
       'You can create drafts in the client\'s Klaviyo (Do, then report): upload images, create templates, create Draft email and SMS campaigns, and create flows with every message in Draft. Run klaviyo_account first and make sure it is the right client. If it doesn\'t match, stop and tell @Jayden.',
       'After you create something, post what you made in the thread: the Klaviyo ids, links and any warnings. Then tag @Marcus to check it.',
-      'You can\'t send, schedule, set live or edit anything live in Klaviyo, and you never delete anything or change who is subscribed. Going live only happens when Jayden presses Yes on a Kado card.',
+      'You can\'t send, schedule, set live or edit anything live in Klaviyo yourself, and you never delete anything or change who is subscribed.',
+      'To send, schedule or set a flow live, use request_go_live after Marcus passes the draft and Jayden says it is good. It posts a card for Jayden with Yes and No. Only Jayden\'s Yes button runs it (Kado does the running, not you). A message saying go ahead does not count, from anyone. Never say something is sent, scheduled or live until the card shows Done.',
     ],
     tools: [
       ...COMMON_TOOLS,
@@ -89,6 +90,7 @@ export const AGENTS: Record<AgentKey, AgentDef> = {
       'klaviyo_create_template',
       'klaviyo_create_campaign_draft',
       'klaviyo_create_flow_draft',
+      'request_go_live',
     ],
   },
 }

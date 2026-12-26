@@ -5,7 +5,7 @@ Two AI teammates who work in Slack (2026-12-26):
 - **Marcus, Head of Ops**: hands out work, reviews it against the rules, runs the morning standup, and reports to Jayden.
 - **Ava, Email & SMS VA**: Klaviyo for every client. She watches results, flags drops, plans the week, and writes drafts.
 
-**Drafts only for now.** Neither agent can send, schedule or publish anything, write to Klaviyo or Meta, or post in a client channel.
+**Drafts only.** Neither agent can send, schedule or publish anything themselves, or post in a client channel. To send, schedule or set a flow live, Ava posts a go-live card and only Jayden's Yes runs it (see Go-live cards below).
 
 They follow each client's rules. If Jayden asks for something that breaks a rule, they stop and ask him once. When he confirms, they do it his way, then ask whether to save it as the new rule. Nobody can override Klaviyo's sending rules or the law on texting.
 
@@ -42,3 +42,21 @@ They follow each client's rules. If Jayden asks for something that breaks a rule
 4. **Turn on the events.** After Railway redeploys, open each app's Event Subscriptions page. Choose Retry (or re-save) so Slack verifies the request URL.
 5. **Add both agents to the team channel.** In the channel, type `/invite @Ava @Marcus`.
 6. **Test it.** DM Ava "hi, which clients have Klaviyo connected?"
+
+## Go-live cards (send, schedule, set a flow live)
+
+The Klaviyo playbook rule: nothing goes live until Jayden presses Yes, and Kado does the running, not Ava.
+
+1. Ava calls `request_go_live` (`lib/aiTeam/goLive.ts`). Kado checks the campaign or flow in Klaviyo (read only), saves the exact action in `ai_team_actions` (migration 183), and posts a card in the thread: client, campaign or flow, channel, audience, estimated recipients, send time in ET, and any warning (for example SMS outside 10 AM to 8 PM ET). Nothing runs yet.
+2. Only `AI_TEAM_BOSS` (Jayden) can press Yes or No. Anyone else, Marcus included, gets "Only Jayden can approve this" and nothing changes. A message saying go ahead doesn't count.
+3. Yes runs it once, even on a double click. Cards expire after 24 hours. The card then shows who approved it, when (ET), and Done or the error.
+4. What Kado runs: send now sets the draft to send immediately, then creates the Klaviyo send job. Schedule sets a static send time, then creates the send job. Set a flow live sets the flow (and every message in it) live. Single flow messages can't be set live from a card yet (Klaviyo's API revision Kado uses has no call for it).
+
+**What Jayden clicks once, for each app (Ava and Marcus):**
+
+1. Go to api.slack.com/apps and open the app.
+2. Choose Interactivity & Shortcuts and turn Interactivity on.
+3. Paste the Request URL: `https://internal-client-dashboard-for-ad-tracking-production.up.railway.app/slack/team/ava/interactions` (or `.../slack/team/marcus/interactions` for Marcus).
+4. Choose Save Changes. No reinstall is needed, because no scopes change.
+5. In Railway, check `AI_TEAM_BOSS` is your Slack member id (it falls back to the first id on `AI_TEAM_HUMANS`).
+6. The Klaviyo private key for each client needs the `campaigns:write` and `flows:write` scopes for the Yes to work. Without them the card shows the Klaviyo error and nothing is sent.

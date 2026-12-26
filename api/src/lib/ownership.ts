@@ -173,6 +173,7 @@ export const RESOLVERS: Record<string, Resolver> = {
   '/team/onboarding-channel': 'skip',
   '/team/allowlist': 'skip',
   '/team/invites/:inviteId': 'skip',
+  '/team/invites/:inviteId/resend': 'skip',
   '/team/members/:userId': 'skip',
   '/team/access/:userId': 'skip',
   '/jobs/status': 'skip',

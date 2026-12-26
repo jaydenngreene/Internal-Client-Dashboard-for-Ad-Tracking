@@ -1310,6 +1310,8 @@ export interface TeamInvite {
   client_ids: string[];
   created_at: string;
   expires_at: string;
+  /** Past its 7 days: listed for 30 more so it can be sent again. */
+  expired?: boolean;
 }
 
 export interface TeamData {
@@ -1352,6 +1354,10 @@ export const inviteTeamMember = (body: {
 }) => sendJson<{ id: string; link: string; expires_at: string }>("/team/invites", "POST", body);
 
 export const cancelTeamInvite = (id: string) => sendJson<void>(`/team/invites/${id}`, "DELETE");
+
+// A fresh link and email for the same invite (the old link stops working).
+export const resendTeamInvite = (id: string) =>
+  sendJson<{ id: string; link: string; expires_at: string }>(`/team/invites/${id}/resend`, "POST", {});
 
 // Team allowlist (2026-12-14): the email domains that may have a Kado login or
 // get alert emails, and the phones alert SMS may go to. Admins and the owner.

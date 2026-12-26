@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cancelTeamInvite,
+  resendTeamInvite,
   buildOnboardingChannel,
   getTeam,
   getTeamAllowlist,
@@ -511,6 +512,15 @@ export function TeamClient() {
     mutationFn: cancelTeamInvite,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["team"] }),
   });
+  // Resend: a fresh link by email; the new link is shown too, to send by hand.
+  const [resent, setResent] = useState<{ email: string; link: string } | null>(null);
+  const resendMutation = useMutation({
+    mutationFn: (i: { id: string; email: string }) => resendTeamInvite(i.id).then((r) => ({ email: i.email, link: r.link })),
+    onSuccess: (r) => {
+      setResent(r);
+      queryClient.invalidateQueries({ queryKey: ["team"] });
+    },
+  });
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:p-6">
@@ -575,8 +585,22 @@ export function TeamClient() {
           </SettingsCard>
 
           {team.can_manage && team.invites.length > 0 && (
-            <SettingsCard icon={MailOpen} title="Pending invites" description="Invites expire after 7 days." flush>
+            <SettingsCard
+              icon={MailOpen}
+              title="Pending invites"
+              description="Invites expire after 7 days. Resend sends a fresh link (good for 7 more days) and the old one stops working."
+              flush
+            >
               <div>
+                {resent && (
+                  <div className="flex flex-col gap-1 border-b border-border px-5 py-3 text-xs">
+                    <span>Sent again to {resent.email}. You can also send them this link yourself:</span>
+                    <input readOnly value={resent.link} onFocus={(e) => e.currentTarget.select()} className="w-full rounded border border-border bg-muted px-2 py-1 font-mono" />
+                  </div>
+                )}
+                {resendMutation.error && (
+                  <p className="border-b border-border px-5 py-3 text-xs text-destructive">{(resendMutation.error as Error).message}</p>
+                )}
                 <ul className="flex flex-col divide-y divide-border">
                   {team.invites.map((i) => (
                     <li key={i.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
@@ -591,13 +615,22 @@ export function TeamClient() {
                           {i.all_clients
                             ? "All clients"
                             : team.clients.filter((c) => i.client_ids.includes(c.id)).map((c) => c.name).join(", ")}{" "}
-                          · expires {new Date(i.expires_at).toLocaleDateString()}
+                          {i.expired ? (
+                            <span className="text-destructive">· expired {new Date(i.expires_at).toLocaleDateString()}</span>
+                          ) : (
+                            <>· expires {new Date(i.expires_at).toLocaleDateString()}</>
+                          )}
                         </p>
                       </div>
                       </div>
-                      <Button size="xs" variant="ghost" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate(i.id)}>
-                        Cancel invite
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button size="xs" variant="outline" disabled={resendMutation.isPending} onClick={() => resendMutation.mutate({ id: i.id, email: i.email })}>
+                          {resendMutation.isPending && resendMutation.variables?.id === i.id ? "Sending" : "Resend invite"}
+                        </Button>
+                        <Button size="xs" variant="ghost" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate(i.id)}>
+                          Cancel invite
+                        </Button>
+                      </div>
                     </li>
                   ))}
                 </ul>

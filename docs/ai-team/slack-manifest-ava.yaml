@@ -1,0 +1,38 @@
+# Slack app for Ava (AI team). In Slack: api.slack.com/apps > Create New App >
+# From a manifest > pick the GCG workspace > paste this file > Create.
+display_information:
+  name: Ava
+  description: "Email & SMS VA at GCG. Klaviyo for every client. Drafts only."
+  background_color: "#1d4ed8"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Ava
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:history
+      - channels:read
+      - groups:history
+      - chat:write
+      - im:history
+      - im:read
+      - im:write
+      - reactions:write
+      - users:read
+settings:
+  event_subscriptions:
+    request_url: https://internal-client-dashboard-for-ad-tracking-production.up.railway.app/slack/team/ava/events
+    bot_events:
+      - app_mention
+      - message.channels
+      - message.groups
+      - message.im
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

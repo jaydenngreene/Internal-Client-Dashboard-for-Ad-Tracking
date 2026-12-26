@@ -21,6 +21,7 @@ import { recentlyHandled } from '../lib/handled'
 import { closeResolved, getLiveMeta, hasSpend, isOff, LiveMeta } from '../lib/liveAds'
 import { listOpenTodos } from '../lib/briefTodos'
 import { creativeAgentRoutes } from './creativeAgent'
+import { aiTeamAgentRoutes } from './aiTeam'
 import { trackingMutedSql } from '../lib/prelaunch'
 
 // Agent API (2026-12-09), mounted at /api/v1/agents. Used by the GCG overnight
@@ -252,6 +253,7 @@ export function adsetRows(weekPerf: WindowPerf, campaigns: CampaignBudget[] | nu
 export async function agentRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAgentKey)
   await creativeAgentRoutes(app)
+  await aiTeamAgentRoutes(app)
 
   app.get('/clients', async (_req, reply) => {
     const { rows } = await db.query<{ id: string; name: string; timezone: string | null; has_team_channel: boolean; page_names: string[] | null; page_id: string | null }>(

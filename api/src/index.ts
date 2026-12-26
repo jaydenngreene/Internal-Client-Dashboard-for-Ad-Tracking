@@ -25,6 +25,7 @@ import { tagWebhookRoutes } from './routes/webhooks/tags'
 import { clientRoutes } from './routes/clients'
 import { reportRoutes } from './routes/reports'
 import { agentRoutes } from './routes/agents'
+import { aiTeamSlackRoutes } from './routes/aiTeam'
 import { slackInteractionRoutes } from './routes/slackInteractions'
 import { slackEventRoutes } from './routes/slackEvents'
 import { slackCommandRoutes } from './routes/slackCommands'
@@ -203,6 +204,8 @@ app.register(shopifyAppRoutes)
 // Slack clicks on morning-brief to-dos; verified by Slack signature.
 app.register(slackInteractionRoutes)
 app.register(slackEventRoutes)
+// AI team (Marcus, Ava): each agent's Slack app posts its events here.
+app.register(aiTeamSlackRoutes)
 // /kado-ad slash command (video ads from Slack); verified by Slack signature.
 app.register(slackCommandRoutes)
 
